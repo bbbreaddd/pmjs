@@ -535,3 +535,52 @@ test('stringify matches stock for circular root arrays, named array properties, 
   const record = ctx.PMJS.optimizations.dump().find(entry => entry.id === 'storage.jsonex-fast-objects');
   assert.deepEqual(Array.from(record.fallbackReasons), []);
 });
+
+test('parse shares fast V8 maps across wide decoded records and handles unknown constructors', () => {
+  const edit = `
+    function Record() {}
+    globalThis.sameMap = function(a, b) { return %HaveSameMap(a, b); };
+  `;
+  const stock = context({ installed: false, edit });
+  const ctx = context({ edit });
+  for (const count of [5, 160, 256]) {
+    const fields = Array.from({ length: count }, (_, i) => `"f${i}":${i}`).join(',');
+    const json = `{"@":"Record","@c":1,${fields}}`;
+    const first = ctx.JsonEx.parse(json);
+    const second = ctx.JsonEx.parse(json);
+    assertSameGraph(stock.JsonEx.parse(json), first);
+    assert.equal(ctx.fast(first), true);
+    assert.equal(ctx.sameMap(first, second), true);
+  }
+  const unknown = ctx.JsonEx.parse('{"@":"NoSuchClass","@c":1,"x":5}');
+  assertSameGraph(stock.JsonEx.parse('{"@":"NoSuchClass","@c":1,"x":5}'), unknown);
+  assert.equal(ctx.fast(unknown), true);
+  const record = ctx.PMJS.optimizations.dump().find(entry => entry.id === 'storage.jsonex-fast-objects');
+  assert.deepEqual(Array.from(record.fallbackReasons), []);
+});
+
+test('parse falls back cleanly for constructor getters on globalThis and noncanonical wire shapes', () => {
+  const edit = `
+    var getterCalls = 0;
+    Object.defineProperty(globalThis, 'LazyClass', {
+      configurable: true,
+      get: function() { getterCalls++; return undefined; }
+    });
+  `;
+  const stock = context({ installed: false, edit });
+  const ctx = context({ edit });
+  assertSameGraph(
+    stock.JsonEx.parse('{"@":"LazyClass","@c":1,"x":5}'),
+    ctx.JsonEx.parse('{"@":"LazyClass","@c":1,"x":5}')
+  );
+  assert.equal(ctx.getterCalls, stock.getterCalls);
+  for (const json of [
+    '{"a":{"@c":1,"x":1},"b":{"@c":1,"x":2}}',
+    '{"a":{"@r":1,"extra":1}}',
+    '{"a":{"@a":[1,2]}}'
+  ]) {
+    assertSameGraph(stock.JsonEx.parse(json), ctx.JsonEx.parse(json));
+  }
+  const record = ctx.PMJS.optimizations.dump().find(entry => entry.id === 'storage.jsonex-fast-objects');
+  assert.equal(record.fallbackCounts['parse: unsupported decoded graph'], 4);
+});

@@ -27,6 +27,7 @@ var PMJS_JSONEX_INTRINSICS = {
     var d = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), Symbol.toStringTag);
     return d && d.get;
   })(),
+  fromEntries: Object.fromEntries,
   hasOwn: Object.prototype.hasOwnProperty, setPrototypeOf: Object.setPrototypeOf
 };
 
@@ -256,17 +257,134 @@ function installNativeJsonEx() {
     }
   }
 
-  function copyParsedGraph(value, copies) {
-    if (!value || typeof value !== 'object') return value;
-    if (copies.has(value)) return copies.get(value);
-    var copy = Array.isArray(value) ?
-      Object.setPrototypeOf(new Array(value.length), null) :
-      { ...value };
-    copies.set(value, copy);
-    var keys = Object.keys(value);
-    for (var key of keys) copy[key] = copyParsedGraph(value[key], copies);
-    Object.setPrototypeOf(copy, Object.getPrototypeOf(value));
-    return copy;
+  function decodeGraph(raw) {
+    var registry = new Map();
+    var links = [];
+    var checked = new Set();
+
+    function checkProto(proto, path) {
+      for (var p = proto; p; p = getProto(p)) {
+        if (checked.has(p)) break;
+        if (isProxy(p)) reject('proxy prototype', path);
+        var keys = ['@', '@c', '@a', '@r', 'hasOwnProperty', Symbol.toStringTag];
+        for (var i = 0; i < keys.length; i++) {
+          var key = keys[i];
+          var d = getDesc(p, key);
+          if (!d) continue;
+          if (key !== 'hasOwnProperty' || !native.hasOwn.call(d, 'value') || d.value !== native.hasOwn) {
+            reject('prototype metadata or hook ' + String(key), path);
+          }
+        }
+        checked.add(p);
+      }
+    }
+
+    function ctorProto(name, path) {
+      var d;
+      for (var p = globalThis; p; p = getProto(p)) {
+        if (isProxy(p)) reject('proxy constructor namespace', path);
+        d = getDesc(p, name);
+        if (d) break;
+      }
+      if (!d) return Object.prototype;
+      if (!native.hasOwn.call(d, 'value')) reject('constructor getter', path);
+      if (!d.value) return Object.prototype;
+      if (typeof d.value !== 'function' || isProxy(d.value)) reject('unreviewed constructor', path);
+      var protoDesc = getDesc(d.value, 'prototype');
+      if (!protoDesc || !protoDesc.value || typeof protoDesc.value !== 'object' || isProxy(protoDesc.value)) {
+        reject('unreviewed prototype', path);
+      }
+      checkProto(protoDesc.value, path);
+      return protoDesc.value;
+    }
+
+    function validId(value, path) {
+      if (!Number.isSafeInteger(value) || value <= 0) reject('invalid identity', path);
+      return value;
+    }
+
+    function register(n, out, path) {
+      if (n === undefined) return;
+      if (registry.has(n)) reject('duplicate ID', path);
+      registry.set(n, out);
+    }
+
+    function child(value, path) {
+      if (value && typeof value === 'object' && !Array.isArray(value)) {
+        if (native.hasOwn.call(value, '@r')) {
+          if (Object.keys(value).length !== 1) reject('noncanonical reference', path);
+          return { ref: validId(value['@r'], path) };
+        }
+        if (native.hasOwn.call(value, '@a')) {
+          if (Object.keys(value).length !== 2 || !native.hasOwn.call(value, '@c') || !Array.isArray(value['@a'])) {
+            reject('noncanonical array wrapper', path);
+          }
+          return { value: visit(value['@a'], path, validId(value['@c'], path)) };
+        }
+      }
+      return { value: visit(value, path) };
+    }
+
+    function visit(value, path, arrayId) {
+      if (value === null || typeof value !== 'object') return value;
+      if (Array.isArray(value)) {
+        checkProto(Array.prototype, path);
+        var out = new Array(value.length);
+        native.setPrototypeOf(out, null);
+        register(arrayId, out, path);
+        for (var i = 0; i < value.length; i++) {
+          var c = child(value[i], path + '.' + i);
+          if (native.hasOwn.call(c, 'ref')) {
+            out[i] = undefined;
+            links.push([out, String(i), c.ref]);
+          } else {
+            out[i] = c.value;
+          }
+        }
+        native.setPrototypeOf(out, Array.prototype);
+        return out;
+      }
+      checkProto(Object.prototype, path);
+      if (native.hasOwn.call(value, '@a') || native.hasOwn.call(value, '@r')) reject('noncanonical object', path);
+      if (native.hasOwn.call(value, '@') && typeof value['@'] !== 'string') reject('noncanonical constructor', path);
+      if (native.hasOwn.call(value, 'hasOwnProperty')) reject('own hasOwnProperty', path);
+      var proto = native.hasOwn.call(value, '@') && value['@'] ? ctorProto(value['@'], path) : Object.prototype;
+      var n = native.hasOwn.call(value, '@c') ? validId(value['@c'], path) : undefined;
+      var entries = [];
+      var delayed = [];
+      var keys = Object.keys(value);
+      for (var i = 0; i < keys.length; i++) {
+        var key = keys[i];
+        if (key === '@' || key === '@c') continue;
+        if (/^@./.test(key)) reject('noncanonical metadata', path + '.' + key);
+        var c = child(value[key], path + '.' + key);
+        if (native.hasOwn.call(c, 'ref')) {
+          entries.push([key, undefined]);
+          delayed.push([key, c.ref]);
+        } else {
+          entries.push([key, c.value]);
+        }
+      }
+      // Object.fromEntries uses CreateDataProperty and preserves shared fast maps.
+      var out = native.fromEntries(entries);
+      native.setPrototypeOf(out, proto);
+      register(n, out, path);
+      for (var i = 0; i < delayed.length; i++) {
+        links.push([out, delayed[i][0], delayed[i][1]]);
+      }
+      return out;
+    }
+
+    try {
+      var result = visit(raw, '$');
+      for (var i = 0; i < links.length; i++) {
+        links[i][0][links[i][1]] = registry.get(links[i][2]);
+      }
+      return { ok: true, value: result };
+    } catch (e) {
+      if (e && e.marker === unsupported) return { ok: false, reason: e.reason, path: e.path };
+      throw e;
+    }
   }
 
   function unchanged(receiver) {
@@ -279,53 +397,6 @@ function installNativeJsonEx() {
       if (name === 'parse' || name === 'stringify') continue;
       var descriptor = Object.getOwnPropertyDescriptor(JsonEx, name);
       if (!descriptor || descriptor.value !== methods[name]) return false;
-    }
-    return true;
-  }
-
-  function canDecodePrototype(proto, checked) {
-    for (; proto; proto = Object.getPrototypeOf(proto)) {
-      if (checked.has(proto)) break;
-      if (isProxy(proto)) return false;
-      for (var key of ['hasOwnProperty', '@', '@c', '@a', '@r', Symbol.toStringTag]) {
-        var descriptor = Object.getOwnPropertyDescriptor(proto, key);
-        if (!descriptor) continue;
-        if (!('value' in descriptor) ||
-            (key === 'hasOwnProperty' && descriptor.value !== native.hasOwn) ||
-            key === '@a' || key === '@r') return false;
-      }
-      checked.add(proto);
-    }
-    return true;
-  }
-
-  // Inspect undecoded JSON before any restored prototype can run game code.
-  // If a hook could retain a decoded object, return stock's original identities.
-  function canRebuild(raw) {
-    var pending = Object.setPrototypeOf([raw], null);
-    var checked = new Set();
-    while (pending.length) {
-      var value = pending[pending.length - 1];
-      pending.length--;
-      if (!value || typeof value !== 'object') continue;
-      // Check the original chain before reading inherited metadata.
-      if (!canDecodePrototype(Object.getPrototypeOf(value), checked)) return false;
-      for (var metadata of ['@c', '@r']) {
-        if (Object.prototype.hasOwnProperty.call(value, metadata) &&
-            (!Number.isSafeInteger(value[metadata]) || value[metadata] < 1)) return false;
-      }
-      var proto = Array.isArray(value) ? Array.prototype : Object.prototype;
-      if (value['@']) {
-        if (typeof value['@'] !== 'string') return false;
-        var ctor = Object.getOwnPropertyDescriptor(globalThis, value['@']);
-        if (!ctor || !('value' in ctor) || isProxy(ctor.value)) return false;
-        var prototype = ctor.value && Object.getOwnPropertyDescriptor(ctor.value, 'prototype');
-        if (!prototype || !('value' in prototype)) return false;
-        proto = prototype.value;
-      }
-      if (!canDecodePrototype(proto, checked)) return false;
-      if (Object.prototype.hasOwnProperty.call(value, 'hasOwnProperty')) return false;
-      for (var key of Object.keys(value)) pending[pending.length] = value[key];
     }
     return true;
   }
@@ -356,13 +427,12 @@ function installNativeJsonEx() {
       return fallback('parse', this, json, 'modified serializer or non-string input');
     }
     var raw = native.parse(json);
-    if (!canRebuild(raw)) return fallback('parse', this, json, 'unsupported decoded graph');
-    // The qualified stock parse sequence, reusing the graph inspected above.
-    var circular = [], registry = {};
-    var decoded = this._decode(raw, circular, registry);
-    this._cleanMetadata(decoded);
-    this._linkCircularReference(decoded, circular, registry);
-    return copyParsedGraph(decoded, new Map());
+    var result = decodeGraph(raw);
+    if (!result.ok) {
+      return fallback('parse', this, json, 'unsupported decoded graph',
+        result.reason + ' at ' + result.path);
+    }
+    return result.value;
   };
   JsonEx._pmjsFastObjects = true;
 }
