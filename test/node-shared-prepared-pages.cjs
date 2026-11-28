@@ -13,10 +13,10 @@ test('different prepared source paths share storage and retain independent snaps
   const root = temporaryDirectory('pmjs-shared-prepared-');
   const width = 49, height = 37, pageWidth = 29, pageHeight = 27;
   const pixels = Buffer.alloc(width * height * 4), page = Buffer.alloc(pageWidth * pageHeight * 4);
-  for (const data of [pixels, page]) for (let i = 0; i < data.length; i += 4) data.set([241, 241, 241, 0], i);
+  for (const data of [pixels, page]) for (let i = 0; i < data.length; i += 4) data.set([241, 242, 243, 0], i);
   for (let y = 0; y < 21; ++y) for (let x = 0; x < 23; ++x) {
     const gray = (x * 13 + y * 17) % 256, alpha = (x * 19 + y * 7) % 256;
-    const color = [gray, gray, gray, alpha];
+    const color = [gray, (gray + 37) % 256, (gray + 73) % 256, alpha];
     pixels.set(color, ((y + 7) * width + x + 9) * 4);
     page.set(color, ((y + 3) * pageWidth + x + 3) * 4);
   }
@@ -24,7 +24,7 @@ test('different prepared source paths share storage and retain independent snaps
   const descriptor = { version: 1, width, height, halo: 3,
     pages: [{ path: 'page-0.png', width: pageWidth, height: pageHeight }],
     cells: [{ rect: [0, 0, width, height], crop: [9, 7, 23, 21],
-      fill: [241, 241, 241, 0], page: 0, atlas: [3, 3, 23, 21] }] };
+      fill: [241, 242, 243, 0], page: 0, atlas: [3, 3, 23, 21] }] };
   const entries = ['first', 'second'].map(name => {
     const directory = path.join(root, name), source = name + '.png';
     fs.mkdirSync(directory);

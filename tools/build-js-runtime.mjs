@@ -9,7 +9,7 @@ import { insertExplicitAdapters, loadProfile, resolveCapabilityManifest, support
 const args = process.argv.slice(2);
 const values = new Map();
 const adapterFiles = [];
-const switches = new Set(['--check', '--print-modules', '--verbose']);
+const switches = new Set(['--check', '--print-modules', '--verbose', '--no-source-map']);
 const inputs = new Set(['--manifest', '--profile', '--config', '--output', '--game']);
 for (let index = 0; index < args.length; index++) {
   const argument = args[index];
@@ -26,6 +26,7 @@ for (let index = 0; index < args.length; index++) {
 const check = values.has('--check');
 const printModules = values.has('--print-modules');
 const verbose = values.has('--verbose');
+const noSourceMap = values.has('--no-source-map');
 const manifestArgument = values.get('--manifest');
 const profileArgument = values.get('--profile');
 const configArgument = values.get('--config');
@@ -215,7 +216,7 @@ function buildBundle(outputFile) {
   }
 
   let code = chunks.join('\n');
-  const mapFile = outputFile ? `${path.basename(outputFile)}.map` : null;
+  const mapFile = !noSourceMap && outputFile ? `${path.basename(outputFile)}.map` : null;
   if (mapFile) {
     code += `\n//# sourceMappingURL=${mapFile}\n`;
     mappingLines.push('', '');
@@ -231,7 +232,7 @@ function buildBundle(outputFile) {
 }
 
 const { code: bundle, sourceMap } = buildBundle(output);
-const mapOutput = output ? `${output}.map` : null;
+const mapOutput = !noSourceMap && output ? `${output}.map` : null;
 const mapContent = JSON.stringify(sourceMap) + '\n';
 if (printModules) {
   printBuildReport();
@@ -247,17 +248,17 @@ if (check) {
     process.exit(2);
   }
   const current = fs.existsSync(output) ? fs.readFileSync(output, 'utf8') : '';
-  const currentMap = fs.existsSync(mapOutput) ? fs.readFileSync(mapOutput, 'utf8') : '';
-  if (current !== bundle || currentMap !== mapContent) {
+  const currentMap = mapOutput && fs.existsSync(mapOutput) ? fs.readFileSync(mapOutput, 'utf8') : '';
+  if (current !== bundle || (mapOutput && currentMap !== mapContent)) {
     console.error(`${path.relative(root, output)} is out of date`);
     process.exitCode = 1;
   }
 } else if (fs.existsSync(output) && fs.readFileSync(output, 'utf8') === bundle &&
-    fs.existsSync(mapOutput) && fs.readFileSync(mapOutput, 'utf8') === mapContent) {
+    (!mapOutput || (fs.existsSync(mapOutput) && fs.readFileSync(mapOutput, 'utf8') === mapContent))) {
   console.log(`unchanged ${path.relative(process.cwd(), output)}`);
 } else {
   writeAtomic(output, bundle);
-  writeAtomic(mapOutput, mapContent);
+  if (mapOutput) writeAtomic(mapOutput, mapContent);
   console.log(`generated ${path.relative(process.cwd(), output)} from ${bundleItems.length} modules`);
   printBuildReport();
 }

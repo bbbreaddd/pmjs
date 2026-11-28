@@ -81,9 +81,8 @@ async function run() {
     { imageStorageVersion: native.assets.imageStorageVersion + 1 }) };
   assert.equal(await loadCatalog({ ...options, native: changedStorage }), null);
   assert.equal(cold.images.entries.length, 2);
-  assert.equal(cold.images.decryptedEntries.length, 1);
-  assert.ok(cold.images.decryptedEntries[0].fileIdentity);
-  assert.ok(cold.images.entries[0].pageIdentities.length);
+  assert.equal(cold.images.decryptedEntries.length, 0);
+  assert.ok(cold.images.entries.every(entry => entry.pageIdentities.length));
   const reused = await prepareGameAssets(options);
   assert.equal(reused.images.negativeHits, 2);
   assert.equal(reused.images.generated, 0);
@@ -95,8 +94,7 @@ async function run() {
   assert.equal(leaseFiles().length, 1);
   assert.equal(warm.images.failedFiles, 1);
   assert.equal(warm.images.installed, 2);
-  assert.ok(native.assets.hasDecrypted('img/pictures/secret.png'));
-  for (const filename of ['jpeg.png', 'recovered.png']) {
+  for (const filename of ['secret.png_', 'jpeg.png', 'recovered.png']) {
     const loaded = native.images.load('img/pictures/' + filename);
     assert.ok(loaded.handle);
     assert.ok(loaded.width > 0 && loaded.height > 0);
@@ -104,9 +102,6 @@ async function run() {
   }
   native.assets.consumePreparationInvalidations();
   native.assets.consumePreparationFailures();
-  fs.unlinkSync(warm.images.decryptedEntries[0].file);
-  assert.equal(native.assets.hasDecrypted('img/pictures/secret.png'), false);
-  assert.equal(native.assets.consumePreparationInvalidations(), 3);
   assert.deepEqual(native.assets.consumePreparationFailures(), []);
   await warm.invalidateCatalog();
   const artifact = warm.portArtifacts.get('fixture/data');

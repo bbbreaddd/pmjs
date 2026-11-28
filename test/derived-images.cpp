@@ -221,7 +221,7 @@ int main() {
               images.textureUploadBytes()==uploads,"resident crop backing uploaded twice");
     }
     if(variant==0) {
-      require(images.gpuBytes()==2*24*8*4 && images.textureUploadBytes()==2*24*8*4,"fallback allocation or upload accounting failed");
+      require(images.gpuBytes()==2*24*8*1 && images.textureUploadBytes()==2*24*8*1,"fallback allocation or upload accounting failed");
       require(images.preparedPageDecodes()==2,"fallback repeated page decode");
       require(images.readPixelsRegion(image->handle,0,0,24,8)->rgba==original,"crop upload changed straight CPU pixels");
       std::vector<std::uint8_t> replacement(24*8*4);

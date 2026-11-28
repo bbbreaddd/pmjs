@@ -127,7 +127,7 @@ export async function createBundle({ root, share, game, output, config, manifest
     });
     const bootstrap = 'bootstrap.js';
     const args = [path.join(share, 'tools/build-js-runtime.mjs'), '--game', game,
-      '--output', path.join(stage, bootstrap)];
+      '--output', path.join(stage, bootstrap), '--no-source-map'];
     if (configName) args.push('--config', path.join(stage, configName));
     if (manifestName) args.push('--manifest', path.join(stage, manifestName));
     for (const name of patchNames) args.push('--adapter', path.join(stage, name));

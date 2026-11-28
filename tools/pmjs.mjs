@@ -98,7 +98,7 @@ function matches(record, context) {
 function prepare(context) {
   fs.mkdirSync(context.state, { recursive: true });
   const temporary = path.join(context.state, `bootstrap-${process.pid}.tmp`);
-  const buildArgs = ['--game', context.game, '--output', temporary];
+  const buildArgs = ['--game', context.game, '--output', temporary, '--no-source-map'];
   if (context.config) buildArgs.push('--config', context.config);
   if (context.manifest) buildArgs.push('--manifest', context.manifest);
   for (const adapter of context.adapters) buildArgs.push('--adapter', adapter);

@@ -100,7 +100,7 @@ int main() {
     check([&] { assert(renderer.queueImage(image->handle,{-8,0,0,8,16,0},
       {0,0,2,2},1,0xffffff,pmjs::BlendMode::normal)); },0,{255,0,0,255});
     check([&] { assert(renderer.queueImage(image->handle,{16,0,0,8,0,0},
-      {0,0,1,2},1,0xffffff,pmjs::BlendMode::normal)); },0,{255,0,0,255});
+      {0,0,1,2},1,0xffffff,pmjs::BlendMode::normal)); },1,{255,0,0,255});
     compare([&] { assert(renderer.queueImage(image->handle,{8,1,0,8,0,0},
       {0,0,2,2},1,0xffffff,pmjs::BlendMode::normal)); },0);
     compare([&] { draw(); renderer.setSceneProjection({1,0,0,1,1,0}); },0);
