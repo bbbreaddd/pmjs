@@ -8,6 +8,12 @@
       "license": "MIT",
       "notice": "LICENSE"
     },
+    "js/pmjs-plugins/aetherflow/audio-cache.js": {
+      "origin": "compatibility",
+      "source": "PMJS",
+      "license": "MIT",
+      "notice": "LICENSE"
+    },
     "third_party/astcenc.LICENSE": {
       "origin": "permissive",
       "source": "https://github.com/ARM-software/astc-encoder/tree/4.7.0",
