@@ -258,7 +258,9 @@ async function prepareStartupAssets(options, native, settings) {
   const { loadCatalog, rebuildMarker } = require('./preparation-catalog.cjs');
   const saveFilesRoot = path.join(options.saveRoot, 'game-files', 'files');
   const sourceRoots = [...(options.preparedGameRoots || [])];
-  if (fs.existsSync(saveFilesRoot)) sourceRoots.push(saveFilesRoot);
+  if (fs.existsSync(saveFilesRoot) && fs.readdirSync(saveFilesRoot).length > 0) {
+    sourceRoots.push(saveFilesRoot);
+  }
   const rebuildRequest = native.storage.readText(rebuildMarker);
   let indexReceipts = null;
   let portableIndexIdentity = null;
