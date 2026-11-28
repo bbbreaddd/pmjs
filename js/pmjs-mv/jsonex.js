@@ -23,6 +23,7 @@ var PMJS_JSONEX_INTRINSICS = {
   numberValue: Number.prototype.valueOf, numberString: Number.prototype.toString,
   stringValue: String.prototype.valueOf, stringString: String.prototype.toString,
   fnHasInstance: Function.prototype[Symbol.hasInstance],
+  arrayPush: Array.prototype.push, arrayForEach: Array.prototype.forEach,
   typedTag: (function() {
     var d = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), Symbol.toStringTag);
     return d && d.get;
@@ -63,6 +64,65 @@ function installNativeJsonEx() {
     throw { marker: unsupported, reason: reason, path: path };
   }
 
+  function checkBuiltinPrototypes(path) {
+    var globals = [Object.prototype, Array.prototype];
+    var globalKeys = ['toJSON', '@', '@c', '@a', '@r', Symbol.toStringTag];
+    for (var gi = 0; gi < globals.length; gi++) {
+      for (var ki = 0; ki < globalKeys.length; ki++) {
+        if (getDesc(globals[gi], globalKeys[ki])) {
+          reject('global prototype hook ' + String(globalKeys[ki]), path);
+        }
+      }
+    }
+    var primProtos = [Number.prototype, String.prototype, Boolean.prototype];
+    var primKeys = ['@', '@c', '@a', '@r', Symbol.toStringTag];
+    for (var pi = 0; pi < primProtos.length; pi++) {
+      for (var pki = 0; pki < primKeys.length; pki++) {
+        if (getDesc(primProtos[pi], primKeys[pki])) {
+          reject('primitive prototype hook ' + String(primKeys[pki]), path);
+        }
+      }
+    }
+    var metaKeys = ['@', '@c', '@a', '@r'];
+    for (var mki = 0; mki < metaKeys.length; mki++) {
+      if (getDesc(Symbol.prototype, metaKeys[mki]) ||
+          (typeof BigInt === 'function' && getDesc(BigInt.prototype, metaKeys[mki]))) {
+        reject('primitive prototype hook ' + metaKeys[mki], path);
+      }
+    }
+    var symTag = getDesc(Symbol.prototype, Symbol.toStringTag);
+    if (!symTag || !native.hasOwn.call(symTag, 'value') || symTag.value !== 'Symbol') {
+      reject('primitive prototype tag', path);
+    }
+    var bigTag = typeof BigInt === 'function' && getDesc(BigInt.prototype, Symbol.toStringTag);
+    if (bigTag && (!native.hasOwn.call(bigTag, 'value') || bigTag.value !== 'BigInt')) {
+      reject('primitive prototype tag', path);
+    }
+  }
+
+  function fromPrivateEntries(entries, count) {
+    // Use a null-prototype iterable and pair records so Object.fromEntries
+    // cannot observe modified Array/Map iterators or prototype index setters.
+    var iterable = Object.create(null);
+    iterable[Symbol.iterator] = function() {
+      var index = 0;
+      var step = Object.create(null);
+      step.done = false;
+      var iter = Object.create(null);
+      iter.next = function() {
+        if (index >= count) {
+          step.done = true;
+          step.value = undefined;
+          return step;
+        }
+        step.value = entries[index++];
+        return step;
+      };
+      return iter;
+    };
+    return native.fromEntries(iterable);
+  }
+
   function encodeGraph(root, maxDepth) {
     var ids = new Map();
     var chains = new Map();
@@ -73,18 +133,19 @@ function installNativeJsonEx() {
       var info = chains.get(proto);
       if (info) return info;
       var props = new Map();
-      var ancestors = [];
+      var ancestors = Object.create(null);
+      var ancestorCount = 0;
       var normalArray = false;
       for (var p = proto; p; p = getProto(p)) {
         if (isProxy(p)) reject('proxy prototype', path);
-        ancestors.push(p);
+        ancestors[ancestorCount++] = p;
         if (p === Array.prototype) normalArray = true;
         var keys = Reflect.ownKeys(p);
         for (var i = 0; i < keys.length; i++) {
           if (!props.has(keys[i])) props.set(keys[i], getDesc(p, keys[i]));
         }
       }
-      info = { props: props, normalArray: normalArray, ancestors: ancestors };
+      info = { props: props, normalArray: normalArray, ancestors: ancestors, ancestorCount: ancestorCount };
       chains.set(proto, info);
       return info;
     }
@@ -119,11 +180,20 @@ function installNativeJsonEx() {
       }
       if (prop('@') || prop('@c')) reject('existing metadata', path);
       if (kind === '[object Date]' && utilTypes.isDate(value)) {
-        if (Reflect.ownKeys(value).length) reject('Date own fields', path);
         if (valueOf('toJSON') !== native.dateJSON || valueOf('valueOf') !== native.dateValue ||
             valueOf('toISOString') !== native.dateISO ||
             valueOf(Symbol.toPrimitive) !== native.datePrimitive) {
           reject('modified Date hook', path);
+        }
+        var dateKeys = Object.keys(value);
+        for (var i = 0; i < dateKeys.length; i++) {
+          var dk = dateKeys[i];
+          var dd = getDesc(value, dk);
+          if (!dd || !dd.enumerable) continue;
+          if (!native.hasOwn.call(dd, 'value') || typeof dd.value === 'bigint' ||
+              (dd.value !== null && (typeof dd.value === 'object' || typeof dd.value === 'function'))) {
+            reject('Date own fields', path + '.' + dk);
+          }
         }
         return { data: false };
       }
@@ -191,7 +261,7 @@ function installNativeJsonEx() {
       if (getDesc(value, '@c')) reject('existing metadata', path);
       var c = chain(value, path);
       if (c.props.has('@c')) reject('existing metadata', path);
-      for (var i = 0; i < c.ancestors.length; i++) {
+      for (var i = 0; i < c.ancestorCount; i++) {
         if (ids.has(c.ancestors[i])) return ids.get(c.ancestors[i]);
       }
       return undefined;
@@ -216,8 +286,14 @@ function installNativeJsonEx() {
         }
         var p = path + '.' + key;
         if (!native.hasOwn.call(d, 'value')) reject('enumerable accessor', p);
-        if (/^@./.test(key)) reject('reserved metadata key', p);
         var v = d.value;
+        if (/^@./.test(key)) {
+          if (typeof v === 'bigint' || (v !== null && typeof v === 'object')) {
+            reject('reserved metadata key', p);
+          }
+          if (typeof v !== 'function') out[key] = v;
+          continue;
+        }
         if (v !== null && typeof v === 'object' && !d.writable) reject('readonly object field', p);
         var ref = v !== null && typeof v === 'object' ? seenId(v, p) : undefined;
         var result;
@@ -237,15 +313,7 @@ function installNativeJsonEx() {
     }
 
     try {
-      var globals = [Object.prototype, Array.prototype];
-      var globalKeys = ['toJSON', '@', '@c', Symbol.toStringTag];
-      for (var gi = 0; gi < globals.length; gi++) {
-        for (var ki = 0; ki < globalKeys.length; ki++) {
-          if (getDesc(globals[gi], globalKeys[ki])) {
-            reject('global prototype hook ' + String(globalKeys[ki]), '$');
-          }
-        }
-      }
+      checkBuiltinPrototypes('$');
       var fnHasInst = getDesc(Function.prototype, Symbol.hasInstance);
       if (getDesc(Array, Symbol.hasInstance) || !fnHasInst || fnHasInst.value !== native.fnHasInstance) {
         reject('custom array instanceof', '$');
@@ -259,7 +327,8 @@ function installNativeJsonEx() {
 
   function decodeGraph(raw) {
     var registry = new Map();
-    var links = [];
+    var links = Object.create(null);
+    var linkCount = 0;
     var checked = new Set();
 
     function checkProto(proto, path) {
@@ -336,7 +405,7 @@ function installNativeJsonEx() {
           var c = child(value[i], path + '.' + i);
           if (native.hasOwn.call(c, 'ref')) {
             out[i] = undefined;
-            links.push([out, String(i), c.ref]);
+            links[linkCount++] = { object: out, key: String(i), ref: c.ref };
           } else {
             out[i] = c.value;
           }
@@ -350,35 +419,42 @@ function installNativeJsonEx() {
       if (native.hasOwn.call(value, 'hasOwnProperty')) reject('own hasOwnProperty', path);
       var proto = native.hasOwn.call(value, '@') && value['@'] ? ctorProto(value['@'], path) : Object.prototype;
       var n = native.hasOwn.call(value, '@c') ? validId(value['@c'], path) : undefined;
-      var entries = [];
-      var delayed = [];
+      var entries = Object.create(null);
+      var entryCount = 0;
+      var delayed = Object.create(null);
+      var delayedCount = 0;
       var keys = Object.keys(value);
       for (var i = 0; i < keys.length; i++) {
         var key = keys[i];
         if (key === '@' || key === '@c') continue;
         if (/^@./.test(key)) reject('noncanonical metadata', path + '.' + key);
         var c = child(value[key], path + '.' + key);
+        var pair = Object.create(null);
+        pair[0] = key;
         if (native.hasOwn.call(c, 'ref')) {
-          entries.push([key, undefined]);
-          delayed.push([key, c.ref]);
+          pair[1] = undefined;
+          delayed[delayedCount++] = { key: key, ref: c.ref };
         } else {
-          entries.push([key, c.value]);
+          pair[1] = c.value;
         }
+        entries[entryCount++] = pair;
       }
       // Object.fromEntries uses CreateDataProperty and preserves shared fast maps.
-      var out = native.fromEntries(entries);
+      var out = fromPrivateEntries(entries, entryCount);
       native.setPrototypeOf(out, proto);
       register(n, out, path);
-      for (var i = 0; i < delayed.length; i++) {
-        links.push([out, delayed[i][0], delayed[i][1]]);
+      for (var i = 0; i < delayedCount; i++) {
+        links[linkCount++] = { object: out, key: delayed[i].key, ref: delayed[i].ref };
       }
       return out;
     }
 
     try {
+      checkBuiltinPrototypes('$');
       var result = visit(raw, '$');
-      for (var i = 0; i < links.length; i++) {
-        links[i][0][links[i][1]] = registry.get(links[i][2]);
+      for (var i = 0; i < linkCount; i++) {
+        var link = links[i];
+        link.object[link.key] = registry.get(link.ref);
       }
       return { ok: true, value: result };
     } catch (e) {
@@ -389,8 +465,10 @@ function installNativeJsonEx() {
 
   function unchanged(receiver) {
     var hasOwn = Object.getOwnPropertyDescriptor(Object.prototype, 'hasOwnProperty');
-    if (receiver !== JsonEx || JSON.parse !== native.parse || JSON.stringify !== native.stringify ||
+    if (receiver !== JsonEx || typeof window === 'undefined' || window !== globalThis ||
+        JSON.parse !== native.parse || JSON.stringify !== native.stringify ||
         Object.prototype.toString !== native.objectTag ||
+        Array.prototype.push !== native.arrayPush || Array.prototype.forEach !== native.arrayForEach ||
         !hasOwn || !('value' in hasOwn) || hasOwn.value !== native.hasOwn ||
         Object.setPrototypeOf !== native.setPrototypeOf) return false;
     for (var name in methods) {
@@ -416,8 +494,7 @@ function installNativeJsonEx() {
     }
     var result = encodeGraph(object, depth.value);
     if (!result.ok) {
-      return fallback('stringify', this, object, 'unsupported save graph',
-        result.reason + ' at ' + result.path);
+      return fallback('stringify', this, object, result.reason, result.path);
     }
     JsonEx._id = result.nextId;
     return native.stringify(result.encoded);
@@ -429,8 +506,7 @@ function installNativeJsonEx() {
     var raw = native.parse(json);
     var result = decodeGraph(raw);
     if (!result.ok) {
-      return fallback('parse', this, json, 'unsupported decoded graph',
-        result.reason + ' at ' + result.path);
+      return fallback('parse', this, json, result.reason, result.path);
     }
     return result.value;
   };

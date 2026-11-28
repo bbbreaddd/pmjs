@@ -253,7 +253,7 @@ test('parse conservatively uses stock for tagged class accessors', () => {
   assert.equal(ctx.calls, reference.calls);
   assert.equal(ctx.fast(loaded), reference.fast(expected));
   assert.equal(ctx.PMJS.optimizations.dump().find(entry => entry.id === 'storage.jsonex-fast-objects')
-    .fallbackCounts['parse: unsupported decoded graph'], 1);
+    .fallbackCounts['parse: prototype metadata or hook Symbol(Symbol.toStringTag)'], 1);
 });
 
 
@@ -394,7 +394,7 @@ for (const key of ['@', '@c']) {
     assert.equal(ctx.root.again, ctx.child);
     assertSameGraph(stock.root, ctx.root);
     const record = ctx.PMJS.optimizations.dump().find(value => value.id === 'storage.jsonex-fast-objects');
-    assert.equal(record.fallbackCounts['stringify: unsupported save graph'], 1);
+    assert.equal(record.fallbackCounts['stringify: existing metadata'], 1);
   });
 }
 
@@ -448,7 +448,7 @@ for (const [key, result] of [['Symbol.toStringTag', "'Object'"], ["'@'", 'undefi
     }
     assert.deepEqual(Array.from(ctx.calls), Array.from(stock.calls));
     assert.equal(ctx.PMJS.optimizations.dump().find(entry => entry.id === 'storage.jsonex-fast-objects')
-      .fallbackCounts['parse: unsupported decoded graph'], 1);
+      .fallbackCounts['parse: global prototype hook ' + (key === 'Symbol.toStringTag' ? 'Symbol(Symbol.toStringTag)' : key.slice(1, -1))], 1);
   });
 }
 
@@ -582,5 +582,128 @@ test('parse falls back cleanly for constructor getters on globalThis and noncano
     assertSameGraph(stock.JsonEx.parse(json), ctx.JsonEx.parse(json));
   }
   const record = ctx.PMJS.optimizations.dump().find(entry => entry.id === 'storage.jsonex-fast-objects');
-  assert.equal(record.fallbackCounts['parse: unsupported decoded graph'], 4);
+  assert.equal(record.fallbackCounts['parse: constructor getter'], 1);
+  assert.equal(record.fallbackCounts['parse: duplicate ID'], 1);
+  assert.equal(record.fallbackCounts['parse: noncanonical reference'], 1);
+  assert.equal(record.fallbackCounts['parse: noncanonical array wrapper'], 1);
+});
+
+test('stringify guards primitive Symbol.toStringTag getters', () => {
+  const edit = `
+    var root = { x: 1, y: 2 };
+    Object.defineProperty(Number.prototype, Symbol.toStringTag, {
+      configurable: true,
+      get: function() { root.y = 7; return 'Number'; }
+    });
+  `;
+  const stock = context({ installed: false, edit });
+  const ctx = context({ edit });
+  assert.equal(ctx.JsonEx.stringify(ctx.root), stock.JsonEx.stringify(stock.root));
+  const record = ctx.PMJS.optimizations.dump().find(entry => entry.id === 'storage.jsonex-fast-objects');
+  assert.equal(record.fallbackCounts['stringify: primitive prototype hook Symbol(Symbol.toStringTag)'], 1);
+});
+
+test('stringify and parse do not invoke Array.prototype index setters or modified push', () => {
+  const setterEdit = `
+    var calls = 0;
+    Object.defineProperty(Array.prototype, '0', {
+      configurable: true,
+      set: function() { calls++; }
+    });
+    var root = { x: 1 };
+  `;
+  const stockSetter = context({ installed: false, edit: setterEdit });
+  const ctxSetter = context({ edit: setterEdit });
+  const json = ctxSetter.JsonEx.stringify(ctxSetter.root);
+  assert.equal(json, stockSetter.JsonEx.stringify(stockSetter.root));
+  assert.equal(ctxSetter.calls, 0);
+  assert.equal(ctxSetter.calls, stockSetter.calls);
+
+  const parseSetterEdit = `
+    var calls = 0;
+    Object.defineProperty(Array.prototype, '1', {
+      configurable: true,
+      set: function() { calls++; }
+    });
+  `;
+  const stockParse = context({ installed: false, edit: parseSetterEdit });
+  const ctxParse = context({ edit: parseSetterEdit });
+  const wire = '{"@c":1,"a":{"@c":2,"x":1},"b":{"@r":2}}';
+  assertSameGraph(stockParse.JsonEx.parse(wire), ctxParse.JsonEx.parse(wire));
+  assert.equal(ctxParse.calls, stockParse.calls);
+
+  const pushEdit = `
+    var pushCalls = 0, origPush = Array.prototype.push;
+    Array.prototype.push = function() { pushCalls++; return origPush.apply(this, arguments); };
+    var root = { x: 1, self: null };
+    root.self = root;
+  `;
+  const stockPush = context({ installed: false, edit: pushEdit });
+  const ctxPush = context({ edit: pushEdit });
+  assert.equal(ctxPush.JsonEx.stringify(ctxPush.root), stockPush.JsonEx.stringify(stockPush.root));
+  assert.equal(ctxPush.pushCalls, stockPush.pushCalls);
+});
+
+test('stringify keeps objects fast for reserved primitive keys and Dates with primitive fields', () => {
+  const edit = `
+    var date = new Date(1700000000000);
+    date.tag = 42;
+    var root = { '@foo': 1, x: 2, date: date };
+  `;
+  const stock = context({ installed: false, edit });
+  const ctx = context({ edit });
+  assert.equal(ctx.JsonEx.stringify(ctx.root), stock.JsonEx.stringify(stock.root));
+  assert.equal(ctx.fast(ctx.root), true);
+  const record = ctx.PMJS.optimizations.dump().find(entry => entry.id === 'storage.jsonex-fast-objects');
+  assert.deepEqual(Array.from(record.fallbackReasons), []);
+});
+
+test('parse isolates Object.fromEntries from modified Array and Map iterators', () => {
+  const edit = `
+    var iterCalls = 0;
+    Array.prototype[Symbol.iterator] = function*() {
+      iterCalls++;
+      for (var i = 0; i < this.length; i++) {
+        yield Array.isArray(this[i]) ? [this[i][0], 99] : this[i];
+      }
+    };
+    Map.prototype[Symbol.iterator] = function*() {
+      iterCalls++;
+      yield ['x', 99];
+    };
+  `;
+  const stock = context({ installed: false, edit });
+  const ctx = context({ edit });
+  assertSameGraph(stock.JsonEx.parse('{"x":5,"y":6}'), ctx.JsonEx.parse('{"x":5,"y":6}'));
+  assert.equal(ctx.iterCalls, stock.iterCalls);
+});
+
+test('parse guards primitive prototype metadata lookups and window namespace', () => {
+  const primEdit = `
+    var calls = 0;
+    Object.defineProperty(Number.prototype, '@r', {
+      configurable: true,
+      get: function() { calls++; return this.valueOf() === 5 ? 1 : undefined; }
+    });
+  `;
+  const stockPrim = context({ installed: false, edit: primEdit });
+  const ctxPrim = context({ edit: primEdit });
+  const stockResult = stockPrim.JsonEx.parse('{"@c":1,"x":5}');
+  const ctxResult = ctxPrim.JsonEx.parse('{"@c":1,"x":5}');
+  assert.equal(ctxResult.x, ctxResult);
+  assert.equal(stockResult.x, stockResult);
+  assert.equal(ctxPrim.calls, stockPrim.calls);
+  const record = ctxPrim.PMJS.optimizations.dump().find(entry => entry.id === 'storage.jsonex-fast-objects');
+  assert.equal(record.fallbackCounts['parse: primitive prototype hook @r'], 1);
+
+  const winEdit = `
+    function AltClass() {}
+    window = { AltClass: AltClass };
+  `;
+  const stockWin = context({ installed: false, edit: winEdit });
+  const ctxWin = context({ edit: winEdit });
+  assertSameGraph(
+    stockWin.JsonEx.parse('{"@":"AltClass","@c":1,"x":5}'),
+    ctxWin.JsonEx.parse('{"@":"AltClass","@c":1,"x":5}')
+  );
 });
