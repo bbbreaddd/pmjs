@@ -475,3 +475,63 @@ test('parse guards hasOwnProperty accessors without an extra callback', () => {
   }
   assert.deepEqual(Array.from(ctx.calls), Array.from(stock.calls));
 });
+
+test('stringify keeps objects fast when nested ordinary functions or opaque builtins are present', () => {
+  const edit = `
+    function Record() {
+      this.x = 1;
+      this.fn = function() {};
+      this.arrow = () => 2;
+      this.bound = (function() {}).bind(null);
+      this.list = [1, function() {}, 3];
+      this.map = new Map([[1, 2]]);
+      this.regex = /abc/;
+      this.bytes = new Uint8Array([1, 2]);
+      this.boxed = new Number(7);
+    }
+    var root = { record: new Record() };
+  `;
+  const stock = context({ installed: false, edit });
+  const ctx = context({ edit });
+  assert.equal(ctx.JsonEx.stringify(ctx.root), stock.JsonEx.stringify(stock.root));
+  assert.equal(ctx.fast(ctx.root), true);
+  assert.equal(ctx.fast(ctx.root.record), true);
+  const record = ctx.PMJS.optimizations.dump().find(entry => entry.id === 'storage.jsonex-fast-objects');
+  assert.deepEqual(Array.from(record.fallbackReasons), []);
+});
+
+test('stringify preserves stock behavior for own non-enumerable constructor name getter without extra calls', () => {
+  const edit = `
+    var calls = [], root = { x: 1 };
+    function Ctor() {}
+    Object.defineProperty(Ctor, 'name', {
+      get: function() { calls.push(!!root['@c']); return root['@c'] ? 'Live' : 'Detached'; }
+    });
+    Object.defineProperty(root, 'constructor', { value: Ctor });
+  `;
+  const stock = context({ installed: false, edit });
+  const ctx = context({ edit });
+  assert.equal(ctx.JsonEx.stringify(ctx.root), stock.JsonEx.stringify(stock.root));
+  assert.deepEqual(Array.from(ctx.calls), Array.from(stock.calls));
+});
+
+test('stringify matches stock for circular root arrays, named array properties, and prototype objects in graph', () => {
+  const edit = `
+    var proto = { inherited: 1 };
+    var child = Object.create(proto);
+    child.own = 2;
+    var arr = [10, 20];
+    arr.extra = { nested: 30 };
+    var circularArr = [];
+    circularArr.push(circularArr);
+    var root = { proto: proto, child: child, arr: arr, circularArr: circularArr };
+  `;
+  const stock = context({ installed: false, edit });
+  const ctx = context({ edit });
+  assert.equal(ctx.JsonEx.stringify(ctx.root), stock.JsonEx.stringify(stock.root));
+  assert.equal(ctx.JsonEx._id, stock.JsonEx._id);
+  assert.equal(ctx.fast(ctx.root), true);
+  assert.equal(ctx.fast(ctx.child), true);
+  const record = ctx.PMJS.optimizations.dump().find(entry => entry.id === 'storage.jsonex-fast-objects');
+  assert.deepEqual(Array.from(record.fallbackReasons), []);
+});

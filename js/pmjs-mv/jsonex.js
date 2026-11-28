@@ -1,6 +1,6 @@
 // Stock MV JsonEx deletes temporary metadata, leaving V8 objects in dictionary
-// mode. Serialize data-only copies and rebuild parsed objects to keep them fast;
-// graphs with serialization hooks use stock behavior on the original objects.
+// mode. Encode a detached wire graph and rebuild parsed objects to keep live
+// objects fast; graphs with serialization hooks use stock behavior on originals.
 var PMJS_JSONEX_STOCK = {
   stringify: ['f828473f50eb89841799e5931d5afb03a48be61ecce223823b432ed4ddf8d8a0'],
   parse: ['73b2d0010667280feea4478bee3525547e336af3be36433872315e100c95204f'],
@@ -17,8 +17,16 @@ var PMJS_JSONEX_STOCK = {
 // Capture these before game scripts can replace serialization hooks.
 var PMJS_JSONEX_INTRINSICS = {
   parse: JSON.parse, stringify: JSON.stringify,
+  objectTag: Object.prototype.toString,
   dateJSON: Date.prototype.toJSON, dateValue: Date.prototype.valueOf,
   dateISO: Date.prototype.toISOString, datePrimitive: Date.prototype[Symbol.toPrimitive],
+  numberValue: Number.prototype.valueOf, numberString: Number.prototype.toString,
+  stringValue: String.prototype.valueOf, stringString: String.prototype.toString,
+  fnHasInstance: Function.prototype[Symbol.hasInstance],
+  typedTag: (function() {
+    var d = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), Symbol.toStringTag);
+    return d && d.get;
+  })(),
   hasOwn: Object.prototype.hasOwnProperty, setPrototypeOf: Object.setPrototypeOf
 };
 
@@ -39,70 +47,213 @@ function installNativeJsonEx() {
   var methods = {};
   for (var name in PMJS_JSONEX_STOCK) methods[name] = JsonEx[name];
   var native = PMJS_JSONEX_INTRINSICS;
-  var objectTag = Object.prototype.toString;
-  var isProxy = __pmjsBuiltinRequire('util').types.isProxy;
+  var utilTypes = __pmjsBuiltinRequire('util').types;
+  var isProxy = utilTypes.isProxy;
+  var getProto = Object.getPrototypeOf;
+  var getDesc = Object.getOwnPropertyDescriptor;
   var unsupported = {};
-  var hookNames = ['toJSON', 'constructor', 'hasOwnProperty', '@', '@c', 'valueOf', 'toISOString', Symbol.toPrimitive, Symbol.toStringTag];
+  var opaqueChecks = [
+    utilTypes.isMap, utilTypes.isSet, utilTypes.isWeakMap, utilTypes.isWeakSet,
+    utilTypes.isRegExp, utilTypes.isAnyArrayBuffer, utilTypes.isArrayBufferView,
+    utilTypes.isPromise, utilTypes.isSymbolObject
+  ];
 
-  function copyGraph(value, copies, checkedPrototypes, depth) {
-    if (depth >= JsonEx.maxDepth) return unsupported;
-    if (typeof value === 'function') return unsupported;
-    if (!value || typeof value !== 'object') return value;
-    if (copies.has(value)) return copies.get(value);
-    if (isProxy(value) || !Object.isExtensible(value)) return unsupported;
-    for (var proto = Object.getPrototypeOf(value); proto; proto = Object.getPrototypeOf(proto)) {
-      if (checkedPrototypes.has(proto)) break;
-      if (isProxy(proto)) return unsupported;
-      for (var index = 0; index < hookNames.length; index++) {
-        var descriptor = Object.getOwnPropertyDescriptor(proto, hookNames[index]);
-        if (descriptor && !('value' in descriptor)) return unsupported;
-        if (descriptor && hookNames[index] === 'constructor') {
-          var constructor = descriptor.value;
-          var nameDescriptor = typeof constructor === 'function' && !isProxy(constructor) &&
-            Object.getOwnPropertyDescriptor(constructor, 'name');
-          if (!nameDescriptor || !('value' in nameDescriptor) ||
-              typeof nameDescriptor.value !== 'string') return unsupported;
+  function reject(reason, path) {
+    throw { marker: unsupported, reason: reason, path: path };
+  }
+
+  function encodeGraph(root, maxDepth) {
+    var ids = new Map();
+    var chains = new Map();
+    var nextId = 1;
+
+    function chain(value, path) {
+      var proto = getProto(value);
+      var info = chains.get(proto);
+      if (info) return info;
+      var props = new Map();
+      var ancestors = [];
+      var normalArray = false;
+      for (var p = proto; p; p = getProto(p)) {
+        if (isProxy(p)) reject('proxy prototype', path);
+        ancestors.push(p);
+        if (p === Array.prototype) normalArray = true;
+        var keys = Reflect.ownKeys(p);
+        for (var i = 0; i < keys.length; i++) {
+          if (!props.has(keys[i])) props.set(keys[i], getDesc(p, keys[i]));
         }
       }
-      checkedPrototypes.add(proto);
+      info = { props: props, normalArray: normalArray, ancestors: ancestors };
+      chains.set(proto, info);
+      return info;
     }
-    if (native.hasOwn.call(value, '@') || native.hasOwn.call(value, '@c')) return unsupported;
-    var keys = Reflect.ownKeys(value);
-    var fields = new Array(keys.length);
-    for (var index = 0; index < keys.length; index++) {
-      var field = Object.getOwnPropertyDescriptor(value, keys[index]);
-      if (!('value' in field)) return unsupported;
-      fields[index] = field;
-    }
-    var tag = objectTag.call(value);
-    if (typeof value.toJSON === 'function' && !(tag === '[object Date]' &&
-        value.toJSON === native.dateJSON && value.valueOf === native.dateValue &&
-        value.toISOString === native.dateISO &&
-        value[Symbol.toPrimitive] === native.datePrimitive)) return unsupported;
-    if (tag !== '[object Object]' && tag !== '[object Array]') {
-      return keys.length ? unsupported : value;
-    }
-    if (Symbol.toStringTag in value) return unsupported;
-    if (value.hasOwnProperty !== Object.prototype.hasOwnProperty) return unsupported;
-    var copy = tag === '[object Array]' ?
-      Object.setPrototypeOf(new Array(value.length), null) : { ...value };
-    copies.set(value, copy);
-    for (var index = 0; index < keys.length; index++) {
-      var field = fields[index];
-      // Stock traversal ignores nonenumerable and symbol properties. Keep their
-      // descriptors without walking arbitrary caches or other unsaved state.
-      if (field.enumerable && typeof keys[index] === 'string') {
-        field.value = copyGraph(field.value, copies, checkedPrototypes, depth + 2);
+
+    function check(value, depth, path) {
+      if (depth >= maxDepth) reject('depth limit', path);
+      if (value === null || (typeof value !== 'object' && typeof value !== 'function')) {
+        if (typeof value === 'bigint') reject('BigInt', path);
+        return { data: false };
       }
-      if (field.value === unsupported) return unsupported;
-      if (field.enumerable && field.writable && field.configurable) {
-        copy[keys[index]] = field.value;
-      } else {
-        Object.defineProperty(copy, keys[index], field);
+      if (isProxy(value)) reject('proxy', path);
+      var c = chain(value, path);
+      function prop(k) { return getDesc(value, k) || c.props.get(k); }
+      function valueOf(k) {
+        var d = prop(k);
+        if (d && !native.hasOwn.call(d, 'value')) reject('accessor ' + String(k), path);
+        return d && d.value;
       }
+      var tagDesc = prop(Symbol.toStringTag);
+      if (tagDesc && !native.hasOwn.call(tagDesc, 'value') &&
+          !(utilTypes.isTypedArray(value) && tagDesc.get === native.typedTag)) {
+        reject('custom object tag', path);
+      }
+      var kind = native.objectTag.call(value);
+      var hook = valueOf('toJSON');
+      if (typeof value === 'function') {
+        if (kind === '[object Object]' || kind === '[object Array]' || typeof hook === 'function' ||
+            (depth === 1 && (getDesc(value, '@') || getDesc(value, '@c')))) {
+          reject('function serialization hook or root metadata', path);
+        }
+        return { data: false };
+      }
+      if (prop('@') || prop('@c')) reject('existing metadata', path);
+      if (kind === '[object Date]' && utilTypes.isDate(value)) {
+        if (Reflect.ownKeys(value).length) reject('Date own fields', path);
+        if (valueOf('toJSON') !== native.dateJSON || valueOf('valueOf') !== native.dateValue ||
+            valueOf('toISOString') !== native.dateISO ||
+            valueOf(Symbol.toPrimitive) !== native.datePrimitive) {
+          reject('modified Date hook', path);
+        }
+        return { data: false };
+      }
+      if (kind !== '[object Object]' && kind !== '[object Array]') {
+        if (Array.isArray(value)) reject('tagged array', path);
+        if (typeof hook === 'function') reject('opaque toJSON', path);
+        if (utilTypes.isNumberObject(value)) {
+          if (prop(Symbol.toPrimitive)) reject('boxed primitive conversion', path);
+          if (valueOf('valueOf') !== native.numberValue || valueOf('toString') !== native.numberString) {
+            reject('modified boxed hook', path);
+          }
+        } else if (utilTypes.isStringObject(value)) {
+          if (prop(Symbol.toPrimitive)) reject('boxed primitive conversion', path);
+          if (valueOf('valueOf') !== native.stringValue || valueOf('toString') !== native.stringString) {
+            reject('modified boxed hook', path);
+          }
+        } else if (!utilTypes.isBooleanObject(value)) {
+          var knownOpaque = false;
+          for (var i = 0; i < opaqueChecks.length; i++) {
+            if (opaqueChecks[i](value)) { knownOpaque = true; break; }
+          }
+          if (!knownOpaque) reject('unreviewed opaque object', path);
+        }
+        var opaqueKeys = Object.keys(value);
+        for (var i = 0; i < opaqueKeys.length; i++) {
+          var okKey = opaqueKeys[i];
+          var od = getDesc(value, okKey);
+          if (!od || !od.enumerable) continue;
+          if (!native.hasOwn.call(od, 'value') || typeof od.value === 'bigint' ||
+              (od.value !== null && (typeof od.value === 'object' || typeof od.value === 'function'))) {
+            reject('opaque enumerable state', path + '.' + okKey);
+          }
+        }
+        return { data: false };
+      }
+      if (tagDesc) reject('custom object tag', path);
+      if (typeof hook === 'function') reject('toJSON', path);
+      if (!Object.isExtensible(value)) reject('nonextensible object', path);
+      if (valueOf('hasOwnProperty') !== native.hasOwn) reject('custom hasOwnProperty', path);
+      var ctor = valueOf('constructor');
+      if (typeof ctor !== 'function' || isProxy(ctor)) reject('constructor', path);
+      var nameDesc = getDesc(ctor, 'name');
+      if (!nameDesc || typeof nameDesc.value !== 'string') reject('constructor name', path);
+      var array = Array.isArray(value);
+      if (array !== c.normalArray) reject('unusual array prototype', path);
+      if (array) {
+        c.props.forEach(function(_, key) {
+          if (typeof key === 'string' && /^(0|[1-9][0-9]*)$/.test(key)) {
+            reject('inherited array index', path);
+          }
+        });
+      }
+      return {
+        data: true,
+        array: array,
+        name: nameDesc.value,
+        keys: array ? Object.getOwnPropertyNames(value) : Object.keys(value),
+        length: array ? value.length : 0
+      };
     }
-    Object.setPrototypeOf(copy, Object.getPrototypeOf(value));
-    return copy;
+
+    function seenId(value, path) {
+      if (ids.has(value)) return ids.get(value);
+      if (isProxy(value)) reject('proxy', path);
+      if (getDesc(value, '@c')) reject('existing metadata', path);
+      var c = chain(value, path);
+      if (c.props.has('@c')) reject('existing metadata', path);
+      for (var i = 0; i < c.ancestors.length; i++) {
+        if (ids.has(c.ancestors[i])) return ids.get(c.ancestors[i]);
+      }
+      return undefined;
+    }
+
+    function project(value, depth, path) {
+      var q = check(value, depth, path);
+      if (!q.data) return value;
+      var objId = nextId++;
+      ids.set(value, objId);
+      var out = q.array ?
+        Object.setPrototypeOf(new Array(q.length), null) :
+        Object.create(null);
+      for (var i = 0; i < q.keys.length; i++) {
+        var key = q.keys[i];
+        var d = getDesc(value, key);
+        if (!d || !d.enumerable) {
+          if (q.array && /^(0|[1-9][0-9]*)$/.test(key)) {
+            reject('non-enumerable array index', path + '.' + key);
+          }
+          continue;
+        }
+        var p = path + '.' + key;
+        if (!native.hasOwn.call(d, 'value')) reject('enumerable accessor', p);
+        if (/^@./.test(key)) reject('reserved metadata key', p);
+        var v = d.value;
+        if (v !== null && typeof v === 'object' && !d.writable) reject('readonly object field', p);
+        var ref = v !== null && typeof v === 'object' ? seenId(v, p) : undefined;
+        var result;
+        if (ref !== undefined) {
+          result = { '@r': ref };
+        } else {
+          var body = project(v, depth + 2, p);
+          result = Array.isArray(v) ? { '@c': ids.get(v), '@a': body } : body;
+        }
+        out[key] = result;
+      }
+      if (!q.array) {
+        out['@c'] = objId;
+        if (q.name !== 'Object' && q.name !== 'Array') out['@'] = q.name;
+      }
+      return out;
+    }
+
+    try {
+      var globals = [Object.prototype, Array.prototype];
+      var globalKeys = ['toJSON', '@', '@c', Symbol.toStringTag];
+      for (var gi = 0; gi < globals.length; gi++) {
+        for (var ki = 0; ki < globalKeys.length; ki++) {
+          if (getDesc(globals[gi], globalKeys[ki])) {
+            reject('global prototype hook ' + String(globalKeys[ki]), '$');
+          }
+        }
+      }
+      var fnHasInst = getDesc(Function.prototype, Symbol.hasInstance);
+      if (getDesc(Array, Symbol.hasInstance) || !fnHasInst || fnHasInst.value !== native.fnHasInstance) {
+        reject('custom array instanceof', '$');
+      }
+      return { ok: true, encoded: project(root, 1, '$'), nextId: nextId };
+    } catch (e) {
+      if (e && e.marker === unsupported) return { ok: false, reason: e.reason, path: e.path };
+      throw e;
+    }
   }
 
   function copyParsedGraph(value, copies) {
@@ -121,6 +272,7 @@ function installNativeJsonEx() {
   function unchanged(receiver) {
     var hasOwn = Object.getOwnPropertyDescriptor(Object.prototype, 'hasOwnProperty');
     if (receiver !== JsonEx || JSON.parse !== native.parse || JSON.stringify !== native.stringify ||
+        Object.prototype.toString !== native.objectTag ||
         !hasOwn || !('value' in hasOwn) || hasOwn.value !== native.hasOwn ||
         Object.setPrototypeOf !== native.setPrototypeOf) return false;
     for (var name in methods) {
@@ -178,8 +330,8 @@ function installNativeJsonEx() {
     return true;
   }
 
-  function fallback(operation, receiver, input, reason) {
-    PMJS.optimizations.reportFallback(id, operation + ': ' + reason);
+  function fallback(operation, receiver, input, reason, detail) {
+    PMJS.optimizations.reportFallback(id, operation + ': ' + reason, detail);
     return methods[operation].call(receiver, input);
   }
 
@@ -187,12 +339,17 @@ function installNativeJsonEx() {
     var depth = Object.getOwnPropertyDescriptor(JsonEx, 'maxDepth');
     var counter = Object.getOwnPropertyDescriptor(JsonEx, '_id');
     if (!unchanged(this) || !depth || typeof depth.value !== 'number' ||
-        !counter || typeof counter.value !== 'number') {
+        !counter || !('value' in counter) || !counter.writable ||
+        typeof counter.value !== 'number') {
       return fallback('stringify', this, object, 'modified serializer');
     }
-    var copy = copyGraph(object, new Map(), new Set(), 1);
-    if (copy === unsupported) return fallback('stringify', this, object, 'unsupported save graph');
-    return methods.stringify.call(this, copy);
+    var result = encodeGraph(object, depth.value);
+    if (!result.ok) {
+      return fallback('stringify', this, object, 'unsupported save graph',
+        result.reason + ' at ' + result.path);
+    }
+    JsonEx._id = result.nextId;
+    return native.stringify(result.encoded);
   };
   JsonEx.parse = function(json) {
     if (!unchanged(this) || typeof json !== 'string') {
