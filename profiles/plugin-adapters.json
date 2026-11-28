@@ -219,6 +219,14 @@
       "modules": [
         "js/pmjs-plugins/yanfly/item-core.js"
       ]
+    },
+    {
+      "plugins": [
+        "Aetherflow_PreloadEverything"
+      ],
+      "modules": [
+        "js/pmjs-plugins/aetherflow/audio-cache.js"
+      ]
     }
   ]
 }

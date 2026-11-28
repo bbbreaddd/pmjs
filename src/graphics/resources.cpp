@@ -2668,18 +2668,34 @@ std::size_t ImageStore::preparedPageTextureBytes() const {
 }
 
 void ImageStore::trimPreparedPageTextures() {
-  auto bytes = preparedPageTextureBytes();
-  if (bytes <= preparedPageCacheBudget) return;
+  std::unordered_map<const SharedTexture*, std::size_t> refCounts;
   std::vector<PreparedBacking::Page*> pages;
-  for (auto& slot : slots_) if (slot.live && slot.prepared)
-    for (auto& page : slot.prepared->pages)
-      if (page.sharedTexture || page.sharedPremultipliedTexture) pages.push_back(&page);
-  std::stable_sort(pages.begin(), pages.end(), [](const auto* a, const auto* b) { return a->lastGpuUse < b->lastGpuUse; });
+  std::size_t bytes = 0;
+  for (auto& slot : slots_) if (slot.live && slot.prepared) {
+    for (auto& page : slot.prepared->pages) {
+      if (!page.sharedTexture && !page.sharedPremultipliedTexture) continue;
+      pages.push_back(&page);
+      for (const auto& texture : {page.sharedTexture, page.sharedPremultipliedTexture}) {
+        if (!texture) continue;
+        if (refCounts[texture.get()]++ == 0) bytes += texture->bytes;
+      }
+    }
+  }
+  if (bytes <= preparedPageCacheBudget) return;
+  std::stable_sort(pages.begin(), pages.end(), [](const auto* a, const auto* b) {
+    return a->lastGpuUse < b->lastGpuUse;
+  });
   for (auto* page : pages) {
     if (bytes <= preparedPageCacheBudget) break;
+    for (auto* texture : {&page->sharedTexture, &page->sharedPremultipliedTexture}) {
+      if (!*texture) continue;
+      const auto it = refCounts.find(texture->get());
+      if (it != refCounts.end() && --(it->second) == 0) {
+        bytes -= (*texture)->bytes;
+      }
+      texture->reset();
+    }
     page->texture = page->premultipliedTexture = 0;
-    page->sharedTexture.reset(); page->sharedPremultipliedTexture.reset();
-    bytes = preparedPageTextureBytes();
   }
 }
 

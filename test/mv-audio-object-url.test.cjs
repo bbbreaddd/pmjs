@@ -868,11 +868,11 @@ test('direct MV audio construction infers recognized folders and preserves expli
   assert.deepEqual(intents, ['effect', 'music', 'ambient', 'jingle', 'unknown', 'music', 'unknown', 'effect']);
 });
 
-test('OMORI cache accounting evicts native-backed sounds without destroying retained buffers', () => {
+test('Aetherflow cache accounting evicts native-backed sounds without destroying retained buffers', () => {
   const context = contextFor({ hasEncryptedAudio: false }, undefined, Date, true);
   let next = 0;
   context.NativeHost.media.loadAudio = () => ({ handle: ++next, duration: 1 });
-  runModule(context, 'patches/omori/plugins.js');
+  runModule(context, 'js/pmjs-plugins/aetherflow/audio-cache.js');
   vm.runInContext(`WebAudio.prototype.bufferSize = function() {
     return this._buffer ? this._buffer.length : null;
 };`, context);
@@ -896,12 +896,12 @@ test('OMORI cache accounting evicts native-backed sounds without destroying reta
   assert.equal(buffers[118].bufferSize(), 0);
 });
 
-test('OMORI preserves unrecognized guest audio accounting', () => {
+test('Aetherflow adapter preserves unrecognized guest audio accounting', () => {
   const context = contextFor({ hasEncryptedAudio: false }, undefined, Date, true);
-  runModule(context, 'patches/omori/plugins.js');
+  runModule(context, 'js/pmjs-plugins/aetherflow/audio-cache.js');
   const custom = function() { return 123; };
   context.WebAudio.prototype.bufferSize = custom;
   context.PMJS.methods.install();
   assert.equal(context.WebAudio.prototype.bufferSize, custom);
-  assert.deepEqual(context.compatHits, [['omori.audio-cache-size', 'unrecognized audio cache accounting']]);
+  assert.deepEqual(context.compatHits, [['plugins.aetherflow.audio-cache-size', 'unrecognized audio cache accounting']]);
 });

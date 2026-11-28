@@ -253,9 +253,10 @@ test('adapter modes are deterministic with and without game evidence', async () 
   await assert.rejects(compose(undefined), /requires --game/);
   const all = (await compose(game, { adapters: 'all' })).modules.map(item => item.module);
   assert.ok(all.includes('js/pmjs-plugins/yed/tiled.js'));
-  assert.ok(!all.some(name => name.startsWith('js/pmjs-plugins/aetherflow/')));
+  assert.ok(all.includes('js/pmjs-plugins/aetherflow/audio-cache.js'));
   const none = (await compose(game, { adapters: 'none' })).modules.map(item => item.module);
   assert.ok(!none.includes('js/pmjs-plugins/yed/tiled.js'));
+  assert.ok(!none.includes('js/pmjs-plugins/aetherflow/audio-cache.js'));
 });
 
 test('print-modules writes only JSON to stdout', () => {
