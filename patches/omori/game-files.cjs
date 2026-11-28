@@ -84,16 +84,16 @@ function createGameFiles({ native, read, readAsync = async name => read(name), c
     const bytes = await readAsync(file);
     return bytes === null ? null : decode(file, bytes);
   }
-  function layer(name) {
+  function layer(name, { retainFiles = true } = {}) {
     const output = createLayer(name), files = new Map();
     return {
       write(name, input) {
         const logical = canonical(name), bytes = decode(name, input);
-        files.set(logical, { path: logical, bytes });
+        if (retainFiles) files.set(logical, { path: logical, bytes });
         output.write(logical, bytes);
       },
       finish() { return { ...output.finish(), files: [...files.values()] }; },
-      dispose() { output.dispose(); }
+      dispose() { files.clear(); output.dispose(); }
     };
   }
   return { read: get, readAsync: getAsync, resolve: source, remove, rename, getEncryptionKey: key,

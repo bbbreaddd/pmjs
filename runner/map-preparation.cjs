@@ -276,6 +276,7 @@ async function prepareMapsPhase({ gameRoot, cacheRoot, native, width = 816, heig
       /^[a-f0-9]{32}$/i.test(system.encryptionKey) ? Buffer.from(system.encryptionKey, 'hex') : null;
     const contract = await engineContract(game, mz);
     const sharedDependencies = [...contract.dependencies, systemInput.dependency, sheetsInput.dependency];
+    session.mapDependencies = sharedDependencies;
     const checkedDependencies = new Map();
     async function validateDependencies(dependencies) {
       for (const dependency of dependencies) {
@@ -525,7 +526,7 @@ async function prepareMapsPhase({ gameRoot, cacheRoot, native, width = 816, heig
           key = cachedEntryKey;
         } else {
           key = identity({ compiler: COMPILER_VERSION, processor: native.assets.tilePreparationVersion,
-            demand, dependencies: dependencies.map(dependency => dependency.hash), contract: contract.identity, width, height,
+            demand, dependencies: dependencies.map(dependency => dependency.hash), engine: contract.identity.engine, width, height,
             sources: inputs.map(({ source, sourceHash }) => ({ source, sourceHash })) });
         }
         mapInputs[filename] = { ...mapInputs[filename], entryKey: key, entrySources };

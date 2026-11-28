@@ -524,3 +524,75 @@ test('publication failure preserves prior omoriBackports and loadEncrypted yield
   assert.equal(imgScope.PMJS.images.loadEncrypted(
     new imgScope.NativeImage(), 'img/system/items/itemCharms.rpgmvp', 'k', 'img/system/items/itemCharms.png'), false);
 });
+
+test('runner lifecycle reuses catalogs across launches, randomized plugins and texture enable/disable', async t => {
+  const { createPreparationLifecycle } = require('../runner/index.cjs');
+  const { preparationLocks } = require('./helpers/preparation-lock.cjs');
+  const { png } = require('./helpers/png.cjs');
+  const crypto = require('node:crypto');
+  const f = fixture(); f.install();
+  const original = png(1, 1, Buffer.from([1, 2, 3, 255]));
+  const replacement = png(1, 1, Buffer.from([4, 5, 6, 255]));
+  f.write('img/pictures/a.png', original);
+  f.write('data/System.json', '{}');
+  const resolve = source => {
+    const mounted = f.mounts.length && path.join(f.mounts.at(-1), source);
+    const file = mounted && fs.existsSync(mounted) ? mounted : path.join(f.gameRoot, source);
+    return fs.existsSync(file) ? file : null;
+  };
+  const enumerate = root => fs.readdirSync(root, { withFileTypes: true }).flatMap(entry => {
+    const file = path.join(root, entry.name);
+    return entry.isDirectory() ? enumerate(file).map(name => entry.name + '/' + name) : [entry.name];
+  });
+  f.native.fs.exists = source => !!resolve(source);
+  f.native.fs.inventory = () => [...new Set([...enumerate(f.gameRoot), ...(f.mounts.length ? enumerate(f.mounts.at(-1)) : [])])];
+  f.native.pollEvents = () => true;
+  f.native.runtime.memory = { snapshot: () => null };
+  f.native.storage = { readText: () => null };
+  let generated = 0;
+  f.native.assets = { ...preparationLocks(), sourcePath: resolve,
+    sourceIdentity: source => crypto.createHash('sha256').update(resolve(source)).update(fs.readFileSync(resolve(source))).digest('hex'),
+    processImage(source, directory, recipe, input) {
+      generated++;
+      fs.writeFileSync(path.join(directory, 'page-0.png'), fs.readFileSync(input || resolve(source)));
+      return { version: 1, width: 1, height: 1, pages: [{ path: 'page-0.png', width: 1, height: 1 }],
+        cells: [{ rect: [0,0,1,1], crop: [0,0,1,1], page: 0, atlas: [0,0,1,1], fill: [0,0,0,0] }] };
+    },
+    installPrepared(entries, capture) {
+      for (const entry of entries) if (capture) entry.pageIdentities = ['page-id'];
+      return { accepted: entries.map(entry => entry.source), rejected: [] };
+    },
+    installPreparedCatalog(entries) {
+      for (const entry of entries) assert.equal(entry.sourceIdentity, this.sourceIdentity(entry.source), 'catalog must rebind physical sources');
+      return { accepted: entries.map(entry => entry.source), rejected: [] };
+    },
+    installDerivedCatalog: () => ({ accepted: [], rejected: [] })
+  };
+  Object.assign(f.options, { width: 64, height: 64 });
+  Object.assign(f.options.assetPreparation, { enabled: true, maps: false, pageCodec: 'png', workspaceBytes: 1024 * 1024 });
+  t.mock.method(console, 'log', () => {});
+  for (let launch = 0; launch < 3; launch++) {
+    f.options.preparedGameRoots = f.prepare();
+    const lifecycle = createPreparationLifecycle(f.options, f.native, null);
+    await lifecycle.prepare();
+    if (launch > 0) assert.equal(f.native.assets.preparationStats.catalogHit, true);
+    f.native.runtime.refreshAssets = lifecycle.refresh;
+    const randomName = crypto.randomBytes(32).toString('hex');
+    const entries = [
+      { path: 'js/plugins/' + randomName + '.js', bytes: Buffer.from('plugin') },
+      { path: 'img/pictures/a.png', bytes: replacement }
+    ];
+    await f.native.runtime.oneLoader.publish(entries, { ['js/plugins/' + randomName + '.js']: '@assistant/0' });
+    if (launch > 0) assert.equal(f.native.assets.preparationStats.catalogHit, true);
+    await f.native.runtime.oneLoader.publish([
+      ...entries.slice(0, 1).map(entry => ({ ...entry, bytes: Buffer.from('unrelated plugin edit') })), entries[1]
+    ]);
+    assert.equal(f.native.assets.preparationStats.catalogHit, true);
+  }
+  assert.equal(generated, 2, 'only original and replacement texture require generation');
+  for (let index = 0; index < 5; index++)
+    await f.native.runtime.oneLoader.publish([{ path: 'img/pictures/a.png', bytes: png(1, 1, Buffer.from([20 + index, 5, 6, 255])) }]);
+  const beforeDisable = generated;
+  await f.native.runtime.oneLoader.publish([{ path: 'js/plugins/disabled.js', bytes: Buffer.from('plugin') }]);
+  assert.equal(generated, beforeDisable, 'disabling the replacement reuses original preparation after many transitional configurations');
+});

@@ -11,7 +11,7 @@ const entries = [
   { id: 'frameRate', label: 'Frame-rate limit', values: [null, 30, 60, 120] },
   { id: 'fpsCounter', label: 'FPS counter' },
   { id: 'reset', label: 'Restore defaults' },
-  { id: 'rebuild', label: 'Rebuild assets next launch' }
+  { id: 'rebuild', label: 'Verify and repair assets next launch' }
 ];
 
 function createSettings({ native, fonts, storage }) {

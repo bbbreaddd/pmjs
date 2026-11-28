@@ -81,8 +81,8 @@ function prepare(options) {
       const source = read(name);
       return import('data:text/javascript;base64,' + source.toString('base64'));
     },
-    async publish(entries) {
-      const layer = files.createLayer('oneloader');
+    async publish(entries, preparationAliases = {}) {
+      const layer = files.createLayer('oneloader', { retainFiles: false });
       try {
         for (const name of metadataFiles) layer.write(name, fs.readFileSync(path.join(prepared.root, name)));
         const overridden = new Map();
@@ -112,10 +112,10 @@ function prepare(options) {
           ? compatibility.evaluate({ native, files: effectiveFiles })
           : initialEvaluation;
         for (const [name, bytes] of evaluated.files) layer.write(name, bytes);
-        const { root, changed } = layer.finish();
+        const { root, changed, preparationIdentity } = layer.finish();
         if (mountedRoot !== root || changed) {
           native.fs.mountReadOnlyOverlay(root);
-          if (native.runtime.refreshAssets) await native.runtime.refreshAssets([root]);
+          if (native.runtime.refreshAssets) await native.runtime.refreshAssets([root], { preparationIdentity, preparationAliases });
           mountedRoot = root;
         }
         compatibility.applyDataBackports(native, evaluated.backports);

@@ -1,5 +1,7 @@
 'use strict';
 
+const fs = require('node:fs');
+const path = require('node:path');
 const { parsePluginManifest } = require('./plugin-manifest.cjs');
 async function yedSideviewFrames(read, logger = console) {
   const frames = new Map();
@@ -43,4 +45,22 @@ async function yedSideviewFrames(read, logger = console) {
   }
 }
 
-module.exports = { yedSideviewFrames };
+async function automaticImageRecipes({ native, gameRoot, logger }) {
+  const discovered = await yedSideviewFrames(async source => {
+    if (native.fs?.readBytes) {
+      const reader = native.runtime?.gameFiles;
+      const logical = reader?.resolve?.(source) || source;
+      const bytes = native.fs.readBytes(logical);
+      return bytes === null ? null : Buffer.from(reader?.decode?.(logical, bytes) ?? bytes);
+    }
+    const file = typeof native.assets.sourcePath === 'function'
+      ? native.assets.sourcePath(source) : path.join(gameRoot, source);
+    if (!file) return null;
+    try { return await fs.promises.readFile(file); }
+    catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  }, logger);
+  const frames = new Map([...discovered].map(([source, frame]) => [source.toLowerCase(), frame]));
+  return { version: 1, sideview: [...frames].sort(([a], [b]) => a.localeCompare(b)) };
+}
+
+module.exports = { yedSideviewFrames, automaticImageRecipes };

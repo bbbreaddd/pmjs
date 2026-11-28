@@ -874,3 +874,129 @@ test('warm startup catalog skips reading and hashing unchanged portable asset in
   assert.equal(warm.cancelled, false);
   assert.equal(indexReads, 0);
 });
+
+test('configuration transitions retain reusable original and replacement outputs after leases end', async () => {
+  const f = fixture(), source = path.join(f.gameRoot, 'img/pictures/a.png');
+  const original = await f.run({ preparationIdentity: hash('original') });
+  const first = original.images.entries[0].directory;
+  fs.appendFileSync(source, 'replacement');
+  const modded = await f.run({ preparationIdentity: hash('modded') });
+  const replacement = modded.images.entries[0].directory;
+  assert.notEqual(first, replacement);
+  assert.ok(fs.existsSync(first));
+  fs.writeFileSync(source, PNG);
+  const restored = await f.run({ preparationIdentity: hash('original') });
+  assert.equal(restored.images.generated, 0);
+  assert.equal(restored.images.entries[0].directory, first);
+  assert.ok(fs.existsSync(replacement));
+  for (let index = 0; index < 5; index++) {
+    fs.writeFileSync(source, Buffer.concat([PNG, Buffer.from(String(index))]));
+    await f.run({ preparationIdentity: hash('configuration-' + index) });
+  }
+  const state = JSON.parse(fs.readFileSync(path.join(original.root, 'preparation-state.json'))).data;
+  assert.equal(state.indices.preparations.length, 4);
+  assert.equal(Object.keys(state.results).length, 4);
+  assert.equal(fs.existsSync(first), false);
+});
+
+test('malformed invalidations recover once and invalidate all configuration catalogs', async () => {
+  const f = fixture(), assets = f.options.native.assets;
+  assets.installPrepared = (entries, capture) => {
+    for (const entry of entries) if (capture) entry.pageIdentities = ['page-id'];
+    return { accepted: entries.map(entry => entry.source), rejected: [] };
+  };
+  assets.installPreparedCatalog = entries => ({ accepted: entries.map(entry => entry.source), rejected: [] });
+  assets.installDerivedCatalog = () => ({ accepted: [], rejected: [] });
+  const firstOptions = { ...f.options, preparationIdentity: hash('first'), fastStartup: true };
+  const secondOptions = { ...firstOptions, preparationIdentity: hash('second') };
+  const first = await prepareGameAssets(firstOptions); first.releaseCacheLease();
+  const second = await prepareGameAssets(secondOptions); second.releaseCacheLease();
+  const directory = path.join(first.root, 'invalidations'); fs.mkdirSync(directory);
+  fs.writeFileSync(path.join(directory, hash('broken') + '.json'), '{');
+  fs.writeFileSync(path.join(directory, hash('malformed') + '.json'), '{"version":7}');
+  fs.writeFileSync(path.join(directory, hash('null') + '.json'), 'null');
+  await first.invalidate('img/pictures/a.png');
+  assert.equal(await loadCatalog(secondOptions), null);
+  const repaired = await prepareGameAssets(secondOptions); repaired.releaseCacheLease();
+  assert.ok(repaired.catalogSaved);
+  assert.equal(await loadCatalog(firstOptions), null, 'other configurations cannot retain invalidated catalogs');
+  assert.deepEqual(fs.readdirSync(directory), ['quarantined-marker.json']);
+  assert.ok((await loadCatalog(secondOptions)).images.catalogHit);
+});
+
+test('cache-open and later phase failures clear every prepared resource registry', async () => {
+  for (const failAt of ['open', 'maps']) {
+    const f = fixture(), native = f.options.native, calls = [];
+    for (const method of ['installPrepared', 'installDecrypted', 'installPackedFiles', 'installImageStorage', 'installTileSets'])
+      native.assets[method] = entries => { calls.push([method, entries]); return { accepted: [], rejected: [] }; };
+    native.assets.preparedMapIndex = { old: true };
+    native.assets.portArtifact = () => Buffer.from('old');
+    native.media = { installAudioViews: entries => { calls.push(['audio', entries]); } };
+    if (failAt === 'open') native.assets.tryAcquirePreparationLock = () => { throw new Error('unavailable'); };
+    else {
+      fs.mkdirSync(path.join(f.gameRoot, 'data'));
+      fs.writeFileSync(path.join(f.gameRoot, 'data/Map001.json'), '{}');
+    }
+    await prepareGameAssets({ ...f.options, images: false, maps: failAt === 'maps' });
+    for (const method of ['installPrepared', 'installDecrypted', 'installPackedFiles', 'installImageStorage', 'installTileSets', 'audio'])
+      assert.ok(calls.some(([name, entries]) => name === method && entries.length === 0), method);
+    assert.deepEqual(native.assets.preparedMapIndex, {});
+    assert.equal(native.assets.portArtifact('anything'), null);
+  }
+});
+
+test('catalog image eligibility follows sideview plugin metadata without invalidating unrelated scripts', async () => {
+  const f = fixture(), assets = f.options.native.assets;
+  const { png } = require('./helpers/png.cjs');
+  for (const name of ['js/plugins', 'data', 'img/sv_actors']) fs.mkdirSync(path.join(f.gameRoot, name), { recursive: true });
+  fs.writeFileSync(path.join(f.gameRoot, 'data/Actors.json'), JSON.stringify([null, { note: '<Sideview Battler: hero>' }]));
+  fs.writeFileSync(path.join(f.gameRoot, 'img/sv_actors/hero.png'), png(4, 2, Buffer.alloc(32, 255)));
+  const manifest = width => 'var $plugins=' + JSON.stringify([{ name: 'YED_SideviewBattler', status: true,
+    parameters: { 'Default Frame Width': String(width), 'Default Frame Height': '1' } }]) + ';';
+  fs.writeFileSync(path.join(f.gameRoot, 'js/plugins.js'), manifest(2));
+  assets.processImage = async (source, directory, recipe, input) => {
+    f.jobs.push(source);
+    const bytes = fs.readFileSync(input || path.join(f.gameRoot, source));
+    const width = bytes.readUInt32BE(16), height = bytes.readUInt32BE(20);
+    fs.writeFileSync(path.join(directory, 'page-0.png'), bytes);
+    return { version: 1, width, height, pages: [{ path: 'page-0.png', width, height }],
+      cells: [{ rect: [0,0,width,height], crop: [0,0,width,height], page: 0, atlas: [0,0,width,height], fill: [0,0,0,0] }] };
+  };
+  assets.installPrepared = (entries, capture) => {
+    for (const entry of entries) if (capture) entry.pageIdentities = ['page-id'];
+    return { accepted: entries.map(entry => entry.source), rejected: [] };
+  };
+  assets.installPreparedCatalog = entries => ({ accepted: entries.map(entry => entry.source), rejected: [] });
+  assets.installDerivedCatalog = () => ({ accepted: [], rejected: [] });
+  const options = { ...f.options, fastStartup: true };
+  const first = await prepareGameAssets(options); first.releaseCacheLease();
+  assert.equal(first.catalogSaved, true);
+  fs.writeFileSync(path.join(f.gameRoot, 'js/plugins/Unrelated.js'), '// unrelated');
+  assert.ok((await loadCatalog(options)).images.catalogHit);
+  fs.writeFileSync(path.join(f.gameRoot, 'js/plugins.js'), manifest(1));
+  assert.equal(await loadCatalog(options), null);
+  const updated = await prepareGameAssets(options); updated.releaseCacheLease();
+  assert.equal(updated.images.generated, 1);
+  assert.equal(f.jobs.at(-1), 'img/sv_actors/hero.png');
+});
+
+test('warm catalogs discover newly added images in existing and newly created directories', async () => {
+  const f = fixture(), assets = f.options.native.assets;
+  assets.installPrepared = (entries, capture) => {
+    for (const entry of entries) if (capture) entry.pageIdentities = ['page-id'];
+    return { accepted: entries.map(entry => entry.source), rejected: [] };
+  };
+  assets.installPreparedCatalog = entries => ({ accepted: entries.map(entry => entry.source), rejected: [] });
+  assets.installDerivedCatalog = () => ({ accepted: [], rejected: [] });
+  const options = { ...f.options, fastStartup: true };
+  const first = await prepareGameAssets(options); first.releaseCacheLease();
+  fs.writeFileSync(path.join(f.gameRoot, 'img/pictures/new.png'), PNG);
+  assert.equal(await loadCatalog(options), null);
+  const second = await prepareGameAssets(options); second.releaseCacheLease();
+  assert.equal(second.images.generated, 1);
+  fs.mkdirSync(path.join(f.gameRoot, 'img/new-directory'));
+  fs.writeFileSync(path.join(f.gameRoot, 'img/new-directory/another.png'), PNG);
+  assert.equal(await loadCatalog(options), null);
+  const third = await prepareGameAssets(options); third.releaseCacheLease();
+  assert.equal(third.images.generated, 1);
+});

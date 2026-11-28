@@ -123,7 +123,8 @@ test('enabled plugin dependencies are stream-hashed without loading plugin sourc
   assert.ok(!reads.includes('js/plugins/LargePlugin.js'));
   fs.writeFileSync(pluginSource, 'window.pluginValue = 2;');
   const second = await prepareMaps(f);
-  assert.equal(second.generated, 1, 'plugin content remains part of the engine contract');
+  assert.equal(second.compilationHits, 0, 'plugin content changes revalidate map demand');
+  assert.equal(second.generated, 0, 'identical demand reuses encoded tile artifacts');
   assert.ok(!reads.includes('js/plugins/LargePlugin.js'));
 });
 
@@ -149,7 +150,9 @@ test('map and plugin overrides are selected and their actual files invalidate pr
   fs.writeFileSync(path.join(f.gameRoot, 'data/Map001.json'), 'invalid base map');
   assert.equal((await prepareMaps(f)).selected, 1);
   fs.writeFileSync(plugin, 'window.example = 2;');
-  assert.equal((await prepareMaps(f)).generated, 1, 'override content is part of the preparation identity');
+  const pluginChanged = await prepareMaps(f);
+  assert.equal(pluginChanged.compilationHits, 0, 'changed plugin dependencies revalidate map demand');
+  assert.equal(pluginChanged.generated, 0, 'unchanged demand reuses generated tile outputs');
   fs.unlinkSync(plugin);
   assert.match((await prepareMaps(f)).error, /missing game input js\/plugins\/Example.js/);
 });
@@ -839,4 +842,71 @@ test('native tile replay rejects conflicting overlaps, releases tile cache, and 
   const budgetRefused = await prepareMaps(budgetFixture);
   assert.equal(budgetRefused.refused, 1);
   assert.deepEqual(budgetRefused.negativeDecisions, []);
+});
+
+test('catalog map dependencies normalize randomized plugins and rebind relocated tile sources', async t => {
+  const { prepareGameAssets } = require('../runner/preparation.cjs');
+  const { loadCatalog } = require('../runner/preparation-catalog.cjs');
+  const { GameFileLayer } = require('../runner/game-preparation.cjs');
+  const f = fixture(t), native = f.native;
+  const originalResolve = native.assets.sourcePath;
+  let mounted;
+  native.assets.sourcePath = source => {
+    const file = mounted && path.join(mounted, source);
+    return file && fs.existsSync(file) ? file : originalResolve(source);
+  };
+  native.assets.sourceIdentity = source => {
+    const file = native.assets.sourcePath(source);
+    return file ? crypto.createHash('sha256').update(file).update(fs.readFileSync(file)).digest('hex') : null;
+  };
+  native.fs.readBytes = source => {
+    const file = native.assets.sourcePath(source); return file ? fs.readFileSync(file) : null;
+  };
+  native.fs.exists = source => !!native.assets.sourcePath(source);
+  native.assets.installPreparedCatalog = () => ({ accepted: [], rejected: [] });
+  native.assets.installDerivedCatalog = () => ({ accepted: [], rejected: [] });
+  const install = native.assets.installTileSets;
+  native.assets.installTileSets = (entries, capture) => {
+    for (const entry of entries) if (capture) {
+      entry.pageIdentities = entry.descriptor.pages.map(() => 'page-id');
+      entry.snapshotIdentities = entry.descriptor.sources.map(() => 'snapshot-id');
+    }
+    return install(entries);
+  };
+  native.assets.installTileSetCatalog = entries => {
+    for (const entry of entries) for (const source of entry.descriptor.sources)
+      assert.equal(source.sourceIdentity, native.assets.sourceIdentity(source.source));
+    return install(entries);
+  };
+  const publish = (name, script = '// plugin') => {
+    const layer = new GameFileLayer(f.cacheRoot, 'fixture');
+    try {
+      layer.write('js/plugins/' + name + '.js', script);
+      layer.write('js/plugins.js', 'var $plugins=' + JSON.stringify([{ name, status: true, parameters: {} }]) + ';');
+      layer.write('img/tilesets/B.png', fs.readFileSync(originalResolve('img/tilesets/B.png')));
+      const result = layer.finish(); mounted = result.root;
+      return { ...f, images: false, maps: true, fastStartup: true, allowPartial: true,
+        sourceRoots: [mounted], preparationIdentity: result.preparationIdentity,
+        preparationAliases: { ['js/plugins/' + name + '.js']: '@assistant/0' } };
+    } finally { layer.dispose(); }
+  };
+  const first = await prepareGameAssets(publish('random-one')); first.releaseCacheLease();
+  assert.equal(first.catalogSaved, true);
+  const jobs = f.jobs;
+  const options = publish('random-two');
+  const warm = await loadCatalog(options);
+  assert.ok(warm);
+  assert.equal(warm.needsPreparation, false);
+  assert.equal(f.jobs, jobs);
+  const changedOptions = publish('random-three', '// changed plugin');
+  const changed = await loadCatalog(changedOptions);
+  assert.equal(changed.needsMaps, true);
+  assert.equal(changed.needsPort, false);
+  const repaired = await prepareGameAssets({ ...changedOptions, reuse: changed });
+  assert.equal(repaired.catalogSaved, true);
+  assert.equal(repaired.images.catalogHit, true, 'map invalidation preserves image preparation');
+  assert.equal(f.jobs, jobs, 'plugin changes with unchanged demand reuse encoded tiles');
+  const after = await loadCatalog(changedOptions);
+  assert.equal(after.needsPreparation, false);
+  after.releaseCacheLease();
 });

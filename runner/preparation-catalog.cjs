@@ -6,15 +6,16 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { acquireLock, adoptInstalledLease } = require('./preparation-lifetime.cjs');
 const { createInvalidators, installationReport } = require('./preparation-state.cjs');
-const { discoverAdapterProcessors, discoverBundledProcessors } = require('./port-preparation.cjs');
+const { discoverAdapterProcessors, discoverBundledProcessors, loadProcessor, selectedOutputs } = require('./port-preparation.cjs');
 const { CACHE_VERSION, PROCESSOR_IDENTITY } = require('./asset-preparation.cjs');
 const { COMPILER_VERSION } = require('./map-demand.cjs');
 const { fileIdentity } = require('./preparation-files.cjs');
 
 // Bump when catalog contents or preparation decisions change incompatibly.
-const CATALOG_VERSION = 7;
+const CATALOG_VERSION = 8;
 
 const hash = value => crypto.createHash('sha256').update(value).digest('hex');
+const catalogName = options => options.preparationIdentity ? 'startup-catalog-' + options.preparationIdentity + '.json' : 'startup-catalog.json';
 const rebuildMarker = 'runtime-settings/rebuild-assets';
 const processorDiscovery = options => options.portDescriptors?.length ? [] :
   [...new Set([...discoverBundledProcessors(options.bundleRoot), ...discoverAdapterProcessors(options.adapters)])].sort();
@@ -29,8 +30,73 @@ function signature(options) {
     astc: options.astc, losslessPrefixes: options.losslessPrefixes, policyOverrides: options.policyOverrides,
     portableIndex: options.portableIndexIdentity ?? (options.portableIndex ? hash(JSON.stringify(options.portableIndex)) : null),
     imageStorageVersion: native.assets.imageStorageVersion, width: options.width, height: options.height,
-    sourceRoots: options.sourceRoots, bundleRoot: options.bundleRoot, virtualFiles: options.virtualFiles,
+    sourceRoots: options.preparationIdentity ? [options.preparationIdentity, ...(options.sourceRoots || []).filter(root => !/^[a-f0-9]{64}$/.test(path.basename(root)))] : options.sourceRoots, bundleRoot: options.bundleRoot, virtualFiles: options.virtualFiles,
     portDescriptors: options.portDescriptors, adapters: options.adapters };
+}
+
+async function hashFile(file) {
+  const checksum = crypto.createHash('sha256');
+  for await (const chunk of fs.createReadStream(file)) checksum.update(chunk);
+  return checksum.digest('hex');
+}
+
+function dependencySource(options, source) {
+  const aliases = options.preparationAliases || {};
+  return Object.keys(aliases).find(name => aliases[name] === source) || source;
+}
+async function dependencyHash(options, source, file) {
+  if (source.toLowerCase() !== 'js/plugins.js') return hashFile(file);
+  const bytes = await fsp.readFile(file);
+  let text = Buffer.from(options.native.runtime?.gameFiles?.decode?.(source, bytes) || bytes).toString('utf8');
+  for (const [name, alias] of Object.entries(options.preparationAliases || {}))
+    text = text.replaceAll(path.posix.basename(name, '.js'), alias);
+  return hash(text);
+}
+async function mapDependencies(options, session) {
+  const dependencies = [...(session.mapDependencies || []),
+    ...(session.completeMapDependencies ? [] : Object.values(session.data.indices.maps?.mapInputs || {}).flatMap(input => input.dependencies || []))];
+  const found = new Map();
+  for (const dependency of dependencies) {
+    const source = dependency.logical || dependency.source;
+    if (!source) continue;
+    const file = options.native.assets.sourcePath(source);
+    const stable = options.preparationAliases?.[source] || source;
+    found.set(stable, { source: stable, file, identity: fileIdentity(await fsp.stat(file, { bigint: true })),
+      hash: source.toLowerCase() === 'js/plugins.js' ? await dependencyHash(options, source, file) : dependency.hash });
+  }
+  return [...found.values()];
+}
+async function rebindSource(options, entry, expectedHash) {
+  const assets = options.native.assets;
+  const current = assets.sourceIdentity?.(entry.source);
+  if (current === undefined || current === entry.sourceIdentity) return;
+  const file = assets.sourcePath(entry.source);
+  if (!file || !/^[a-f0-9]{64}$/.test(expectedHash || '')) throw new Error('missing source rebind checksum');
+  if (await hashFile(file) !== expectedHash || assets.sourceIdentity(entry.source) !== current)
+    throw new Error('catalog source changed: ' + entry.source);
+  entry.sourceIdentity = current;
+}
+
+async function discoveryDirectories(options, session) {
+  const roots = [options.gameRoot, ...(options.sourceRoots || []).filter(root => !/^[a-f0-9]{64}$/.test(path.basename(root)))];
+  const directories = new Set();
+  for (const root of roots) {
+    for (const name of ['img', 'audio', 'data', 'maps']) directories.add(path.join(root, name));
+    for (const source of session.inventory) {
+      if (!/^(img|audio|data|maps)\//i.test(source)) continue;
+      let directory = path.dirname(source);
+      while (directory !== '.') {
+        directories.add(path.join(root, directory));
+        directory = path.dirname(directory);
+      }
+    }
+  }
+  const result = [];
+  for (const directory of directories) {
+    const stat = await fsp.stat(directory, { bigint: true }).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
+    result.push({ directory, identity: stat ? fileIdentity(stat) : null });
+  }
+  return result;
 }
 
 async function saveCatalog(options, session, result) {
@@ -70,14 +136,19 @@ async function saveCatalog(options, session, result) {
     if (session.files.receipts[file]?.hash !== processorHashes[file]) return skip('processor file hash mismatch: ' + file);
   const artifactHashes = result.portArtifactHashes;
   if ([...result.portArtifacts.keys()].some(id => !/^[a-f0-9]{64}$/.test(artifactHashes[id] || ''))) return skip('missing port artifact hash');
-  const data = { signature: signature(options), packedImages: !!session.packedFiles?.size, entries, derived, tiles, mapIndex: maps.index || {},
+  const data = { signature: signature(options), sourceRoots: options.sourceRoots || [], packedImages: !!session.packedFiles?.size, entries, derived, tiles, mapIndex: maps.index || {},
     storage: images.storageEntries || [], audio: images.audioViewEntries || [], ordinaryFailures,
-    portArtifacts: [...result.portArtifacts], artifactHashes, discoveredProcessors, processorHashes, keys: [...keys] };
+    portArtifacts: [...result.portArtifacts], artifactHashes,
+    portDependencies: [...(session.portDependencies?.values() || [])], portDiscoveries: session.portDiscoveries || [],
+    automaticRecipes: session.automaticRecipes || null, imageSettingsHash: session.imageSettingsHash || null,
+    mapDependencies: await mapDependencies(options, session), directories: await discoveryDirectories(options, session), discoveredProcessors, processorHashes, keys: [...keys] };
   const serialized = JSON.stringify(data);
-  const filename = path.join(session.root, 'startup-catalog.json');
+  const filename = path.join(session.root, catalogName(options));
   const temporary = filename + '.stage-' + crypto.randomBytes(6).toString('hex');
   try {
-    await fsp.writeFile(temporary, JSON.stringify({ version: CATALOG_VERSION, checksum: hash(serialized), data }), { flag: 'wx' });
+    const contents = JSON.stringify({ version: CATALOG_VERSION, checksum: hash(serialized), data });
+    if (Buffer.byteLength(contents) > 48 * 1024 * 1024) return skip('catalog exceeds the memory budget');
+    await fsp.writeFile(temporary, contents, { flag: 'wx' });
     await fsp.rename(temporary, filename);
     info('[pmjs] startup catalog saved');
     return true;
@@ -107,7 +178,7 @@ async function loadCatalog(options) {
     }
     const invalidations = await fsp.readdir(path.join(root, 'invalidations')).catch(error => error.code === 'ENOENT' ? [] : Promise.reject(error));
     if (invalidations.some(name => /^[a-f0-9]{64}\.json$/.test(name))) throw new Error('pending asset invalidation');
-    const filename = path.join(root, 'startup-catalog.json');
+    const filename = path.join(root, catalogName(options));
     if ((await fsp.stat(filename)).size > 48 * 1024 * 1024) throw new Error('catalog exceeds the memory budget');
     const record = JSON.parse(await fsp.readFile(filename, 'utf8'));
     const data = record.data;
@@ -147,12 +218,79 @@ async function loadCatalog(options) {
       throw new Error('catalog signature changed: ' + changed.join(', ') + suffix);
     }
     if (typeof data.packedImages !== 'boolean') throw new Error('invalid packed image catalog state');
-    if (!['entries', 'derived', 'tiles', 'storage', 'audio', 'ordinaryFailures', 'portArtifacts', 'keys'].every(key => Array.isArray(data[key])) ||
+    if (!['entries', 'derived', 'tiles', 'storage', 'audio', 'ordinaryFailures', 'portArtifacts', 'keys', 'portDependencies', 'portDiscoveries', 'mapDependencies', 'directories'].every(key => Array.isArray(data[key])) ||
         !data.mapIndex || typeof data.mapIndex !== 'object' || !data.artifactHashes ||
         !Array.isArray(data.discoveredProcessors) || !data.processorHashes ||
         JSON.stringify(data.discoveredProcessors) !== JSON.stringify(processorDiscovery(options))) throw new Error('catalog metadata or processor discovery changed');
-    for (const [file, expected] of Object.entries(data.processorHashes))
-      if (hash(await fsp.readFile(file)) !== expected) throw new Error('processor file changed: ' + file);
+    for (const dependency of data.directories) {
+      const stat = await fsp.stat(dependency.directory, { bigint: true }).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
+      if ((stat ? fileIdentity(stat) : null) !== dependency.identity) throw new Error('asset discovery directory changed');
+    }
+    if (options.images !== false) {
+      const settingsFile = native.assets.sourcePath?.('data/System.json') || path.join(gameRoot, 'data/System.json');
+      const settingsHash = await hashFile(settingsFile).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
+      if (settingsHash !== data.imageSettingsHash) throw new Error('image encryption settings changed');
+      const automaticRecipes = options.automaticRecipes || await require('./yed-sideview-recipes.cjs').automaticImageRecipes({ native, gameRoot, logger });
+      if (JSON.stringify(automaticRecipes) !== JSON.stringify(data.automaticRecipes)) throw new Error('automatic image recipes changed');
+    }
+    if (options.images === false) native.assets.installPackedFiles?.([]);
+    const packed = options.images === false ? new Map() : await require('./packed-cache.cjs').loadPackedCache(root, native, logger);
+    if (packed === null || packed.damagedPacks?.length || data.packedImages !== (packed.size > 0)) throw new Error('packed image catalog changed');
+    const releaseLease = await adoptInstalledLease(native.assets, root, data.keys);
+    const relocated = JSON.stringify(data.sourceRoots) !== JSON.stringify(options.sourceRoots || []);
+    for (const entry of relocated ? data.derived : []) {
+      await rebindSource(options, entry, entry.sourceHash);
+      const settings = { source: 'data/System.json', sourceIdentity: entry.settingsIdentity };
+      await rebindSource(options, settings, entry.settingsHash);
+      entry.settingsIdentity = settings.sourceIdentity;
+    }
+    const derived = installationReport(await native.assets.installDerivedCatalog(data.derived, false, true), 'derived catalog');
+    if (derived.rejected.length || derived.accepted.length !== data.derived.length) throw new Error('derived catalog rejected');
+    let needsPort = false;
+    try {
+      for (const [file, expected] of Object.entries(data.processorHashes))
+        if (hash(await fsp.readFile(file)) !== expected) throw new Error('processor file changed: ' + file);
+      for (const dependency of data.portDependencies) {
+        if (!dependency || typeof dependency.source !== 'string' || !/^[a-f0-9]{64}$/.test(dependency.hash || ''))
+          throw new Error('invalid port source dependency');
+        const file = native.assets.sourcePath?.(dependency.source) || path.join(gameRoot, dependency.source);
+        const current = fileIdentity(await fsp.stat(file, { bigint: true }));
+        if (file !== dependency.file || current !== dependency.identity) {
+          if (await hashFile(file) !== dependency.hash || fileIdentity(await fsp.stat(file, { bigint: true })) !== current)
+            throw new Error('port source changed: ' + dependency.source);
+        }
+      }
+      if (data.portDiscoveries.length) {
+        const files = await require('./preparation-state.cjs').inventory(gameRoot, native, cacheRoot, options.sourceRoots);
+        for (const discovery of data.portDiscoveries) {
+          if (!Object.hasOwn(data.processorHashes, discovery.processor)) throw new Error('invalid port discovery processor');
+          delete require.cache[discovery.processor];
+          const processor = loadProcessor(discovery.processor);
+          const inputs = [];
+          const outputs = selectedOutputs(processor, files,
+            source => native.assets.sourcePath?.(source) || path.join(gameRoot, source),
+            (source, file, bytes) => inputs.push({ source, hash: hash(bytes) }));
+          if (JSON.stringify(outputs.map(({ id, source }) => ({ id, source }))) !== JSON.stringify(discovery.outputs) ||
+              JSON.stringify(inputs) !== JSON.stringify(discovery.inputs))
+            throw new Error('port source discovery changed');
+        }
+      }
+    } catch (error) {
+      needsPort = true;
+      info('[pmjs] port catalog requires preparation: ' + error.message);
+    }
+    let needsMaps = false;
+    for (const dependency of data.mapDependencies) {
+      try {
+        const source = dependencySource(options, dependency.source);
+        const file = native.assets.sourcePath(source);
+        const current = fileIdentity(await fsp.stat(file, { bigint: true }));
+        if ((source.toLowerCase() === 'js/plugins.js' || file !== dependency.file || current !== dependency.identity) &&
+            (await dependencyHash(options, source, file) !== dependency.hash ||
+              fileIdentity(await fsp.stat(file, { bigint: true })) !== current || native.assets.sourcePath(source) !== file)) needsMaps = true;
+      } catch { needsMaps = true; }
+    }
+    if ((needsMaps || needsPort) && !options.allowPartial) return null;
     if (data.portArtifacts.some(([id]) => !/^[a-f0-9]{64}$/.test(data.artifactHashes[id] || ''))) throw new Error('missing artifact checksum');
     for (const failure of data.ordinaryFailures) {
       if (!failure || typeof failure.source !== 'string' || typeof failure.reason !== 'string' ||
@@ -166,19 +304,12 @@ async function loadCatalog(options) {
           throw new Error('previously unprocessable source changed: ' + failure.source);
         const current = fileIdentity(await fsp.stat(file, { bigint: true }));
         if (current !== dependency.identity) {
-          const checksum = crypto.createHash('sha256');
-          for await (const chunk of fs.createReadStream(file)) checksum.update(chunk);
-          if (checksum.digest('hex') !== dependency.hash || fileIdentity(await fsp.stat(file, { bigint: true })) !== current)
+          if (await hashFile(file) !== dependency.hash || fileIdentity(await fsp.stat(file, { bigint: true })) !== current)
             throw new Error('previously unprocessable source changed: ' + failure.source);
         }
       }
     }
-    if (options.images === false) native.assets.installPackedFiles?.([]);
-    const packed = options.images === false ? new Map() : await require('./packed-cache.cjs').loadPackedCache(root, native, logger);
-    if (packed === null || packed.damagedPacks?.length || data.packedImages !== (packed.size > 0)) throw new Error('packed image catalog changed');
-    const releaseLease = await adoptInstalledLease(native.assets, root, data.keys);
-    const derived = installationReport(await native.assets.installDerivedCatalog(data.derived, false, true), 'derived catalog');
-    if (derived.rejected.length || derived.accepted.length !== data.derived.length) throw new Error('derived catalog rejected');
+    for (const entry of relocated ? [...data.entries, ...data.storage] : []) await rebindSource(options, entry, entry.backingHash);
     const images = installationReport(await native.assets.installPreparedCatalog(data.entries, false, true), 'image catalog');
     if (images.rejected.length || images.accepted.length !== data.entries.length) throw new Error('image catalog rejected');
     if (native.assets.installImageStorage) {
@@ -189,18 +320,23 @@ async function loadCatalog(options) {
       const audio = installationReport(native.media.installAudioViews(data.audio, true), 'audio views');
       if (audio.rejected.length || audio.accepted.length !== data.audio.length) throw new Error('audio catalog rejected');
     }
-    if (options.maps) {
+    if (options.maps && !needsMaps) {
+      for (const entry of relocated ? data.tiles : []) for (const source of entry.descriptor.sources) await rebindSource(options, source, source.sourceHash);
       const tiles = installationReport(await native.assets.installTileSetCatalog(data.tiles, false, true), 'tile catalog');
       if (tiles.rejected.length || tiles.accepted.length !== data.tiles.length) throw new Error('tile catalog rejected');
       native.assets.preparedMapIndex = data.mapIndex;
     }
     const lease = releaseLease;
     const imageFailures = data.ordinaryFailures.filter(item => !item.id || item.id.startsWith('image:'));
-    return { images: { entries: data.entries, decryptedEntries: data.derived, storageEntries: data.storage,
+    return { needsPreparation: needsMaps || needsPort, needsMaps, needsPort,
+      portDependencies: data.portDependencies, portDiscoveries: data.portDiscoveries, processorFiles: Object.keys(data.processorHashes),
+      automaticRecipes: data.automaticRecipes, imageSettingsHash: data.imageSettingsHash,
+      mapDependencies: data.mapDependencies.map(dependency => ({ ...dependency, logical: dependencySource(options, dependency.source) })),
+      images: { entries: data.entries, decryptedEntries: data.derived, storageEntries: data.storage, audioViewEntries: data.audio,
       installed: data.entries.length, failedFiles: imageFailures.length, fallback: imageFailures.length,
       ordinaryFailures: imageFailures, catalogHit: true }, maps: { entries: data.tiles, index: data.mapIndex,
       ordinaryFailures: data.ordinaryFailures.filter(item => item.id?.startsWith('map:')) },
-      portArtifacts: new Map(data.portArtifacts), portArtifactHashes: data.artifactHashes, releaseCacheLease: lease,
+      portArtifacts: needsPort ? new Map() : new Map(data.portArtifacts), portArtifactHashes: needsPort ? {} : data.artifactHashes, releaseCacheLease: lease,
       ...createInvalidators(root, native, logger) };
   } catch (error) {
     if (error.code === 'ENOENT') info('[pmjs] startup catalog missing; preparing assets');

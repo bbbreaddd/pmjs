@@ -21,6 +21,12 @@ const inside = (root, name) => {
   return relative.split(path.sep).join('/');
 };
 
+function validState(record) {
+  return record?.version === 1 && record.data && record.checksum === checksum(record.data) &&
+    ['files', 'results', 'indices', 'failures'].every(key => record.data[key] &&
+      typeof record.data[key] === 'object' && !Array.isArray(record.data[key]));
+}
+
 async function readState(filename) {
   if ((await fsp.stat(filename)).size > maximumStateBytes)
     throw new Error('cached preparation state exceeds the memory budget');
@@ -99,7 +105,7 @@ async function reclaimLegacyOutputs(cacheRoot, assets, logger) {
 }
 
 async function openPreparation({ gameRoot, cacheRoot, native, verifyHashes = false, images = true,
-  shouldCancel = () => false, onProgress = () => {}, logger = console, offline = false, sourceRoots = [] }) {
+  shouldCancel = () => false, onProgress = () => {}, logger = console, offline = false, sourceRoots = [], preparationIdentity, initialPreparationIdentity }) {
   gameRoot = await fsp.realpath(gameRoot);
   sourceRoots = [gameRoot, ...await Promise.all(sourceRoots.map(root => fsp.realpath(root).catch(() => null)))].filter(Boolean);
   await fsp.mkdir(cacheRoot, { recursive: true });
@@ -110,15 +116,13 @@ async function openPreparation({ gameRoot, cacheRoot, native, verifyHashes = fal
     () => onProgress({ phase: 'wait', completed: 0, total: 0 }), native.assets);
   if (!releaseLock) return null;
   try {
-    await fsp.rm(path.join(root, 'startup-catalog.json'), { force: true });
+    await fsp.rm(path.join(root, preparationIdentity ? 'startup-catalog-' + preparationIdentity + '.json' : 'startup-catalog.json'), { force: true });
     await applyPendingInvalidations({ root, native, logger });
     const filename = path.join(root, 'preparation-state.json');
     let saved = {}, verifiedChecksum = null;
     try {
       const record = await readState(filename);
-      if (record.version === 1 && record.checksum === checksum(record.data) &&
-          record.data && ['files', 'results', 'indices', 'failures'].every(key => record.data[key] &&
-            typeof record.data[key] === 'object' && !Array.isArray(record.data[key]))) {
+      if (validState(record)) {
         saved = record.data;
         if (Object.keys(saved).join(',') === 'files,results,indices,failures')
           verifiedChecksum = record.checksum;
@@ -232,9 +236,34 @@ async function openPreparation({ gameRoot, cacheRoot, native, verifyHashes = fal
         touched.add(relative);
       },
       async finish() {
+        const retainedConfigurations = new Set();
+        if (preparationIdentity) {
+          const configurations = data.indices.preparations || [];
+          const previous = configurations.find(item => item.identity === preparationIdentity);
+          const results = new Set((previous?.results || []).filter(key => {
+            const phase = key.startsWith('maps/') ? 'maps' : key.startsWith('port/') ? 'port' : 'images';
+            return session.phaseStates.get(phase) !== 'completed';
+          }));
+          for (const key of touched) results.add(key);
+          const sameResults = previous && JSON.stringify([...results].sort()) === JSON.stringify([...previous.results].sort());
+          const current = { identity: preparationIdentity, results: [...results],
+            previousResults: (sameResults ? previous.previousResults : previous?.results) || [] };
+          data.indices.preparations = [current, ...configurations.filter(item => item.identity !== preparationIdentity)].slice(0, 4);
+          const initial = configurations.find(item => item.identity === initialPreparationIdentity);
+          if (initial && !data.indices.preparations.some(item => item.identity === initial.identity))
+            data.indices.preparations[data.indices.preparations.length - 1] = initial;
+          for (const configuration of data.indices.preparations)
+            for (const key of [...configuration.results, ...(configuration.previousResults || [])]) retainedConfigurations.add(key);
+          stateDirty = true;
+          const identities = new Set(data.indices.preparations.map(item => item.identity));
+          for (const name of await fsp.readdir(root)) {
+            const match = /^startup-catalog-([a-f0-9]{64})\.json$/.exec(name);
+            if (match && !identities.has(match[1])) await fsp.rm(path.join(root, name), { force: true });
+          }
+        }
         for (const key of Object.keys(data.results)) {
           const phase = key.startsWith('maps/') ? 'maps' : key.startsWith('port/') ? 'port' : 'images';
-          if (session.phaseStates.get(phase) === 'completed' && !touched.has(key)) {
+          if (session.phaseStates.get(phase) === 'completed' && !touched.has(key) && !retainedConfigurations.has(key)) {
             delete data.results[key]; ++session.invalidated; stateDirty = true;
           }
         }
@@ -327,10 +356,10 @@ async function invalidateResults({ root, native, sources, logger = console }) {
 
 async function invalidateCatalog({ root, native, logger = console }) {
   const release = await acquireLock(root, () => false, () => {}, native.assets);
-  const catalogPath = path.join(root, 'startup-catalog.json');
   try {
-    const existed = fs.existsSync(catalogPath);
-    await fsp.rm(catalogPath, { force: true });
+    const catalogs = (await fsp.readdir(root)).filter(name => /^startup-catalog(?:-[a-f0-9]{64})?\.json$/.test(name));
+    const existed = catalogs.length > 0;
+    for (const name of catalogs) await fsp.rm(path.join(root, name), { force: true });
     if (existed) logger.warn('[pmjs] startup catalog invalidated');
   } finally { release(); }
 }
@@ -344,17 +373,35 @@ async function applyPendingInvalidations({ root, native, logger = console }) {
     });
     const markers = names.filter(name => /^[a-f0-9]{64}\.json$/.test(name)).map(name => path.join(directory, name));
     if (!markers.length) return;
+    for (const name of await fsp.readdir(root))
+      if (/^startup-catalog(?:-[a-f0-9]{64})?\.json$/.test(name)) await fsp.rm(path.join(root, name), { force: true });
     const sources = [];
+    let invalidateAll = false;
+    const malformed = [];
     for (const file of markers) {
-      const marker = JSON.parse(await fsp.readFile(file, 'utf8'));
-      if (marker.version !== 1 || !(typeof marker.request === 'string' ||
-          marker.request && typeof marker.request.source === 'string'))
-        throw new Error('invalid preparation invalidation marker');
-      sources.push(marker.request);
+      try {
+        const marker = JSON.parse(await fsp.readFile(file, 'utf8'));
+        if (!marker || marker.version !== 1 || !(typeof marker.request === 'string' ||
+            marker.request && typeof marker.request.source === 'string'))
+          throw new Error('invalid preparation invalidation marker');
+        sources.push(marker.request);
+      } catch (error) {
+        if (!(error instanceof SyntaxError) && error.message !== 'invalid preparation invalidation marker') throw error;
+        malformed.push(file);
+        invalidateAll = true;
+      }
     }
     const filename = path.join(root, 'preparation-state.json');
-    const saved = await readState(filename);
-    if (saved.version !== 1 || saved.checksum !== checksum(saved.data)) return;
+    let saved;
+    try { saved = await readState(filename); }
+    catch (error) {
+      if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
+    }
+    if (!validState(saved)) {
+      await fsp.rm(filename, { force: true });
+      saved = { version: 1, data: { files: {}, results: {}, indices: {}, failures: {} } };
+      invalidateAll = true;
+    }
     const requestsBySource = new Map();
     for (const value of sources) {
       const request = value && typeof value === 'object' ? value : { source: value, mapDemand: false };
@@ -363,15 +410,16 @@ async function applyPendingInvalidations({ root, native, logger = console }) {
         mapDemand: !!request.mapDemand || !!previous?.mapDemand });
     }
     const requests = [...requestsBySource.values()];
-    let changed = false;
+    let changed = invalidateAll;
+    if (invalidateAll) { saved.data.files = {}; saved.data.indices = {}; saved.data.failures = {}; }
     for (const [key, record] of Object.entries(saved.data.results)) {
       if (!record || typeof record !== 'object') continue;
       const request = requests.find(({ source }) => record.source === source || record.filename === source || record.key === source || record.id === source ||
         record.source && native.assets.sourcePath?.(record.source) === source ||
         record.decrypted && path.join(root, key, record.decrypted) === source);
-      if (request) {
+      if (request || invalidateAll) {
         if (!record.failed) { record.failed = true; changed = true; }
-        if (request.mapDemand && record.filename && saved.data.indices.maps) {
+        if (request?.mapDemand && record.filename && saved.data.indices.maps) {
           const mapInputs = saved.data.indices.maps.mapInputs || {};
           const mapInput = mapInputs[record.filename];
           if (mapInput?.compilationKey && saved.data.indices.maps.compilations)
@@ -402,7 +450,10 @@ async function applyPendingInvalidations({ root, native, logger = console }) {
       finally { await handle.close(); }
       await fsp.rename(temporary, filename);
     } finally { await fsp.rm(temporary, { force: true }); }
-    for (const file of markers) await fsp.rm(file, { force: true });
+    for (const file of markers) {
+      if (malformed.includes(file)) await fsp.rename(file, path.join(directory, 'quarantined-marker.json'));
+      else await fsp.rm(file, { force: true });
+    }
   } catch (error) { logger.warn('[pmjs] cannot apply preparation invalidations: ' + error.message); }
 }
 

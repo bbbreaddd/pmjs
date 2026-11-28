@@ -261,3 +261,105 @@ test('source paths and processor helpers cannot escape their declared roots', ()
   fs.writeFileSync(f.processor, PROCESSOR_TEXT.replace(ACTIVE_SOURCE, '../outside'));
   assert.throws(() => loadProcessor(f.processor), /invalid/);
 });
+
+test('warm catalogs validate generated and declined port sources before exposing artifacts', async () => {
+  const f = fixture(); f.writeSources('A', 'declined');
+  const assets = { ...preparationLocks(), installPreparedCatalog: entries => ({ accepted: entries.map(entry => entry.source), rejected: [] }),
+    installDerivedCatalog: () => ({ accepted: [], rejected: [] }) };
+  const options = { gameRoot: f.game, cacheRoot: f.cache(), native: { assets }, images: false,
+    maps: false, adapters: [f.processor], logger: f.logger, fastStartup: true };
+  const cold = await prepareGameAssets(options); cold.releaseCacheLease();
+  assert.ok(await loadCatalog(options));
+  fs.writeFileSync(f.source(ACTIVE_SOURCE), 'B');
+  assert.equal(await loadCatalog(options), null);
+  const repaired = await prepareGameAssets(options); repaired.releaseCacheLease();
+  assert.equal(reader(repaired.portArtifacts)(PROCESSOR_ID + '/active').toString(), 'fixture-processed:B');
+  fs.writeFileSync(f.source(DECLINED_SOURCE), 'changed decline');
+  assert.equal(await loadCatalog(options), null);
+});
+
+test('warm catalogs repeat port discovery and reject new eligible inputs and changed discovery sources', async () => {
+  const f = fixture(); f.writeSources('A', 'declined');
+  fs.writeFileSync(f.processor, `module.exports = { id: 'discovered', version: 1,
+    discover({files, read}) { const suffix = read('sources/declined.bin').toString();
+      return files.filter(name => name.endsWith(suffix)).map(source => ({id: source.split('/').pop().split('.')[0], source})); },
+    generate(bytes) { return bytes; } };`);
+  fs.writeFileSync(f.source(DECLINED_SOURCE), '.bin');
+  const assets = { ...preparationLocks(), installPreparedCatalog: () => ({ accepted: [], rejected: [] }),
+    installDerivedCatalog: () => ({ accepted: [], rejected: [] }) };
+  const options = { gameRoot: f.game, cacheRoot: f.cache(), native: { assets }, images: false,
+    maps: false, adapters: [f.processor], logger: f.logger, fastStartup: true };
+  const cold = await prepareGameAssets(options); cold.releaseCacheLease();
+  assert.ok(await loadCatalog(options));
+  fs.writeFileSync(f.source('sources/new.bin'), 'new');
+  assert.equal(await loadCatalog(options), null);
+  const repaired = await prepareGameAssets(options); repaired.releaseCacheLease();
+  assert.ok(repaired.portArtifacts.has('discovered/new'));
+  fs.writeFileSync(f.source(DECLINED_SOURCE), '.other');
+  assert.equal(await loadCatalog(options), null);
+});
+
+test('runner refresh activates new artifact mappings and verification covers the final configuration', async t => {
+  const { createPreparationLifecycle } = require('../runner/index.cjs');
+  const f = fixture(); f.writeSources('A', 'declined');
+  const descriptors = buildPortPreparation({ bundleRoot: f.bundle, processors: [f.processor] });
+  const marker = require('../runner/preparation-catalog.cjs').rebuildMarker;
+  const storage = new Map([[marker, 'requested-repair']]);
+  const assets = { ...preparationLocks(),
+    sourcePath: source => f.source(source),
+    installPreparedCatalog: () => ({ accepted: [], rejected: [] }),
+    installDerivedCatalog: () => ({ accepted: [], rejected: [] }) };
+  const native = { assets, pollEvents: () => true, runtime: { memory: { snapshot: () => null } },
+    storage: { readText: key => storage.get(key), remove: key => storage.delete(key) } };
+  const options = { gameRoot: f.game, saveRoot: path.join(f.root, 'save'), bundleRoot: f.bundle,
+    portDescriptors: descriptors, width: 64, height: 64,
+    assetPreparation: { enabled: false, maps: false, cacheRoot: f.cache(), pageCodec: 'png', workspaceBytes: 1024 * 1024 } };
+  t.mock.method(console, 'log', () => {});
+  const lifecycle = createPreparationLifecycle(options, native, null);
+  await lifecycle.prepare();
+  const oldReader = assets.portArtifact;
+  assert.equal(oldReader(PROCESSOR_ID + '/active').toString(), 'fixture-processed:A');
+  assert.equal(storage.get(marker), 'requested-repair');
+  fs.writeFileSync(f.source(ACTIVE_SOURCE), 'B');
+  await lifecycle.refresh([], { preparationIdentity: crypto.createHash('sha256').update('modded').digest('hex') });
+  assert.equal(storage.get(marker), 'requested-repair', 'intermediate passes cannot consume the request');
+  assert.equal(assets.portArtifact(PROCESSOR_ID + '/active').toString(), 'fixture-processed:B');
+  assert.equal(oldReader(PROCESSOR_ID + '/active').toString(), 'fixture-processed:A', 'live readers retain their old leased files');
+  const stateFile = path.join(f.cache(), 'preparation-v1', crypto.createHash('sha256').update(JSON.stringify(f.game)).digest('hex').slice(0, 16), 'preparation-state.json');
+  const state = JSON.parse(fs.readFileSync(stateFile)).data;
+  assert.ok(state.files[f.source(ACTIVE_SOURCE)].hash);
+  lifecycle.complete();
+  assert.equal(storage.has(marker), false);
+  assets.tryAcquirePreparationLock = () => { throw new Error('cache offline'); };
+  await lifecycle.refresh([]);
+  assert.equal(assets.portArtifact(PROCESSOR_ID + '/active'), null, 'failed refresh exposes ordinary fallback');
+});
+
+test('disabled runner preparation remains disabled during overlay refresh', async () => {
+  const { createPreparationLifecycle } = require('../runner/index.cjs');
+  const native = { assets: { installPrepared: entries => assert.deepEqual(entries, []) } };
+  const lifecycle = createPreparationLifecycle({ assetPreparation: { enabled: false } }, native, null);
+  assert.equal(await lifecycle.prepare(), null);
+  await lifecycle.refresh(['/unused']);
+  assert.equal(native.assets.portArtifact('unused'), null);
+});
+
+test('new discovery reads invalidate artifacts even when selected outputs stay the same', async () => {
+  const f = fixture(); f.writeSources('A', 'declined');
+  fs.writeFileSync(f.processor, `let prefix = '';
+    module.exports = { id: 'discovered', version: 1,
+      discover({files, read}) { prefix = files.includes('sources/config.txt') ? read('sources/config.txt').toString() : '';
+        return [{ id: 'active', source: 'sources/active.bin' }]; },
+      generate(bytes) { return Buffer.concat([Buffer.from(prefix), bytes]); } };`);
+  const assets = { ...preparationLocks(), installPreparedCatalog: () => ({ accepted: [], rejected: [] }),
+    installDerivedCatalog: () => ({ accepted: [], rejected: [] }) };
+  const options = { gameRoot: f.game, cacheRoot: f.cache(), native: { assets }, images: false,
+    maps: false, adapters: [f.processor], logger: f.logger, fastStartup: true };
+  const cold = await prepareGameAssets(options); cold.releaseCacheLease();
+  assert.equal(reader(cold.portArtifacts)('discovered/active').toString(), 'A');
+  assert.ok(await loadCatalog(options));
+  fs.writeFileSync(f.source('sources/config.txt'), 'configured:');
+  assert.equal(await loadCatalog(options), null);
+  const changed = await prepareGameAssets(options); changed.releaseCacheLease();
+  assert.equal(reader(changed.portArtifacts)('discovered/active').toString(), 'configured:A');
+});

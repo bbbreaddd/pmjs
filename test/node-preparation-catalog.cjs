@@ -166,6 +166,34 @@ async function run() {
   mapWarm.releaseCacheLease();
   fs.writeFileSync(brokenMap, JSON.stringify({ tilesetId: 1, width: 1, height: 1, data: [0, 0, 0, 0, 0, 0] }));
   assert.equal(await loadCatalog(mapOptions), null, 'repaired maps invalidate a recorded map failure');
+  const { GameFileLayer } = require('../runner/game-preparation.cjs');
+  const { clearPreparedResources } = require('../runner/preparation.cjs');
+  const publish = plugin => {
+    const layer = new GameFileLayer(options.cacheRoot, 'catalog-overlay', native.assets);
+    try {
+      for (const name of [source, encryptedSource, 'data/System.json']) layer.write(name, fs.readFileSync(path.join(gameRoot, name)));
+      layer.write('js/plugins/' + plugin + '.js', '// unchanged');
+      return layer.finish();
+    } finally { layer.dispose(); }
+  };
+  const firstOverlay = publish('one');
+  clearPreparedResources(native);
+  native.fs.mountReadOnlyOverlay(firstOverlay.root);
+  const overlayOptions = { ...options, sourceRoots: [firstOverlay.root], preparationIdentity: firstOverlay.preparationIdentity };
+  const preparedOverlay = await prepareGameAssets(overlayOptions);
+  assert.equal(preparedOverlay.catalogSaved, true);
+  const nextOverlay = publish('two');
+  assert.equal(nextOverlay.preparationIdentity, firstOverlay.preparationIdentity);
+  clearPreparedResources(native);
+  native.fs.mountReadOnlyOverlay(nextOverlay.root);
+  const relocated = await loadCatalog({ ...overlayOptions, sourceRoots: [nextOverlay.root] });
+  assert.ok(relocated?.images.catalogHit, 'native installers accept hash-validated relocated sources');
+  for (const name of [source, encryptedSource]) {
+    const loaded = native.images.load(name);
+    assert.ok(loaded.handle);
+    native.images.release(loaded.handle);
+  }
+  relocated.releaseCacheLease();
   console.log('native prepared image catalog restored successfully');
 }
 run().catch(error => { console.error(error); process.exitCode = 1; })

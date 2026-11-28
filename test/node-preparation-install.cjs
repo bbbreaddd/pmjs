@@ -76,6 +76,34 @@ fs.writeFileSync(path.join(f.gameRoot, 'source.bin'), 'input');
     assert.equal(repaired.outcomeCounts.generated, 1);
     assert.equal(JSON.stringify(portDescriptors), supplied);
     repaired.releaseCacheLease?.();
+    const { GameFileLayer } = require('../runner/game-preparation.cjs');
+    const { clearPreparedResources } = require('../runner/preparation.cjs');
+    const { loadCatalog } = require('../runner/preparation-catalog.cjs');
+    const publish = plugin => {
+      const layer = new GameFileLayer(f.cacheRoot, 'tile-overlay', native.assets);
+      try {
+        layer.write('img/tilesets/B.png', fs.readFileSync(path.join(f.gameRoot, 'img/tilesets/B.png')));
+        layer.write('js/plugins/' + plugin + '.js', '// unrelated');
+        return layer.finish();
+      } finally { layer.dispose(); }
+    };
+    const firstOverlay = publish('first');
+    clearPreparedResources(native);
+    native.fs.mountReadOnlyOverlay(firstOverlay.root);
+    const overlayOptions = { gameRoot: f.gameRoot, cacheRoot: f.cacheRoot, native,
+      images: true, maps: true, fastStartup: true, pageCodec: 'png',
+      sourceRoots: [firstOverlay.root], preparationIdentity: firstOverlay.preparationIdentity };
+    const overlayPrepared = await prepareGameAssets(overlayOptions);
+    assert.equal(overlayPrepared.catalogSaved, true);
+    const nextOverlay = publish('second');
+    clearPreparedResources(native);
+    native.fs.mountReadOnlyOverlay(nextOverlay.root);
+    const warmOverlay = await loadCatalog({ ...overlayOptions, sourceRoots: [nextOverlay.root] });
+    assert.ok(warmOverlay?.images.catalogHit);
+    assert.equal(warmOverlay.maps.entries.length, 1);
+    assert.equal(warmOverlay.needsPreparation, false);
+    assert.ok(native.assets.preparedMapIndex[1]);
+    warmOverlay.releaseCacheLease();
     console.log('Preparation installs isolate malformed records and report deferred failures');
   } finally {
     prepared?.releaseCacheLease?.();

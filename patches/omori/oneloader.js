@@ -69,7 +69,17 @@
       var publication = Promise.resolve(), lastStylesheet;
       function synchronize() {
         publication = publication.then(async function() {
-          if (installed) await host.publish(files($modLoader.overlayFS, ''));
+          if (installed) {
+            var aliases = Object.create(null);
+            for (var [id, mod] of $modLoader.knownMods || []) {
+              if ((mod.json._flags || []).includes('randomize_plugin_name'))
+                mod.plugins.forEach(function(file, index) {
+                  var name = file.replace(/\\/g, '/').split('/').pop().replace(/\.(?:js|omori)$/i, '');
+                  aliases['js/plugins/' + name + '.js'] = '@' + id + '/' + index;
+                });
+            }
+            await host.publish(files($modLoader.overlayFS, ''), aliases);
+          }
           if (PMJS.omori && typeof PMJS.omori.syncBackports === 'function') PMJS.omori.syncBackports();
           if (PMJS.fonts) {
             var stylesheet = NativeHost.fs.readText('fonts/gamefont.css');

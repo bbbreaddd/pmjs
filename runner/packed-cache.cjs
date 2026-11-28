@@ -316,7 +316,8 @@ async function packCache(root, assets, { maximumBytes = maximumPackBytes, verify
       packs = new Map([...packs].filter(([name]) => retained.has(name)));
       const data = { packs: [...packs.values()], files: [...current.values()] };
       await publishPackedIndex(root, data, () => uncommitted.clear());
-      await fsp.rm(path.join(root, 'startup-catalog.json'), { force: true });
+      for (const name of await fsp.readdir(root))
+        if (/^startup-catalog(?:-[a-f0-9]{64})?\.json$/.test(name)) await fsp.rm(path.join(root, name), { force: true });
       await removeLooseFiles(originals);
       await prunePacks(retained);
       return sourcePacks;

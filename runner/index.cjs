@@ -6,7 +6,7 @@ const { createSubprocesses } = require('./subprocess.cjs');
 const { installPromiseRejectionBridge } = require('./promise-rejections.cjs');
 const { reader: portArtifactReader } = require('./port-preparation.cjs');
 
-const { prepareGameAssets, summarizePreparation } = require('./preparation.cjs');
+const { prepareGameAssets, summarizePreparation, clearPreparedResources } = require('./preparation.cjs');
 const { prepareGameFiles } = require('./game-preparation.cjs');
 
 const fs = require('node:fs');
@@ -261,7 +261,9 @@ async function prepareStartupAssets(options, native, settings) {
   if (fs.existsSync(saveFilesRoot) && fs.readdirSync(saveFilesRoot).length > 0) {
     sourceRoots.push(saveFilesRoot);
   }
-  const rebuildRequest = native.storage.readText(rebuildMarker);
+  if (!Object.hasOwn(options, 'rebuildRequest')) options.rebuildRequest = native.storage.readText(rebuildMarker);
+  const rebuildRequest = options.rebuildRequest;
+  options.verifiedRebuildRequest = null;
   let indexReceipts = null;
   let portableIndexIdentity = null;
   if (options.assetIndex) {
@@ -279,18 +281,26 @@ async function prepareStartupAssets(options, native, settings) {
   }
   const preparationOptions = { gameRoot: options.gameRoot,
     virtualFiles: options.virtualFiles,
-    sourceRoots,
+    sourceRoots, preparationIdentity: options.preparationIdentity, preparationAliases: options.preparationAliases,
     cacheRoot: options.assetPreparation.cacheRoot, native, ...options.assetPreparation,
     images: options.assetPreparation.enabled, recipes: options.assetPreparation.recipes,
     policyOverrides: options.assetPolicyOverrides, portableIndex: null,
     portableIndexIdentity,
     portableAssetRoot: portableIndexIdentity && path.dirname(options.assetIndex),
     bundleRoot: options.bundleRoot, portDescriptors: options.portDescriptors, adapters: options.preparationAdapters,
-    width: options.width, height: options.height, fastStartup: true };
+    width: options.width, height: options.height, fastStartup: true, allowPartial: true };
+  if (preparationOptions.images !== false) {
+    preparationOptions.automaticRecipes = await require('./yed-sideview-recipes.cjs').automaticImageRecipes({ native, gameRoot: options.gameRoot });
+    if (preparationOptions.preparationIdentity) preparationOptions.preparationIdentity = require('node:crypto').createHash('sha256')
+      .update(JSON.stringify([preparationOptions.preparationIdentity, preparationOptions.automaticRecipes])).digest('hex');
+  }
+  if (!Object.hasOwn(options, 'initialPreparationIdentity')) options.initialPreparationIdentity = preparationOptions.preparationIdentity;
+  preparationOptions.initialPreparationIdentity = options.initialPreparationIdentity;
   if (rebuildRequest) { preparationOptions.verifyHashes = true; preparationOptions.forceRebuild = true; }
   if (!rebuildRequest) {
     const cached = await loadCatalog(preparationOptions);
-    if (cached) {
+    if (cached?.needsPreparation) preparationOptions.reuse = cached;
+    if (cached && !cached.needsPreparation) {
       try { indexReceipts?.save(); } catch {}
       options.portArtifacts = Object.fromEntries(cached.portArtifacts);
       options.portArtifactHashes = cached.portArtifactHashes;
@@ -383,10 +393,7 @@ async function prepareStartupAssets(options, native, settings) {
       },
       onPhaseComplete: (stage, value) => { if (stage !== 'port') activeLog?.finish(value); }
     });
-    if (all.catalogSaved && rebuildRequest && native.storage.readText(rebuildMarker) === rebuildRequest) {
-      try { native.storage.remove(rebuildMarker); }
-      catch (error) { console.warn('[pmjs] cannot clear asset rebuild request: ' + error.message); }
-    }
+    if (all.catalogSaved && rebuildRequest) options.verifiedRebuildRequest = rebuildRequest;
     const imageResults = all.images || {}, mapResults = all.maps || {};
     const outcomes = all.outcomes || [];
     const refusalReasons = new Map();
@@ -434,6 +441,53 @@ async function prepareStartupAssets(options, native, settings) {
   if (preparationFailed) throw preparationError;
   return { preparation, cancelled,
     invalidate, invalidateCatalog };
+}
+
+function createPreparationLifecycle(options, native, settings, { onPrepared = () => {}, onInvalid = () => {} } = {}) {
+  delete options.initialPreparationIdentity;
+  const enabled = options.assetPreparation.enabled || options.portDescriptors?.length || options.preparationAdapters?.length;
+  const activate = startup => {
+    native.assets.preparationStats = startup.preparation;
+    native.assets.portArtifact = portArtifactReader(options.portArtifacts || {},
+      native.assets.decompressPortArtifact, { hashes: options.portArtifactHashes || {}, onInvalid });
+    onPrepared(startup);
+  };
+  const lifecycle = {
+    enabled,
+    refreshing: false,
+    async prepare() {
+      if (!enabled) { clearPreparedResources(native); return null; }
+      const startup = await prepareStartupAssets(options, native, settings);
+      activate(startup);
+      return startup;
+    },
+    async refresh(roots, { preparationIdentity, preparationAliases } = {}) {
+      lifecycle.refreshing = true;
+      try {
+        options.preparedGameRoots = roots;
+        options.preparationIdentity = preparationIdentity;
+        options.preparationAliases = preparationAliases;
+        clearPreparedResources(native);
+        options.portArtifacts = {};
+        options.portArtifactHashes = {};
+        const startup = await lifecycle.prepare();
+        if (startup?.cancelled || startup?.preparation.cancelled) throw new Error('asset preparation cancelled');
+      } catch (error) {
+        clearPreparedResources(native);
+        options.verifiedRebuildRequest = null;
+        throw error;
+      } finally { lifecycle.refreshing = false; }
+    },
+    complete() {
+      const request = options.verifiedRebuildRequest;
+      const { rebuildMarker } = require('./preparation-catalog.cjs');
+      if (request && native.storage.readText(rebuildMarker) === request) {
+        try { native.storage.remove(rebuildMarker); }
+        catch (error) { console.warn('[pmjs] cannot clear asset rebuild request: ' + error.message); }
+      }
+    }
+  };
+  return lifecycle;
 }
 
 async function runSession(input, diagnostics, setNative) {
@@ -537,32 +591,20 @@ async function runSession(input, diagnostics, setNative) {
       fonts: options.preparationFonts, storage: native.storage, width: options.width, height: options.height });
     native.fs = createGameFilesystem(native.fs, path.join(options.saveRoot, 'game-files'));
     options.preparedGameRoots = prepareGameFiles(options, native);
-    if (options.assetPreparation.enabled || options.portDescriptors?.length || options.preparationAdapters?.length) {
-      diagnostics.stage('asset-preparation');
-      const startup = await prepareStartupAssets(options, native, settings);
-      invalidatePreparation = startup.invalidate;
-      invalidatePreparationCatalog = startup.invalidateCatalog;
-      native.assets.preparationStats = startup.preparation;
-      if (startup.cancelled || startup.preparation.cancelled) { native.runtime.quit(); return; }
-      await memoryReclaimer.atBoundary('startup');
-    } else if (native.assets && typeof native.assets.installPrepared === 'function') {
-      native.assets.installPrepared([]);
-      if (native.assets.installDecrypted) native.assets.installDecrypted([]);
-    }
-    let refreshingAssets = false;
-    native.runtime.refreshAssets = async roots => {
-      refreshingAssets = true;
-      try {
-        options.preparedGameRoots = roots;
-        const startup = await prepareStartupAssets(options, native, settings);
+    const preparationLifecycle = createPreparationLifecycle(options, native, settings, {
+      onPrepared(startup) {
         invalidatePreparation = startup.invalidate;
         invalidatePreparationCatalog = startup.invalidateCatalog;
-        native.assets.preparationStats = startup.preparation;
-        if (startup.cancelled || startup.preparation.cancelled) throw new Error('asset preparation cancelled');
-      } finally {
-        refreshingAssets = false;
-      }
-    };
+      },
+      onInvalid: id => recordPreparationInvalidation(id, 'prepared artifact')
+    });
+    diagnostics.stage('asset-preparation');
+    let startup;
+    if (preparationLifecycle.enabled) startup = await preparationLifecycle.prepare();
+    else clearPreparedResources(native);
+    if (startup?.cancelled || startup?.preparation.cancelled) { native.runtime.quit(); return; }
+    if (startup) await memoryReclaimer.atBoundary('startup');
+    native.runtime.refreshAssets = preparationLifecycle.refresh;
     native.assets.mapPreparationEnabled = options.assetPreparation.maps;
     console.log(`[pmjs] map preparation=${options.assetPreparation.maps ? "on" : "off"}`);
     native.runtime.now = () => performance.now();
@@ -610,10 +652,6 @@ async function runSession(input, diagnostics, setNative) {
         return physical;
       }, openExternal: url => native.runtime.openExternal(url) });
     native.runtime.childProcess = subprocesses.api;
-    // Guest adapters may request only declared, validated port assets.
-    native.assets.portArtifact = portArtifactReader(options.portArtifacts || {},
-      native.assets.decompressPortArtifact, { hashes: options.portArtifactHashes || {},
-        onInvalid: id => recordPreparationInvalidation(id, 'prepared artifact') });
     const hostSetTimeout = hostTimers.setTimeout;
     const hostSetImmediate = hostTimers.setImmediate;
     native.runtime.scheduling = { ...hostTimers, nextTick: hostProcess.nextTick.bind(hostProcess) };
@@ -690,7 +728,8 @@ async function runSession(input, diagnostics, setNative) {
     });
 
     let startupError;
-    if (globalThis.__pmjsStartup) globalThis.__pmjsStartup.catch(error => { startupError = error; });
+    if (globalThis.__pmjsStartup) globalThis.__pmjsStartup.then(preparationLifecycle.complete).catch(error => { startupError = error; });
+    else preparationLifecycle.complete();
     if (reloadRequested) return { reload: true };
     let deadline = timing.uncapped ? 0 : native.runtime.monotonicNow() + timing.renderPeriod;
     console.log(`[pmjs] timing logic_hz=${timing.logicHz} ` +
@@ -719,7 +758,7 @@ async function runSession(input, diagnostics, setNative) {
       function tick() {
         frameHandle = undefined;
         if (dispatcher && dispatcher.stopped) return;
-        if (refreshingAssets) { schedule(); return; }
+        if (preparationLifecycle.refreshing) { schedule(); return; }
         try {
           if (startupError) throw startupError;
           flushPreparationInvalidations();
@@ -830,5 +869,5 @@ async function run(input, hooks = {}) {
   }
 }
 
-module.exports = { run, prepareStartupAssets, createPreparationLog, validate, resolveDefaults, progressLines, stageProgress, stageKeyOf, parseTimingConfig, resolveSwapDefault, advanceDeadline,
+module.exports = { run, prepareStartupAssets, createPreparationLifecycle, createPreparationLog, validate, resolveDefaults, progressLines, stageProgress, stageKeyOf, parseTimingConfig, resolveSwapDefault, advanceDeadline,
   sendSupervisorHeartbeat, PMJS_MV_LOGIC_HZ, PMJS_SUPPORTED_RENDER_HZ };

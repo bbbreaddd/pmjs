@@ -6,12 +6,24 @@ const { prepareAssetsPhase } = require('./asset-preparation.cjs');
 const { prepareMapsPhase } = require('./map-preparation.cjs');
 const { prepareForRun } = require('./port-preparation.cjs');
 
+function clearPreparedResources(native) {
+  native.assets.installPrepared?.([]);
+  native.assets.installDecrypted?.([]);
+  native.assets.installPackedFiles?.([]);
+  native.assets.installImageStorage?.([]);
+  native.assets.installTileSets?.([]);
+  native.assets.preparedMapIndex = {};
+  native.media?.installAudioViews?.([]);
+  native.assets.portArtifact = () => null;
+}
+
 async function prepareGameAssets(options) {
   const { native, logger = console, shouldCancel = () => false,
     onProgress = () => {}, preparationContext = 'live' } = options;
   let session;
   try { session = await openPreparation({ ...options, offline: preparationContext === 'offline' }); }
   catch (error) {
+    clearPreparedResources(native);
     logger.warn('[pmjs] preparation unavailable: ' + error.message);
     const discovered = await inventory(options.gameRoot, native, path.resolve(options.cacheRoot)).catch(() => []);
     const total = discovered.filter(source => /^(img\/.+\.(png|png_|rpgmvp)|audio\/.+\.(ogg_|m4a_|rpgmvo|rpgmvm))$/i.test(source)).length;
@@ -97,14 +109,30 @@ async function prepareGameAssets(options) {
     }
   };
   try {
-    if (options.images !== false) result.images = await phase('images', onProgress => prepareAssetsPhase({
+    if (options.reuse) {
+      result.images = options.reuse.images;
+      session.automaticRecipes = options.reuse.automaticRecipes;
+      session.imageSettingsHash = options.reuse.imageSettingsHash;
+      if (!options.reuse.needsMaps) {
+        result.maps = options.reuse.maps;
+        session.mapDependencies = options.reuse.mapDependencies;
+        session.completeMapDependencies = true;
+      }
+      result.portArtifacts = options.reuse.portArtifacts;
+      session.portDependencies = new Map(options.reuse.portDependencies.map(input => [input.source, input]));
+      session.portDiscoveries = options.reuse.portDiscoveries;
+      session.processorFiles = new Set(options.reuse.processorFiles);
+      if (!options.reuse.needsPort)
+        for (const file of session.processorFiles) await session.files.hash(file, 'processor');
+    }
+    if (options.images !== false && !options.reuse) result.images = await phase('images', onProgress => prepareAssetsPhase({
       ...options, session, onProgress }));
     if (preparationContext === 'offline')
       for (const entry of result.images?.decryptedEntries || []) native.assets.addDerived?.(entry.logicalSource, entry.file);
-    if (!shouldCancel() && options.maps && (session.inventory.some(file => /^data\/Map\d+\.json$/i.test(native.runtime?.gameFiles?.canonical?.(file) || file)) || session.data.indices.maps))
+    if (!shouldCancel() && options.maps && (!options.reuse || options.reuse.needsMaps) && (session.inventory.some(file => /^data\/Map\d+\.json$/i.test(native.runtime?.gameFiles?.canonical?.(file) || file)) || session.data.indices.maps))
       result.maps = await phase('maps', onProgress => prepareMapsPhase({ ...options, session, onProgress,
         portableIndex: options.portableIndex?.maps }));
-    if (!shouldCancel() && (options.portDescriptors?.length || options.adapters?.length || options.bundleRoot))
+    if (!shouldCancel() && (!options.reuse || options.reuse.needsPort) && (options.portDescriptors?.length || options.adapters?.length || options.bundleRoot))
       result.portArtifacts = await phase('port', () => prepareForRun({ ...options, session,
         descriptors: options.portDescriptors,
         compressArtifact: native.assets.compressPortArtifact,
@@ -113,9 +141,10 @@ async function prepareGameAssets(options) {
     if (!result.cancelled) {
       try {
         await session.finish();
-        result.portArtifactHashes = Object.fromEntries(Object.values(session.data.results)
-          .filter(record => record?.id && record.outputs?.['data.pma1'] && result.portArtifacts.has(record.id))
-          .map(record => [record.id, record.outputs['data.pma1']]));
+        result.portArtifactHashes = Object.fromEntries(Object.entries(session.data.results)
+          .filter(([key, record]) => record?.id && record.outputs?.['data.pma1'] &&
+            result.portArtifacts.get(record.id) === path.join(session.root, key, 'data.pma1'))
+          .map(([, record]) => [record.id, record.outputs['data.pma1']]));
         if (options.fastStartup) {
           try { result.catalogSaved = await require('./preparation-catalog.cjs').saveCatalog(options, session, result); }
           catch (error) { logger.warn('[pmjs] cannot save startup catalog: ' + error.message); }
@@ -124,16 +153,18 @@ async function prepareGameAssets(options) {
       catch (error) {
         if (preparationContext === 'offline') throw error;
         logger.warn('[pmjs] preparation lease unavailable; using originals: ' + error.message);
-        native.assets.installPrepared?.([]);
-        native.assets.installDecrypted?.([]);
-        native.assets.installImageStorage?.([]);
-        native.assets.installTileSets?.([]);
-        native.assets.preparedMapIndex = {};
+        clearPreparedResources(native);
         if (result.images) Object.assign(result.images, { error: error.message, installed: 0, decrypted: 0 });
         if (result.maps) Object.assign(result.maps, { error: error.message, installed: 0, index: {} });
         result.portArtifacts = new Map();
         for (const id of session.outcomes.keys()) session.outcome(id, 'ordinary-failure', error.message);
       }
+    }
+    if (result.images?.error || result.maps?.error) {
+      clearPreparedResources(native);
+      result.portArtifacts = new Map();
+      if (result.images) Object.assign(result.images, { installed: 0, decrypted: 0, audioViews: 0 });
+      if (result.maps) Object.assign(result.maps, { installed: 0, index: {} });
     }
     result.records = session.data.results;
     if (preparationContext === 'offline') result.fileReceipts = session.files.receipts;
@@ -154,6 +185,7 @@ async function prepareGameAssets(options) {
       `outcomes=${JSON.stringify(result.outcomeCounts)}${refusalReasons}${cacheMissReasons} hashed_files=${result.validation.hashedFiles} hashed_bytes=${result.validation.hashedBytes} reused_files=${result.validation.reusedFiles}`);
     return result;
   } catch (error) {
+    clearPreparedResources(native);
     logger.warn('[pmjs] preparation unavailable: ' + error.message);
     throw error;
   } finally { await session.close(); }
@@ -172,4 +204,4 @@ function summarizePreparation(value) {
   return summary;
 }
 
-module.exports = { prepareGameAssets, summarizePreparation };
+module.exports = { prepareGameAssets, summarizePreparation, clearPreparedResources };

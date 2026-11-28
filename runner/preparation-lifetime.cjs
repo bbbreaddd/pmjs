@@ -99,4 +99,4 @@ async function acquireLock(cacheRoot, cancelled, onWait, assets, waitMillisecond
   }
 }
 
-module.exports = { acquireLock, createLease, adoptInstalledLease, retainLeases };
+module.exports = { acquireLock, createLease, adoptInstalledLease, retainLeases, ownerAlive, processStart };

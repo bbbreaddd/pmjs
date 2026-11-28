@@ -76,8 +76,8 @@ for (const failure of ['malformed JSON', 'read failure', 'changing source', 'ins
     fs.mkdirSync(path.join(f.gameRoot, 'data'));
     fs.writeFileSync(path.join(f.gameRoot, 'data/System.json'),
       ['malformed JSON', 'audio view settings'].includes(failure) ? '{' : '{}');
-    if (failure === 'audio view settings') f.native.media = { installAudioViews() {
-      assert.fail('invalid settings must not install audio views');
+    if (failure === 'audio view settings') f.native.media = { installAudioViews(entries) {
+      assert.deepEqual(entries, [], 'invalid settings clear audio views');
     } };
     if (failure === 'read failure') f.native.fs = { readBytes(source) {
       if (source === 'data/System.json') throw new Error('read denied');
@@ -967,11 +967,14 @@ test('audio view registrations and counts clear after installation failure or ca
     fs.rmSync(path.join(f.gameRoot, 'img'), { recursive: true });
     let views = [], cancel = false;
     f.native.media = { installAudioViews(entries) { views = entries; return { accepted: entries.map(entry => entry.source), rejected: [] }; } };
-    if (fail) f.native.assets.installPrepared = () => { throw new Error('install failed'); };
+    if (fail) {
+      let first = true;
+      f.native.assets.installPrepared = () => { if (first) { first = false; throw new Error('install failed'); } };
+    }
     const result = await prepareAssets({ ...f, shouldCancel: () => cancel,
       onProgress(progress) { if (!fail && progress.phase === 'cleanup') cancel = true; } });
-    assert.equal(result.audioViews, fail ? 1 : 0);
-    assert.equal(views.length, fail ? 1 : 0);
+    assert.equal(result.audioViews, 0);
+    assert.equal(views.length, 0);
     if (fail) assert.match(result.error, /install failed/);
     else assert.equal(result.cancelled, true);
   }

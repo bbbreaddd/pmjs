@@ -269,6 +269,8 @@ async function prepareForRun({ gameRoot, bundleRoot, descriptors, adapters = [],
   if (!session) throw new Error('port preparation requires a preparation session');
   const resolved = new Map(), assets = session.native.assets, files = session.files;
   session.processorFiles = new Set();
+  session.portDependencies = new Map();
+  session.portDiscoveries = [];
   const sourcePath = logical => assets.sourcePath?.(logical) || fileInside(gameRoot, logical);
   const records = await processorRecords({ bundleRoot, descriptors, adapters, logger, files, session });
   for (const desc of records) {
@@ -293,8 +295,13 @@ async function prepareForRun({ gameRoot, bundleRoot, descriptors, adapters = [],
       const identity = hash(Buffer.from(JSON.stringify([processorHash, helpers, processor.version])));
       const discoveryInputs = [];
       const outputs = selectedOutputs(processor, session.inventory, sourcePath, (source, filename, bytes) => {
-        discoveryInputs.push({ source, file: filename, hash: files.inspectSync(filename, bytes, 'port-discovery').hash });
+        const receipt = files.inspectSync(filename, bytes, 'port-discovery');
+        discoveryInputs.push({ source, file: filename, hash: receipt.hash });
+        session.portDependencies.set(source, { source, file: filename, ...files.receipts[filename] });
       });
+      if (typeof processor.discover === 'function') session.portDiscoveries.push({
+        processor: processorFile, outputs: outputs.map(({ id, source }) => ({ id, source })),
+        inputs: discoveryInputs.map(({ source, hash }) => ({ source, hash })) });
       for (const entry of outputs) {
         if (session.shouldCancel()) break;
         const id = desc.id + '/' + entry.id;
@@ -302,6 +309,7 @@ async function prepareForRun({ gameRoot, bundleRoot, descriptors, adapters = [],
           const input = sourcePath(entry.source);
           if ((await fs.promises.stat(input)).size > MAX_INPUT_BYTES) throw new Error('port input exceeds preparation limit');
           const inputHash = await files.hash(input, 'port-input');
+          session.portDependencies.set(entry.source, { source: entry.source, file: input, ...files.receipts[input] });
           const key = hash(Buffer.from(JSON.stringify([identity, entry.id, entry.source, inputHash, discoveryInputs.map(input => [input.source, input.hash])])));
           let directory = session.directory('port/' + desc.id, key);
           let output = path.join(directory, 'data.pma1');
@@ -385,4 +393,4 @@ function reader(files, decompressArtifact, { hashes = {}, onInvalid = () => {} }
   };
 }
 module.exports = { buildPortPreparation, verifyPortDescriptor, prepareForRun, reader,
-  loadProcessor, relative, discoverAdapterProcessors, discoverBundledProcessors };
+  loadProcessor, selectedOutputs, relative, discoverAdapterProcessors, discoverBundledProcessors };
