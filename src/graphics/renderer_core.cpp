@@ -650,7 +650,8 @@ bool Renderer::prepareTileLayer(TileLayerResource& layer,
   }
   if (layer.mappedReady && layer.mappedNearest == nearest &&
       layer.mappedAnimation == animation && layer.mappedEpoch == images_.textureEpoch()) return true;
-  auto vertices = layer.tileVertices;
+  std::vector<std::array<float, 4>> mappings(layer.tiles.size());
+  bool anyMappingChanged = !layer.mappedReady;
   std::vector<TileBatch> batches;
   bool nearestMapping = layer.nearestTileGeometry;
   for (std::size_t index = 0; index < layer.tiles.size(); ++index) {
@@ -684,26 +685,40 @@ bool Renderer::prepareTileLayer(TileLayerResource& layer,
     const std::array<float, 4> mapping = region ? std::array<float, 4>{
       region->atlas[0]-region->source[0], region->atlas[1]-region->source[1],
       static_cast<float>(region->logicalWidth), static_cast<float>(region->logicalHeight)} : std::array<float, 4>{};
-    for (std::size_t corner = 0; corner < 6; ++corner)
-      std::copy(mapping.begin(), mapping.end(), vertices.begin()+index*84+corner*14+6);
+    mappings[index] = mapping;
+    if (!anyMappingChanged &&
+        !std::equal(mapping.begin(), mapping.end(), layer.tileVertices.begin() + index * 84 + 6)) {
+      anyMappingChanged = true;
+    }
     if (batches.empty() || batches.back().texture != image->texture) {
       batches.push_back({image->texture, image->width, image->height,
         static_cast<std::int32_t>(index*6), 6, image->premultiplied});
     } else batches.back().count += 6;
   }
-  if (!layer.mappedReady || vertices != layer.tileVertices) {
+  if (anyMappingChanged) {
     while (glGetError() != GL_NO_ERROR) {}
     glBindBuffer(GL_ARRAY_BUFFER, layer.vertexBuffer);
-    if (!layer.mappedReady) glBufferData(GL_ARRAY_BUFFER,
-      static_cast<GLsizeiptr>(vertices.size()*sizeof(float)), vertices.data(), GL_DYNAMIC_DRAW);
-    else {
+    if (!layer.mappedReady) {
+      for (std::size_t index = 0; index < layer.tiles.size(); ++index) {
+        const auto& mapping = mappings[index];
+        for (std::size_t corner = 0; corner < 6; ++corner)
+          std::copy(mapping.begin(), mapping.end(), layer.tileVertices.begin() + index * 84 + corner * 14 + 6);
+      }
+      glBufferData(GL_ARRAY_BUFFER,
+        static_cast<GLsizeiptr>(layer.tileVertices.size()*sizeof(float)), layer.tileVertices.data(), GL_DYNAMIC_DRAW);
+    } else {
       // Existing geometry remains fixed. Only changed per-quad mapping attributes
       // are uploaded when the authored animation offset or sampling mode changes.
-      for (std::size_t index = 0; index < layer.tiles.size(); ++index)
-        if (!std::equal(vertices.begin()+index*84, vertices.begin()+(index+1)*84,
-                        layer.tileVertices.begin()+index*84))
-          glBufferSubData(GL_ARRAY_BUFFER, static_cast<GLintptr>(index*84*sizeof(float)),
-            84*sizeof(float), vertices.data()+index*84);
+      for (std::size_t index = 0; index < layer.tiles.size(); ++index) {
+        const auto& mapping = mappings[index];
+        if (std::equal(mapping.begin(), mapping.end(), layer.tileVertices.begin() + index * 84 + 6)) continue;
+        std::array<float, 84> tileVertices;
+        std::copy_n(layer.tileVertices.begin() + index * 84, 84, tileVertices.begin());
+        for (std::size_t corner = 0; corner < 6; ++corner)
+          std::copy(mapping.begin(), mapping.end(), tileVertices.begin() + corner * 14 + 6);
+        glBufferSubData(GL_ARRAY_BUFFER, static_cast<GLintptr>(index*84*sizeof(float)),
+          84*sizeof(float), tileVertices.data());
+      }
     }
     if (glGetError() != GL_NO_ERROR) {
       const auto owners = layer.owners, queued = layer.queuedReferences;
@@ -715,11 +730,19 @@ bool Renderer::prepareTileLayer(TileLayerResource& layer,
       destroyTileLayer(fallback);
       return true;
     }
-    layer.vertexBytes = vertices.size()*sizeof(float);
+    if (layer.mappedReady) {
+      for (std::size_t index = 0; index < layer.tiles.size(); ++index) {
+        const auto& mapping = mappings[index];
+        if (std::equal(mapping.begin(), mapping.end(), layer.tileVertices.begin() + index * 84 + 6)) continue;
+        for (std::size_t corner = 0; corner < 6; ++corner)
+          std::copy(mapping.begin(), mapping.end(), layer.tileVertices.begin() + index * 84 + corner * 14 + 6);
+      }
+    }
+    layer.vertexBytes = layer.tileVertices.size()*sizeof(float);
     if (diagnostics_) ++stats_.bufferUploads;
   }
   layer.batchReady = false;
-  layer.tileVertices = std::move(vertices); layer.batches = std::move(batches);
+  layer.batches = std::move(batches);
   layer.mappedAnimation = animation; layer.mappedNearest = nearest;
   layer.mappedEpoch = images_.textureEpoch(); layer.mappedReady = true;
   layer.nearestTileMapping = nearestMapping;
@@ -840,7 +863,6 @@ std::uint32_t Renderer::createTileLayer(std::vector<TileLayerTile> tiles) {
   };
   std::unique_ptr<TileLayerResource, decltype(cleanup)> construction(&layer, cleanup);
   layer.nearestTileGeometry = nearestTileShader_ && nearestTileGeometry(tiles);
-  layer.images.reserve(tiles.size());
   for (const auto& tile : tiles) {
     if (std::find(layer.images.begin(), layer.images.end(), tile.image) != layer.images.end()) continue;
     if (!images_.inspect(tile.image) || !images_.retain(tile.image)) {

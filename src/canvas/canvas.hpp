@@ -292,30 +292,29 @@ class CanvasStore {
 
     CanvasStore& owner;
     std::uint64_t revision = 0;
+    std::size_t queuedCommandBytes = 0;
+    std::size_t dependencyDepth = 0;
+    std::vector<std::uint8_t> pixels;
+    std::vector<CanvasCommand> commands;
     int width = 0;
     int height = 0;
     ContentState state = ContentState::Deferred;
-    // Authoritative top-down premultiplied BGRA8; shared versions detach before writes.
-    std::vector<std::uint8_t> pixels;
-    // Conservative hint: raw pixel transport can violate RGB <= alpha.
-    bool mayHaveOverAlpha = false;
-    // Whole CPU content only; GPU equality is checked separately before eliding uploads.
-    bool knownAllZero = false;
-    std::vector<CanvasCommand> commands;
-    bool opaque = false;
-    std::size_t queuedCommandBytes = 0;
     int dirtyX0 = 0;
     int dirtyY0 = 0;
     int dirtyX1 = 0;
     int dirtyY1 = 0;
-    std::size_t dependencyDepth = 0;
+    // Conservative hint: raw pixel transport can violate RGB <= alpha.
+    bool mayHaveOverAlpha = false;
+    // Whole CPU content only; GPU equality is checked separately before eliding uploads.
+    bool knownAllZero = false;
+    bool opaque = false;
   };
 
   struct Surface {
-    std::uint16_t generation = 1;
-    ImageHandle image = 0;
-    std::optional<std::uint64_t> imageRevision;
     std::shared_ptr<Content> content;
+    std::optional<std::uint64_t> imageRevision;
+    ImageHandle image = 0;
+    std::uint16_t generation = 1;
     bool live = false;
   };
 

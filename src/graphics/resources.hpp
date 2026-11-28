@@ -451,56 +451,56 @@ class ImageStore {
   void visitResidentTileImages(const TileBacking& tiles, const ResidentImageVisitor& visitor) const;
   struct TileLoad;
   struct Slot {
-    std::shared_ptr<PaletteBacking> palette, retiredPalette;
-    bool paletteChecked = false;
     struct AstcBacking {
       std::shared_ptr<ImageFileSource> original;
       std::vector<std::shared_ptr<ImageFileSource>> pages;
     };
+    std::shared_ptr<PaletteBacking> palette;
+    std::shared_ptr<PaletteBacking> retiredPalette;
     std::shared_ptr<AstcBacking> astc;
-    std::size_t compressedBytes = 0;
-    // Preserve both alpha representations until pending image users finish.
-    std::array<std::uint32_t, 2> retiredTextures{};
-    std::size_t retiredTextureBytes = 0;
-    std::size_t textureBytes() const {
-      return compressedBytes ? compressedBytes : static_cast<std::size_t>(width) * height * storage.channels;
-    };
-
-    std::uint16_t generation = 1;
-    std::uint64_t contentRevision = 0;
-    std::uint64_t opacityRevision = 0;
-    std::uint64_t binaryAlphaRevision = 0;
-    std::optional<bool> binaryAlpha;
-    bool opaque = false;
-    std::uint32_t texture = 0;
     std::shared_ptr<SharedTexture> sharedTexture, sharedPremultipliedTexture;
     std::shared_ptr<PreparedBacking> prepared;
     std::shared_ptr<TileBacking> tiles;
-    int width = 0;
-    int height = 0;
-    ImageChannelStorage storage;
-    std::uint32_t references = 0;
-    std::atomic<std::uint32_t> inFlight{0};
-    std::uint32_t pins = 0;
+    std::size_t compressedBytes = 0;
+    std::size_t retiredTextureBytes = 0;
+    std::uint64_t contentRevision = 0;
+    std::uint64_t opacityRevision = 0;
+    std::uint64_t binaryAlphaRevision = 0;
     std::uint64_t lastUsedSerial = 0;
-    mutable std::uint16_t cpuPixelFrames = 0;
-    // Prepared CPU copies age out while their immutable backing remains reloadable.
-    bool gpuOnly = false;
-    bool renderTarget = false;
-    bool premultiplied = false;
-    bool knownAllZero = false;
-    std::uint32_t premultipliedTexture = 0;
-    bool mipmapsReady = false, premultipliedMipmapsReady = false;
     std::size_t mipmapBytes = 0, premultipliedMipmapBytes = 0;
-    bool retainCpuPixels = false;
-    bool sceneryFullMaterialized = false;
     std::string sceneryFirstMaterializationCaller;
     std::string cacheKey;
     std::filesystem::path sourcePath;
     std::string lastPreparedFallbackReason;
     mutable std::optional<ImagePixels> cachedPixels;
     mutable MemoryCharge cachedPixelCharge;
+    // Preserve both alpha representations until pending image users finish.
+    std::array<std::uint32_t, 2> retiredTextures{};
+    std::uint32_t texture = 0;
+    std::uint32_t premultipliedTexture = 0;
+    int width = 0;
+    int height = 0;
+    ImageChannelStorage storage;
+    std::uint32_t references = 0;
+    std::atomic<std::uint32_t> inFlight{0};
+    std::uint32_t pins = 0;
+    std::uint16_t generation = 1;
+    mutable std::uint16_t cpuPixelFrames = 0;
+    std::optional<bool> binaryAlpha;
+    bool paletteChecked = false;
+    bool opaque = false;
+    // Prepared CPU copies age out while their immutable backing remains reloadable.
+    bool gpuOnly = false;
+    bool renderTarget = false;
+    bool premultiplied = false;
+    bool knownAllZero = false;
+    bool mipmapsReady = false, premultipliedMipmapsReady = false;
+    bool retainCpuPixels = false;
+    bool sceneryFullMaterialized = false;
     bool live = false;
+    std::size_t textureBytes() const {
+      return compressedBytes ? compressedBytes : static_cast<std::size_t>(width) * height * storage.channels;
+    };
   };
   void setCachedPixels(const Slot& slot, std::optional<ImagePixels> pixels) const;
   std::shared_ptr<MemoryLedger> cpuMemory_ = std::make_shared<MemoryLedger>();
