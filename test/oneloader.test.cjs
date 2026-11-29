@@ -107,11 +107,12 @@ test('native startup executes installed scripts and installed plugin patching', 
   scope.window = scope;
   scope.NativeHost = { runtime: { oneLoader: { scripts: Object.keys(scripts).filter(name => name !== 'modloader/patchplugins.js').map(name => ({ path: name })),
     async publish(entries) { for await (const _entry of entries) assert.fail('unexpected overlay'); if (!events.includes('native VFS')) events.push('native VFS'); } },
+    async prepareInitialAssets() { events.push('prepare assets'); },
     loadScript(name) { vm.runInContext(scripts[name], context); }, runScript(source) { vm.runInContext(source, context); } } };
   const context = vm.createContext(scope);
   vm.runInContext(fs.readFileSync(path.resolve(__dirname, '../patches/omori/oneloader.js'), 'utf8'), context);
   await scope.PMJS.rpgmaker.start();
-  assert.deepEqual(events, ['native VFS', 'manifest', 'installed parameter patcher', 'plugins', 'main', 'pre_window_onload', 'start']);
+  assert.deepEqual(events, ['native VFS', 'manifest', 'installed parameter patcher', 'prepare assets', 'plugins', 'main', 'pre_window_onload', 'start']);
   assert.deepEqual(Array.from(scope.nw.App.argv), ['test']);
 });
 
@@ -255,7 +256,15 @@ test('late hook files and font stylesheets reach native reads before the next st
     assert.equal(f.native.fs.readText('late.txt'), 'before plugins');
     assert.equal(f.scope.PMJS.fonts.getRegisteredFaces().gamefont.path, 'fonts/translated.ttf');
   };
-  f.scope.pmjsMvInitializePlugins = () => assert.equal(f.native.fs.readText('late.txt'), 'after injection hook');
+  let prepared = false;
+  f.scope.NativeHost.runtime.prepareInitialAssets = async () => {
+    assert.equal(f.native.fs.readText('late.txt'), 'after injection hook');
+    prepared = true;
+  };
+  f.scope.pmjsMvInitializePlugins = () => {
+    assert.ok(prepared);
+    assert.equal(f.native.fs.readText('late.txt'), 'after injection hook');
+  };
   f.scope.pmjsMvStart = () => assert.equal(f.native.fs.readText('late.txt'), 'before window load');
   await f.start();
   await f.scope.$modLoader.$runScripts('after_startup', {});
@@ -525,7 +534,7 @@ test('publication failure preserves prior omoriBackports and loadEncrypted yield
     new imgScope.NativeImage(), 'img/system/items/itemCharms.rpgmvp', 'k', 'img/system/items/itemCharms.png'), false);
 });
 
-test('runner lifecycle reuses catalogs across launches, randomized plugins and texture enable/disable', async t => {
+test('runner defers preparation until OneLoader publishes the startup overlay and reuses its catalog', async t => {
   const { createPreparationLifecycle } = require('../runner/index.cjs');
   const { preparationLocks } = require('./helpers/preparation-lock.cjs');
   const { png } = require('./helpers/png.cjs');
@@ -572,10 +581,11 @@ test('runner lifecycle reuses catalogs across launches, randomized plugins and t
   Object.assign(f.options.assetPreparation, { enabled: true, maps: false, pageCodec: 'png', workspaceBytes: 1024 * 1024 });
   t.mock.method(console, 'log', () => {});
   for (let launch = 0; launch < 3; launch++) {
+    let preparations = 0;
     f.options.preparedGameRoots = f.prepare();
-    const lifecycle = createPreparationLifecycle(f.options, f.native, null);
-    await lifecycle.prepare();
-    if (launch > 0) assert.equal(f.native.assets.preparationStats.catalogHit, true);
+    const lifecycle = createPreparationLifecycle(f.options, f.native, null, {
+      defer: true, onPrepared: () => { ++preparations; }
+    });
     f.native.runtime.refreshAssets = lifecycle.refresh;
     const randomName = crypto.randomBytes(32).toString('hex');
     const entries = [
@@ -583,16 +593,19 @@ test('runner lifecycle reuses catalogs across launches, randomized plugins and t
       { path: 'img/pictures/a.png', bytes: replacement }
     ];
     await f.native.runtime.oneLoader.publish(entries, { ['js/plugins/' + randomName + '.js']: '@assistant/0' });
+    assert.equal(preparations, 0, 'publishing the initial overlay does not start a separate pass');
+    await lifecycle.prepare();
+    assert.equal(preparations, 1);
     if (launch > 0) assert.equal(f.native.assets.preparationStats.catalogHit, true);
     await f.native.runtime.oneLoader.publish([
       ...entries.slice(0, 1).map(entry => ({ ...entry, bytes: Buffer.from('unrelated plugin edit') })), entries[1]
     ]);
     assert.equal(f.native.assets.preparationStats.catalogHit, true);
   }
-  assert.equal(generated, 2, 'only original and replacement texture require generation');
+  assert.equal(generated, 1, 'only the replacement texture requires startup preparation');
   for (let index = 0; index < 5; index++)
     await f.native.runtime.oneLoader.publish([{ path: 'img/pictures/a.png', bytes: png(1, 1, Buffer.from([20 + index, 5, 6, 255])) }]);
   const beforeDisable = generated;
   await f.native.runtime.oneLoader.publish([{ path: 'js/plugins/disabled.js', bytes: Buffer.from('plugin') }]);
-  assert.equal(generated, beforeDisable, 'disabling the replacement reuses original preparation after many transitional configurations');
+  assert.equal(generated, beforeDisable + 1, 'disabling the replacement prepares the original texture for the first time');
 });

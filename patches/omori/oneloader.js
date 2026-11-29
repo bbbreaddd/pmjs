@@ -99,6 +99,7 @@
           pmjsMvLoadPluginManifest();
           NativeHost.runtime.loadScript('modloader/patchplugins.js');
           await pluginInjection;
+          if (NativeHost.runtime.prepareInitialAssets) await NativeHost.runtime.prepareInitialAssets();
           pmjsMvInitializePlugins();
           pmjsMvLoadEntrypoint();
           if (globalThis.$modLoader && $modLoader.$runScripts) await $modLoader.$runScripts('pre_window_onload', {});

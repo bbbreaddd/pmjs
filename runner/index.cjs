@@ -350,7 +350,7 @@ async function prepareStartupAssets(options, native, settings) {
   };
   showProgress();
   let activeLog;
-  const pump = setInterval(() => {
+  const pump = hostTimers.setInterval(() => {
     if (cancelled) return;
     try {
       if (!native.pollEvents()) {
@@ -429,7 +429,7 @@ async function prepareStartupAssets(options, native, settings) {
     activeLog?.finish({ ...current, cancelled }, preparationFailed ? preparationError : error);
     throw preparationFailed ? preparationError : error;
   } finally {
-    clearInterval(pump);
+    hostTimers.clearInterval(pump);
     try {
       if (typeof native.runtime.preparationClear === 'function') native.runtime.preparationClear();
     } catch (error) {
@@ -443,7 +443,9 @@ async function prepareStartupAssets(options, native, settings) {
     invalidate, invalidateCatalog };
 }
 
-function createPreparationLifecycle(options, native, settings, { onPrepared = () => {}, onInvalid = () => {} } = {}) {
+function createPreparationLifecycle(options, native, settings, {
+  defer = false, onPrepared = () => {}, onInvalid = () => {}
+} = {}) {
   delete options.initialPreparationIdentity;
   const enabled = options.assetPreparation.enabled || options.portDescriptors?.length || options.preparationAdapters?.length;
   const activate = startup => {
@@ -456,17 +458,19 @@ function createPreparationLifecycle(options, native, settings, { onPrepared = ()
     enabled,
     refreshing: false,
     async prepare() {
+      defer = false;
       if (!enabled) { clearPreparedResources(native); return null; }
       const startup = await prepareStartupAssets(options, native, settings);
       activate(startup);
       return startup;
     },
     async refresh(roots, { preparationIdentity, preparationAliases } = {}) {
+      options.preparedGameRoots = roots;
+      options.preparationIdentity = preparationIdentity;
+      options.preparationAliases = preparationAliases;
+      if (defer) return;
       lifecycle.refreshing = true;
       try {
-        options.preparedGameRoots = roots;
-        options.preparationIdentity = preparationIdentity;
-        options.preparationAliases = preparationAliases;
         clearPreparedResources(native);
         options.portArtifacts = {};
         options.portArtifactHashes = {};
@@ -591,7 +595,9 @@ async function runSession(input, diagnostics, setNative) {
       fonts: options.preparationFonts, storage: native.storage, width: options.width, height: options.height });
     native.fs = createGameFilesystem(native.fs, path.join(options.saveRoot, 'game-files'));
     options.preparedGameRoots = prepareGameFiles(options, native);
+    const deferPreparation = Boolean(native.runtime.oneLoader);
     const preparationLifecycle = createPreparationLifecycle(options, native, settings, {
+      defer: deferPreparation,
       onPrepared(startup) {
         invalidatePreparation = startup.invalidate;
         invalidatePreparationCatalog = startup.invalidateCatalog;
@@ -600,7 +606,21 @@ async function runSession(input, diagnostics, setNative) {
     });
     diagnostics.stage('asset-preparation');
     let startup;
-    if (preparationLifecycle.enabled) startup = await preparationLifecycle.prepare();
+    if (deferPreparation && preparationLifecycle.enabled) {
+      native.runtime.prepareInitialAssets = async () => {
+        delete native.runtime.prepareInitialAssets;
+        preparationLifecycle.refreshing = true;
+        diagnostics.stage('asset-preparation');
+        try {
+          const prepared = await preparationLifecycle.prepare();
+          if (prepared?.cancelled || prepared?.preparation.cancelled) throw new Error('asset preparation cancelled');
+          await memoryReclaimer.atBoundary('startup');
+        } finally {
+          preparationLifecycle.refreshing = false;
+          diagnostics.stage('playing');
+        }
+      };
+    } else if (preparationLifecycle.enabled) startup = await preparationLifecycle.prepare();
     else clearPreparedResources(native);
     if (startup?.cancelled || startup?.preparation.cancelled) { native.runtime.quit(); return; }
     if (startup) await memoryReclaimer.atBoundary('startup');

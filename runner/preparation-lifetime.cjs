@@ -6,6 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const os = require('node:os');
 const { performance } = require('node:perf_hooks');
+const { setTimeout } = require('node:timers/promises');
 const { writeJson } = require('./preparation-files.cjs');
 const HASH = /^[a-f0-9]{64}(?:-[a-f0-9]{12})?$/;
 
@@ -95,7 +96,7 @@ async function acquireLock(cacheRoot, cancelled, onWait, assets, waitMillisecond
     if (performance.now() - started >= waitMilliseconds)
       throw new Error('preparation cache lock wait timed out');
     onWait();
-    await new Promise(resolve => setTimeout(resolve, 100));
+    await setTimeout(100);
   }
 }
 
