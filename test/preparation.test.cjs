@@ -447,7 +447,9 @@ test('checkpoints above the read budget keep the last valid state', async t => {
   session.markDirty();
   assert.equal(await session.checkpoint(), false);
   assert.deepEqual(fs.readFileSync(filename), previous);
-  assert.ok(f.warnings.some(message => message.includes('exceeds the storage budget')));
+  const { peakPayloadBytes } = session.timings.checkpointSerialization;
+  assert.ok(peakPayloadBytes > 64 * 1024 * 1024);
+  assert.ok(f.warnings.some(message => message.includes(`decoded size limit (payload_bytes=${peakPayloadBytes} limit_bytes=67108864)`)));
   assert.equal(session.persistenceWarning, true);
 
   delete session.data.failures.large;

@@ -181,7 +181,8 @@ async function openPreparation({ gameRoot, cacheRoot, native, verifyHashes = fal
     let lastChecksum = saved.files ? verifiedChecksum || checksum(data) : null;
     let stateDirty = false;
     let finalizedState = false;
-    const checkpointSerialization = { calls: 0, durationMs: 0 }, checkpointWrite = { calls: 0, durationMs: 0 };
+    const checkpointSerialization = { calls: 0, durationMs: 0, peakPayloadBytes: 0 };
+    const checkpointWrite = { calls: 0, durationMs: 0 };
     const session = { root, gameRoot, sourceRoots, data, native, offline, logger, shouldCancel, pending, touched, invalidated: 0,
       timings: { checkpointSerialization, checkpointWrite },
       phaseStates: new Map(), repairSources: new Set(), outcomes: new Map(),
@@ -216,9 +217,12 @@ async function openPreparation({ gameRoot, cacheRoot, native, verifyHashes = fal
         if (!stateDirty) return true;
         const serializationStarted = performance.now();
         const serializedData = JSON.stringify(data);
+        const payloadBytes = Buffer.byteLength(serializedData);
         ++checkpointSerialization.calls;
-        if (Buffer.byteLength(serializedData) + 128 > maximumDecodedStateBytes) {
-          if (!session.persistenceWarning) logger.warn('[pmjs] preparation state exceeds the storage budget; keeping the previous checkpoint');
+        checkpointSerialization.peakPayloadBytes = Math.max(checkpointSerialization.peakPayloadBytes, payloadBytes);
+        if (payloadBytes + 128 > maximumDecodedStateBytes) {
+          if (!session.persistenceWarning)
+            logger.warn(`[pmjs] preparation checkpoint exceeds the decoded size limit (payload_bytes=${payloadBytes} limit_bytes=${maximumDecodedStateBytes}); keeping the previous checkpoint`);
           session.persistenceWarning = true;
           checkpointSerialization.durationMs += performance.now() - serializationStarted;
           return false;
