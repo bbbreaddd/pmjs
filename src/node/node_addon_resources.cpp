@@ -915,6 +915,19 @@ napi_value preparedSourceIdentity(napi_env env, napi_callback_info info) try {
   napi_throw_error(env, nullptr, error.what()); return nullptr;
 }
 
+napi_value inspectPreparationSource(napi_env env, napi_callback_info info) try {
+  const auto args = arguments(env, info, 1);
+  const auto path = host(env).vfs.resolve(asString(env, args.at(0)));
+  if (!path) return null(env);
+  const auto identity = Vfs::fileIdentity(*path);
+  if (identity.empty()) return null(env);
+  napi_value result;
+  check(env, napi_create_object(env, &result), "cannot create preparation source");
+  check(env, napi_set_named_property(env, result, "file", string(env, path->string())), "cannot set source file");
+  check(env, napi_set_named_property(env, result, "identity", string(env, identity)), "cannot set source identity");
+  return result;
+} catch (const std::exception& error) { napi_throw_error(env, nullptr, error.what()); return nullptr; }
+
 napi_value preparationSourcePath(napi_env env, napi_callback_info info) try {
   const auto args = arguments(env, info, 1);
   const auto path = host(env).vfs.resolve(asString(env, args.at(0)));
@@ -973,6 +986,7 @@ void registerPreparedAssetBindings(napi_env env, napi_value exports) {
   method(env, property(env, exports, "assets"), "installDerivedCatalog", installDerivedCatalog);
   method(env, property(env, exports, "assets"), "sourceIdentity", preparedSourceIdentity);
   method(env, property(env, exports, "assets"), "sourcePath", preparationSourcePath);
+  method(env, property(env, exports, "assets"), "inspectPreparationSource", inspectPreparationSource);
   method(env, property(env, exports, "assets"), "installDecrypted", installDecryptedAssets);
   method(env, property(env, exports, "assets"), "hasDecrypted", hasDecryptedAsset);
 }

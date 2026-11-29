@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const fsp = fs.promises;
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { performance } = require('node:perf_hooks');
 
 const HASH = /^[a-f0-9]{64}$/;
 const RECEIPT_HEADER_BYTES = 64;
@@ -38,7 +39,7 @@ async function preparationFiles(session, verifyHashes = false) {
   const files = {}, known = new Map(), filesystemTypes = new Map();
   let readBuffer;
   const stats = { hashedFiles: 0, hashedBytes: 0, reusedFiles: 0, jsonReads: 0, jsonReuses: 0,
-    copiedFiles: 0, copiedBytes: 0, publicationReuses: 0, hashedBytesByCategory: {} };
+    copiedFiles: 0, copiedBytes: 0, publicationReuses: 0, inspections: 0, inspectionMs: 0, hashedBytesByCategory: {} };
   function saveReceipt(file, receipt) {
     const cached = session.data.files[file];
     const same = cached && cached.identity === receipt.identity && cached.hash === receipt.hash &&
@@ -72,7 +73,12 @@ async function preparationFiles(session, verifyHashes = false) {
     if (!stat.isFile()) throw new Error('preparation input is not a regular file');
     return { file: resolved, stat, gameRooted: true };
   }
-  async function inspect(file, category = 'other', minimumHeaderBytes = 0) {
+  async function inspect(file, category, minimumHeaderBytes) {
+    const started = performance.now();
+    try { return await inspectFile(file, category, minimumHeaderBytes); }
+    finally { ++stats.inspections; stats.inspectionMs += performance.now() - started; }
+  }
+  async function inspectFile(file, category = 'other', minimumHeaderBytes = 0) {
     file = path.resolve(file);
     const packed = session.packedFiles?.get(file);
     if (packed) {
@@ -161,7 +167,9 @@ async function preparationFiles(session, verifyHashes = false) {
     return { hash: checksum, size: bytes.length, header };
   }
   async function size(file) {
-    return session.packedFiles?.get(path.resolve(file))?.size ?? (await fsp.stat(file)).size;
+    file = path.resolve(file);
+    const verified = files[file]?.identity.split(':')[2];
+    return session.packedFiles?.get(file)?.size ?? (verified === undefined ? (await fsp.stat(file)).size : Number(verified));
   }
   async function hash(file, category) { return (await inspect(file, category)).hash; }
   async function writeVerified(target, chunks, { expectedHash, expectedSize, category = 'output' } = {}) {

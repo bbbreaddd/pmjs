@@ -52,10 +52,10 @@ function validTileDescriptor(d) {
   }
   return true;
 }
-async function validateEntry(directory, key, files) {
+async function validateEntry(directory, key, files, measureSync = (_, operation) => operation()) {
   async function validate(manifest, reused) {
     if (manifest.key !== key || manifest.compiler !== COMPILER_VERSION ||
-        manifest.descriptorHash !== identity(manifest.descriptor) ||
+        manifest.descriptorHash !== measureSync('descriptorHash', () => identity(manifest.descriptor)) ||
         (manifest.descriptor && !validTileDescriptor(manifest.descriptor)) ||
         !Array.isArray(manifest.outputs)) return false;
     if (manifest.outputs.length !== (manifest.descriptor ? manifest.descriptor.pages.length : 0)) return false;
@@ -198,9 +198,33 @@ async function prepareMapsPhase({ gameRoot, cacheRoot, native, width = 816, heig
   const result = { enabled: true, selected: 0, refused: 0, generated: 0, hits: 0, negativeHits: 0,
     installed: 0, compilationHits: 0, indexedCopies: 0, indexedReplays: 0, indexedNegative: 0, nativePacks: 0, earlyRefusals: 0, processingMs: 0,
     verifiedRegions: 0, identityRefreshes: 0, snapshotBytes: 0, additionalSnapshotBytes: 0, pageBytes: 0, durationMs: 0, cancelled: false, maps: [], index: {}, negativeDecisions: [], ordinaryFailures: [], refusalReasons: {} };
+  const timings = result.timings = {};
+  function recordTiming(name, started) {
+    const time = timings[name] ||= { calls: 0, durationMs: 0 };
+    ++time.calls;
+    time.durationMs += performance.now() - started;
+  }
+  async function measure(name, operation) {
+    const started = performance.now();
+    try { return await operation(); }
+    finally { recordTiming(name, started); }
+  }
+  function measureSync(name, operation) {
+    const started = performance.now();
+    try { return operation(); }
+    finally { recordTiming(name, started); }
+  }
+  const inspectSource = logical => measureSync('sourceInspection', () => {
+    if (native.assets.inspectPreparationSource) return native.assets.inspectPreparationSource(logical);
+    const file = native.assets.sourcePath(logical);
+    return file && { file, identity: native.assets.sourceIdentity(logical) };
+  });
   const files = session.files;
   const digest = file => files.hash(file, 'map-input');
   const entries = [], keys = [], snapshots = new Map(), snapshotHashes = new Map(), sourceDependencies = new Map();
+  const previousSnapshotReceipts = session.data.indices.maps?.encryptedSnapshots || {};
+  const encryptedSnapshots = {};
+  result.snapshotReceiptHits = result.snapshotDecryptions = 0;
   async function captureSnapshot(input) {
     let snapshot = snapshots.get(input.sourceHash);
     if (snapshot) {
@@ -212,20 +236,37 @@ async function prepareMapsPhase({ gameRoot, cacheRoot, native, width = 816, heig
       snapshot = input.file;
       snapshotHashes.set(input.sourceHash, input.sourceHash);
     } else if (input.encrypted) {
-      const temporary = path.join(root, 'sources', '.stage-'+crypto.randomBytes(6).toString('hex')+'.png');
-      await fsp.mkdir(path.dirname(temporary), { recursive: true });
-      try {
-        const size = (await fsp.stat(input.file)).size;
-        await require('./asset-preparation.cjs').decryptFile(input.file, temporary, input.encryptionKey, '.png', files, size);
-        const decryptedHash = await digest(temporary);
-        snapshot = path.join(root, 'sources', decryptedHash+'.png');
-        if (await digest(snapshot).catch(() => null) !== decryptedHash) {
-          await files.publish(temporary, snapshot);
-          await digest(snapshot);
-          result.additionalSnapshotBytes += (await fsp.stat(snapshot)).size;
+      const receiptKey = input.sourceHash + ':' + input.encryptionSettingsHash;
+      const expected = previousSnapshotReceipts[receiptKey];
+      if (!verifyHashes && HASH.test(expected || '')) {
+        const candidate = path.join(root, 'sources', expected+'.png');
+        if (await digest(candidate).catch(() => null) === expected) {
+          snapshot = candidate;
+          snapshotHashes.set(input.sourceHash, expected);
+          ++result.snapshotReceiptHits;
         }
-        snapshotHashes.set(input.sourceHash, decryptedHash);
-      } finally { await fsp.rm(temporary, { force: true }); }
+      }
+      if (!snapshot) {
+        const temporary = path.join(root, 'sources', '.stage-'+crypto.randomBytes(6).toString('hex')+'.png');
+        await fsp.mkdir(path.dirname(temporary), { recursive: true });
+        try {
+          ++result.snapshotDecryptions;
+          const size = await files.size(input.file);
+          const { hash: decryptedHash } = await require('./asset-preparation.cjs').decryptFile(
+            input.file, temporary, input.encryptionKey, '.png', files, size);
+          if (await digest(input.file) !== input.sourceHash ||
+              native.assets.sourceIdentity(input.resolvedSource) !== input.sourceIdentity)
+            throw new Error('tile source changed while decrypting');
+          snapshot = path.join(root, 'sources', decryptedHash+'.png');
+          if (await digest(snapshot).catch(() => null) !== decryptedHash) {
+            await files.publish(temporary, snapshot);
+            if (await digest(snapshot) !== decryptedHash) throw new Error('decrypted snapshot changed during publication');
+            result.additionalSnapshotBytes += await files.size(snapshot);
+          }
+          snapshotHashes.set(input.sourceHash, decryptedHash);
+        } finally { await fsp.rm(temporary, { force: true }); }
+      }
+      encryptedSnapshots[receiptKey] = snapshotHashes.get(input.sourceHash);
     } else {
       snapshot = path.join(root, 'sources', input.sourceHash+'.png');
       if (await digest(snapshot).catch(() => null) !== input.sourceHash) {
@@ -233,14 +274,14 @@ async function prepareMapsPhase({ gameRoot, cacheRoot, native, width = 816, heig
         try {
           await files.copyVerified(input.file, temporary, input.sourceHash, 'snapshot');
           await files.publish(temporary, snapshot);
-          await digest(snapshot);
+          if (await digest(snapshot) !== input.sourceHash) throw new Error('snapshot changed during publication');
         } finally { await fsp.rm(temporary, { force: true }); }
-        result.additionalSnapshotBytes += (await fsp.stat(snapshot)).size;
+        result.additionalSnapshotBytes += await files.size(snapshot);
       }
       snapshotHashes.set(input.sourceHash, input.sourceHash);
     }
     snapshots.set(input.sourceHash, snapshot);
-    result.snapshotBytes += (await fsp.stat(snapshot)).size;
+    result.snapshotBytes += await files.size(snapshot);
     input.snapshotHash = snapshotHashes.get(input.sourceHash);
     return snapshot;
   }
@@ -271,6 +312,7 @@ async function prepareMapsPhase({ gameRoot, cacheRoot, native, width = 816, heig
     const system = JSON.parse(systemInput.bytes), sheets = JSON.parse(sheetsInput.bytes);
     const encryptionKey = system.hasEncryptedImages && typeof system.encryptionKey === 'string' &&
       /^[a-f0-9]{32}$/i.test(system.encryptionKey) ? Buffer.from(system.encryptionKey, 'hex') : null;
+    const encryptionSettingsHash = encryptionKey && identity([systemInput.dependency.hash, encryptionKey.toString('hex')]);
     const contract = await engineContract(game, mz);
     const compilerDependencies = [...contract.compilerDependencies, systemInput.dependency, sheetsInput.dependency];
     const compilerHashes = compilerDependencies.map(input => input.hash);
@@ -278,25 +320,29 @@ async function prepareMapsPhase({ gameRoot, cacheRoot, native, width = 816, heig
     session.mapDependencies = sharedDependencies;
     const checkedDependencies = new Map();
     async function validateDependencies(dependencies) {
-      for (const dependency of dependencies) {
-        if (dependency.logical && game.resolve(dependency.logical) !== dependency.logical)
-          throw new Error('map dependency binding changed during preparation: '+dependency.logical);
-        const before = dependency.logical && native.assets.sourceIdentity(dependency.logical);
-        const checked = checkedDependencies.get(dependency.file);
-        if (!verifyHashes && checked && checked.hash === dependency.hash &&
-            checked.logical === dependency.logical && checked.sourceIdentity === dependency.sourceIdentity &&
-            (!dependency.logical || before === checked.sourceIdentity)) continue;
-        if (dependency.logical && native.assets.sourcePath(dependency.logical) !== dependency.file ||
-            await digest(dependency.file) !== dependency.hash)
-          throw new Error('map dependency changed during preparation: '+(dependency.logical || dependency.file));
-        if (dependency.logical) {
-          const current = native.assets.sourceIdentity(dependency.logical);
-          if (!current || before !== current) throw new Error('map dependency changed while validating: '+dependency.logical);
-          // Link-count changes alter stat identity without changing captured content.
-          if (current !== dependency.sourceIdentity) { dependency.sourceIdentity=current; ++result.identityRefreshes; }
+      return measure('dependencyValidation', async () => {
+        for (const dependency of dependencies) {
+          if (dependency.logical && game.resolve(dependency.logical) !== dependency.logical)
+            throw new Error('map dependency binding changed during preparation: '+dependency.logical);
+          const checked = checkedDependencies.get(dependency.file);
+          if (!verifyHashes && checked && checked.hash === dependency.hash &&
+              checked.logical === dependency.logical && checked.sourceIdentity === dependency.sourceIdentity &&
+              (!dependency.logical || measureSync('sourceIdentity', () => native.assets.sourceIdentity(dependency.logical)) === checked.sourceIdentity))
+            continue;
+          const captured = dependency.logical && inspectSource(dependency.logical);
+          if (dependency.logical && captured?.file !== dependency.file || await digest(dependency.file) !== dependency.hash)
+            throw new Error('map dependency changed during preparation: '+(dependency.logical || dependency.file));
+          if (dependency.logical) {
+            const current = native.assets.inspectPreparationSource ? inspectSource(dependency.logical) :
+              { file: dependency.file, identity: native.assets.sourceIdentity(dependency.logical) };
+            if (!current?.identity || captured.identity !== current.identity || current.file !== dependency.file)
+              throw new Error('map dependency changed while validating: '+dependency.logical);
+            // Link-count changes alter stat identity without changing captured content.
+            if (current.identity !== dependency.sourceIdentity) { dependency.sourceIdentity=current.identity; ++result.identityRefreshes; }
+          }
+          checkedDependencies.set(dependency.file, { ...dependency });
         }
-        checkedDependencies.set(dependency.file, { ...dependency });
-      }
+      });
     }
     await fsp.mkdir(path.join(root, 'entries'), { recursive: true });
     await fsp.mkdir(path.join(root, 'sources'), { recursive: true });
@@ -364,10 +410,11 @@ async function prepareMapsPhase({ gameRoot, cacheRoot, native, width = 816, heig
             if (!verifyHashes) validatedDependencies.set(cacheKey, null);
             return null;
           }
-          const file = native.assets.sourcePath(input.logical);
-          const sourceIdentity = native.assets.sourceIdentity(input.logical);
-          if (!file || file !== input.file || await digest(file) !== input.hash ||
-              native.assets.sourceIdentity(input.logical) !== sourceIdentity) {
+          const captured = inspectSource(input.logical);
+          const { file, identity: sourceIdentity } = captured || {};
+          const valid = file && file === input.file && await digest(file) === input.hash;
+          const checked = valid && inspectSource(input.logical);
+          if (!checked || checked.identity !== sourceIdentity || checked.file !== file) {
             if (!verifyHashes) validatedDependencies.set(cacheKey, null);
             return null;
           }
@@ -421,10 +468,8 @@ async function prepareMapsPhase({ gameRoot, cacheRoot, native, width = 816, heig
           }
         }
         if (!demand) {
-          const input = game.read('data/'+filename);
-          dependencies = [input.dependency];
-          const map = JSON.parse(input.bytes);
           if (tiled) {
+            dependencies = [await game.dependency('data/'+filename)];
             const tiledInput = game.read(tiledFile);
             dependencies.push(tiledInput.dependency);
             const resolved = await resolveTiled(game, JSON.parse(tiledInput.bytes));
@@ -432,6 +477,9 @@ async function prepareMapsPhase({ gameRoot, cacheRoot, native, width = 816, heig
             compile = () => compileTiledMap(resolved.map);
             visualContract = () => resolved.map;
           } else {
+            const input = game.read('data/'+filename);
+            dependencies = [input.dependency];
+            const map = JSON.parse(input.bytes);
             compile = () => compileRpgMap({ map, tileset: sheets[map.tilesetId], Tilemap: contract.Tilemap,
               mz, tileWidth: mz ? system.tileSize || 48 : 48 });
             visualContract = () => mapContract(map, sheets[map.tilesetId],
@@ -440,7 +488,7 @@ async function prepareMapsPhase({ gameRoot, cacheRoot, native, width = 816, heig
         }
         const refusalKey = compilationKey(dependencies);
         const refusalDirectory = path.join(root,'entries',refusalKey);
-        const refusal = await validateEntry(refusalDirectory,refusalKey,files);
+        const refusal = await measure('descriptorValidation', () => validateEntry(refusalDirectory, refusalKey, files, measureSync));
         if (refusal && !recompileMapInputs.has(filename)) {
           declined = true; keys.push(refusalKey); ++result.hits; ++result.negativeHits; throw new Error(refusal.reason);
         }
@@ -452,7 +500,7 @@ async function prepareMapsPhase({ gameRoot, cacheRoot, native, width = 816, heig
             delete prepared.contract;
             demand = { renderer, contract: visualContract(), ...prepared };
             ++result.compilationHits;
-          } else demand = compile();
+          } else demand = measureSync('compilation', compile);
           recompileMapInputs.delete(filename);
           if (!demand.sources.length) throw new Error('no compact tile demand');
         } catch (error) {
@@ -507,7 +555,7 @@ async function prepareMapsPhase({ gameRoot, cacheRoot, native, width = 816, heig
           }
           const { logical: resolvedSource, file, sourceIdentity, hash: sourceHash, encrypted } = dependency;
           inputs.push({ ...input, resolvedSource, file, sourceHash, sourceIdentity,
-            ...(encrypted ? { encrypted: true, encryptionKey } : {}) });
+            ...(encrypted ? { encrypted: true, encryptionKey, encryptionSettingsHash } : {}) });
         }
         const merged = new Map();
         for (const input of inputs) {
@@ -533,7 +581,7 @@ async function prepareMapsPhase({ gameRoot, cacheRoot, native, width = 816, heig
         mapInputs[filename] = { ...mapInputs[filename], entryKey: key, entrySources };
         keys.push(key);
         let directory = session.directory('maps/entries', key);
-        let manifest = await validateEntry(directory, key,files);
+        let manifest = await measure('descriptorValidation', () => validateEntry(directory, key, files, measureSync));
         let outcome = manifest ? 'reused-local' : 'generated';
         if (manifest) { ++result.hits; if (!manifest.descriptor) ++result.negativeHits; }
         else {
@@ -640,14 +688,16 @@ async function prepareMapsPhase({ gameRoot, cacheRoot, native, width = 816, heig
           }
           throw new Error(manifest.reason);
         }
-        for (const input of inputs) input.snapshot = await captureSnapshot(input);
+        for (const input of inputs) input.snapshot = await measure('snapshotCapture', () => captureSnapshot(input));
         if (verifyRegions) result.verifiedRegions += await native.assets.processTiles(inputs, directory, manifest.descriptor);
-        const descriptor = structuredClone(manifest.descriptor);
-        // Validated output hashes let native loads accept unchanged pages whose inode was renumbered.
-        for (const page of descriptor.pages) page.hash = manifest.outputs.find(output => output.path === page.path).hash;
-        descriptor.sources.forEach((source, i) => Object.assign(source, {
-          source: inputs[i].resolvedSource || inputs[i].source, snapshot: inputs[i].snapshot,
-          sourceHash: inputs[i].snapshotHash || inputs[i].sourceHash, sourceIdentity: inputs[i].sourceIdentity }));
+        const pageHashes = new Map(manifest.outputs.map(output => [output.path, output.hash]));
+        const descriptor = { ...manifest.descriptor,
+          pages: manifest.descriptor.pages.map(page => ({ ...page, hash: pageHashes.get(page.path) })),
+          sources: manifest.descriptor.sources.map((source, i) => ({ ...source,
+            source: inputs[i].resolvedSource || inputs[i].source, snapshot: inputs[i].snapshot,
+            sourceHash: inputs[i].snapshotHash || inputs[i].sourceHash, backingHash: inputs[i].sourceHash,
+            sourceIdentity: inputs[i].sourceIdentity }))
+        };
         installationDependencies.set(filename, [...dependencies,
           ...inputs.map(input => sourceDependencies.get(input.source))]);
         entries.push({ identity: key, directory, descriptor, outputs: manifest.outputs });
@@ -656,7 +706,7 @@ async function prepareMapsPhase({ gameRoot, cacheRoot, native, width = 816, heig
           tileWidth: demand.tileWidth, tileHeight: demand.tileHeight };
         row.selected = true; ++result.selected;
         session.outcome('map:' + filename, outcome);
-        for (const page of descriptor.pages) result.pageBytes += (await fsp.stat(path.join(directory, page.path))).size;
+        for (const page of descriptor.pages) result.pageBytes += await files.size(path.join(directory, page.path));
       } catch (error) {
         row.reason = error.message; ++result.refused;
         if (declined) {
@@ -695,7 +745,17 @@ async function prepareMapsPhase({ gameRoot, cacheRoot, native, width = 816, heig
           for (const entry of batch) for (const source of entry.descriptor.sources)
             source.sourceIdentity = sourceDependencies.get(source.source).sourceIdentity;
           report('install', '', data.length, data.length);
-          return installationReport(native.assets.installTileSets(batch, true, true, append), 'tile sets');
+          const installed = measureSync('nativeInstallation', () =>
+            installationReport(native.assets.installTileSets(batch, true, true, append), 'tile sets'));
+          if (installed.timings) {
+            const { convertedEntries, conversionMs, validationMs } = installed.timings;
+            for (const [name, durationMs] of [['nativeConversion', conversionMs], ['nativeValidation', validationMs]]) {
+              const timing = timings[name] ||= { calls: 0, durationMs: 0 };
+              timing.calls += convertedEntries;
+              timing.durationMs += durationMs;
+            }
+          }
+          return installed;
         };
         const removeRejected = (batch, rejected) => {
           const reasons = new Map(rejected.map(item => [item.id, item.reason]));
@@ -766,7 +826,7 @@ async function prepareMapsPhase({ gameRoot, cacheRoot, native, width = 816, heig
       }
       const reusablePreviousIndex = previousIndex === session.data.indices.maps &&
         previousCompilationsValid && previousInputsValid;
-      const nextIndex = { compiler: COMPILER_VERSION, keys: retainedKeys, snapshots: [...snapshotHashes.values()],
+      const nextIndex = { compiler: COMPILER_VERSION, keys: retainedKeys, snapshots: [...snapshotHashes.values()], encryptedSnapshots,
         compilations, compilationsHash: identity(compilations), mapInputs, mapInputsHash: identity(mapInputs),
         recompileMapInputs: [...recompileMapInputs] };
       result.compilations = compilations;

@@ -98,8 +98,7 @@ struct PreparedTileSource {
   std::string identity;
   int width = 0, height = 0;
   std::vector<PreparedTileRegion> regions;
-  // Also names the snapshot's content: snapshots are verified copies of the source.
-  std::string sourceHash;
+  std::string sourceHash, backingHash;
 };
 struct PreparedTileSet {
   int version = 1, halo = 1;

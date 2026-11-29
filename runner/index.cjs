@@ -412,7 +412,10 @@ async function prepareStartupAssets(options, native, settings) {
         failed: outcomes.filter(value => value.id.startsWith('map:') && value.outcome === 'ordinary-failure').length },
       cache: { reused: cacheOutcomes['reused-local'] || 0, generated: cacheOutcomes.generated || 0,
         imported: cacheOutcomes['reused-package'] || 0, invalidated: all.invalidated || 0 },
-      commonRefusals
+      commonRefusals,
+      timings: { ...all.timings, maps: mapResults.timings, fileInspection: {
+        calls: all.validation?.inspections || 0, durationMs: all.validation?.inspectionMs || 0
+      } }
     }));
     preparation = summarizePreparation({ ...(all.images || {}), maps: all.maps, cancelled: all.cancelled,
       inventory: all.inventory, validation: all.validation });

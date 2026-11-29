@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const fsp = fs.promises;
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { performance } = require('node:perf_hooks');
 const { acquireLock, adoptInstalledLease, retainLeases } = require('./preparation-lifetime.cjs');
 const { preparationFiles, writeJson } = require('./preparation-files.cjs');
 const maximumStateBytes = 48 * 1024 * 1024;
@@ -139,7 +140,9 @@ async function openPreparation({ gameRoot, cacheRoot, native, verifyHashes = fal
     let lastChecksum = saved.files ? verifiedChecksum || checksum(data) : null;
     let stateDirty = false;
     let finalizedState = false;
+    const checkpointSerialization = { calls: 0, durationMs: 0 }, checkpointWrite = { calls: 0, durationMs: 0 };
     const session = { root, gameRoot, sourceRoots, data, native, offline, logger, shouldCancel, pending, touched, invalidated: 0,
+      timings: { checkpointSerialization, checkpointWrite },
       phaseStates: new Map(), repairSources: new Set(), outcomes: new Map(),
       markDirty() { stateDirty = true; },
       setIndex(name, value, verifiedUnchanged = false) {
@@ -149,6 +152,7 @@ async function openPreparation({ gameRoot, cacheRoot, native, verifyHashes = fal
         if (verifiedUnchanged && name === 'maps' && previous && value && previous.compiler === value.compiler &&
             previous.compilationsHash === value.compilationsHash && previous.mapInputsHash === value.mapInputsHash &&
             sameList(previous.keys, value.keys) && sameList(previous.snapshots, value.snapshots) &&
+            JSON.stringify(previous.encryptedSnapshots) === JSON.stringify(value.encryptedSnapshots) &&
             sameList(previous.recompileMapInputs, value.recompileMapInputs)) return false;
         if (previous === value) return false;
         data.indices[name] = value;
@@ -169,15 +173,20 @@ async function openPreparation({ gameRoot, cacheRoot, native, verifyHashes = fal
       newDirectory(parent, key) { return path.join(root, parent, key + "-" + crypto.randomBytes(6).toString("hex")); },
       async checkpoint() {
         if (!stateDirty) return true;
+        const serializationStarted = performance.now();
         const serializedData = JSON.stringify(data);
+        ++checkpointSerialization.calls;
         if (Buffer.byteLength(serializedData) + 128 > maximumStateBytes) {
           if (!session.persistenceWarning) logger.warn('[pmjs] preparation state exceeds the storage budget; keeping the previous checkpoint');
           session.persistenceWarning = true;
+          checkpointSerialization.durationMs += performance.now() - serializationStarted;
           return false;
         }
         const current = checksumText(serializedData);
+        checkpointSerialization.durationMs += performance.now() - serializationStarted;
         if (current === lastChecksum) { stateDirty = false; return true; }
         const temporary = filename + '.stage-' + crypto.randomBytes(6).toString('hex');
+        const writeStarted = performance.now();
         try {
           const handle = await fsp.open(temporary, 'wx');
           try {
@@ -193,7 +202,11 @@ async function openPreparation({ gameRoot, cacheRoot, native, verifyHashes = fal
           if (!session.persistenceWarning) logger.warn('[pmjs] preparation state could not be saved: ' + error.message);
           session.persistenceWarning = true;
           return false;
-        } finally { await fsp.rm(temporary, { force: true }).catch(() => {}); }
+        } finally {
+          ++checkpointWrite.calls;
+          checkpointWrite.durationMs += performance.now() - writeStarted;
+          await fsp.rm(temporary, { force: true }).catch(() => {});
+        }
       },
       readManifest(directory) {
         const relative = inside(root, directory);

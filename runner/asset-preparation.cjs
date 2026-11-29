@@ -150,7 +150,7 @@ async function decryptFile(file, output, key, extension, files, sourceSize) {
     yield body;
     yield* fs.createReadStream(file, { start: 32 });
   }
-  await files.writeVerified(output, chunks(), { expectedSize: sourceSize - 16, category: 'other' });
+  return files.writeVerified(output, chunks(), { expectedSize: sourceSize - 16, category: 'other' });
 }
 async function automaticRecipe(file, source, sourceHash, header, frames = new Map()) {
   let grid;
@@ -525,12 +525,11 @@ async function prepareAssetsPhase({ gameRoot, cacheRoot, recipes, native, onProg
           descriptor: manifest.descriptor, workspaceConstrained: manifest.workspaceConstrained === true,
           outputs: Object.fromEntries(Object.entries(manifest.outputs)
             .filter(([name]) => name !== manifest.decrypted)) };
-        if (encrypted) settings.sourceIdentity = await refreshIdentity('data/System.json', settings.hash, settings.sourceIdentity);
         if (manifest.decrypted) {
           decryptedEntry = { source, logicalSource, file: path.join(directory, manifest.decrypted),
             sourceIdentity, sourceHash, settingsIdentity: settings.sourceIdentity,
             settingsHash: settings.hash, fileHash: manifest.outputs[manifest.decrypted] };
-          cacheBytes += (await fsp.stat(path.join(directory, manifest.decrypted))).size;
+          cacheBytes += await files.size(path.join(directory, manifest.decrypted));
         }
         let installDescriptor = manifest.descriptor;
         if (installDescriptor && indexed?.descriptor) {
@@ -587,7 +586,6 @@ async function prepareAssetsPhase({ gameRoot, cacheRoot, recipes, native, onProg
           for (let i = 0; i < 16; ++i) prefix[16 + i] ^= settings.key[i];
           if (!mediaHeader(prefix.subarray(16), extension))
             throw new Error('decrypted media signature does not match encryption settings');
-          settings.sourceIdentity = await refreshIdentity('data/System.json', settings.hash, settings.sourceIdentity);
           sourceIdentity = await refreshIdentity(source, sourceHash, sourceIdentity);
           result.decisions.push({ source, sourceHash, recipe: null, encryptionSettingsSha256: settings.hash,
             descriptor: null, workspaceConstrained: false, outputs: {} });
@@ -818,8 +816,9 @@ async function prepareAssetsPhase({ gameRoot, cacheRoot, recipes, native, onProg
     if (!cancelled()) {
       report('install');
       if (cancelled()) return result;
-      if (result.decryptedEntries.length) {
+      if (settings.hash)
         settings.sourceIdentity = await refreshIdentity('data/System.json', settings.hash, settings.sourceIdentity);
+      if (result.decryptedEntries.length) {
         for (const entry of result.decryptedEntries) {
           entry.sourceIdentity = await refreshIdentity(entry.source, entry.sourceHash, entry.sourceIdentity);
           entry.settingsIdentity = settings.sourceIdentity;

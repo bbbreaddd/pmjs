@@ -136,7 +136,7 @@ std::size_t descriptorBytes(const PreparedTileSet& descriptor) {
   for (const auto& hash : descriptor.pageHashes) bytes += hash.capacity();
   for (const auto& source : descriptor.sources) bytes +=
     source.regions.capacity()*sizeof(PreparedTileRegion)+source.identity.capacity()+
-      source.sourceHash.capacity()+source.path.native().capacity()+source.snapshot.native().capacity();
+      source.sourceHash.capacity()+source.backingHash.capacity()+source.path.native().capacity()+source.snapshot.native().capacity();
   for (const auto& page : descriptor.pages) bytes += page.path.native().capacity();
   return bytes;
 }
@@ -212,7 +212,7 @@ std::string ImageStore::effectiveTileSet(const ImageFileSource& source, const st
     const auto expected = std::find_if(catalog.descriptor.sources.begin(), catalog.descriptor.sources.end(),
       [&](const auto& entry) { return entry.path == source.path(); });
     if (expected != catalog.descriptor.sources.end() &&
-        tileIdentityState(expected->identity, source, expected->sourceHash) !=
+        tileIdentityState(expected->identity, source, expected->backingHash.empty() ? expected->sourceHash : expected->backingHash) !=
           TileIdentityState::changed) return identity;
     catalog.reportFailure(expected == catalog.descriptor.sources.end() ? "source-not-in-map" : "source-identity-changed",
       expected == catalog.descriptor.sources.end() ? "" : expected->identity, source.key());
@@ -298,7 +298,7 @@ std::shared_ptr<ImageStore::TileLoad> ImageStore::captureTileLoad(
   std::optional<std::size_t> sourceIndex;
   for (const auto candidate : byPath) {
     const auto& expected = catalog.descriptor.sources[candidate];
-    if (tileIdentityState(expected.identity, source, expected.sourceHash) !=
+    if (tileIdentityState(expected.identity, source, expected.backingHash.empty() ? expected.sourceHash : expected.backingHash) !=
         TileIdentityState::changed) { sourceIndex = candidate; break; }
   }
   if (!sourceIndex) {
@@ -429,7 +429,8 @@ bool ImageStore::validateTileLoad(TileLoad& load, bool retainCpu) {
     preparationFailures_->record(load.identity);
   };
   const auto& source = prototype.descriptor.sources[load.source];
-  const auto sourceState = tileIdentityState(source.identity, *load.sourceFile, source.sourceHash);
+  const auto& backingHash = source.backingHash.empty() ? source.sourceHash : source.backingHash;
+  const auto sourceState = tileIdentityState(source.identity, *load.sourceFile, backingHash);
   if (sourceState == TileIdentityState::changed) {
     invalidate("source-identity-changed", source.identity, load.sourceFile->key());
     return false;
@@ -437,7 +438,7 @@ bool ImageStore::validateTileLoad(TileLoad& load, bool retainCpu) {
   if (sourceState == TileIdentityState::inodeOnly) {
     const auto bytes = readCapturedBytes(*load.sourceFile);
     if (!bytes || !tileContentMatches(source.identity, *load.sourceFile,
-        source.sourceHash, *bytes)) {
+        backingHash, *bytes)) {
       invalidate("source-content-mismatch", source.identity, load.sourceFile->key());
       return false;
     }

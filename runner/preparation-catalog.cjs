@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const fsp = fs.promises;
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { performance } = require('node:perf_hooks');
 const { acquireLock, adoptInstalledLease } = require('./preparation-lifetime.cjs');
 const { createInvalidators, installationReport } = require('./preparation-state.cjs');
 const { discoverAdapterProcessors, discoverBundledProcessors, loadProcessor, selectedOutputs } = require('./port-preparation.cjs');
@@ -53,18 +54,30 @@ async function dependencyHash(options, source, file) {
   return hash(text);
 }
 async function mapDependencies(options, session) {
+  const started = performance.now();
   const dependencies = [...(session.mapDependencies || []),
     ...(session.completeMapDependencies ? [] : Object.values(session.data.indices.maps?.mapInputs || {}).flatMap(input => input.dependencies || []))];
-  const found = new Map();
+  const unique = new Map();
   for (const dependency of dependencies) {
     const source = dependency.logical || dependency.source;
     if (!source) continue;
-    const file = options.native.assets.sourcePath(source);
     const stable = options.preparationAliases?.[source] || source;
-    found.set(stable, { source: stable, file, identity: fileIdentity(await fsp.stat(file, { bigint: true })),
-      hash: source.toLowerCase() === 'js/plugins.js' ? await dependencyHash(options, source, file) : dependency.hash });
+    const prior = unique.get(stable);
+    if (prior && (prior.source !== source || prior.hash !== dependency.hash || prior.file !== dependency.file))
+      throw new Error('inconsistent map dependency: ' + stable);
+    if (!prior) unique.set(stable, { source, hash: dependency.hash, file: dependency.file });
   }
-  return [...found.values()];
+  const result = [];
+  for (const [stable, dependency] of unique) {
+    const file = options.native.assets.sourcePath(dependency.source);
+    result.push({ source: stable, file, identity: fileIdentity(await fsp.stat(file, { bigint: true })),
+      hash: dependency.source.toLowerCase() === 'js/plugins.js'
+        ? await dependencyHash(options, dependency.source, file) : dependency.hash });
+  }
+  session.timings.catalogMapDependencies = {
+    calls: 1, records: dependencies.length, inspected: unique.size, durationMs: performance.now() - started
+  };
+  return result;
 }
 async function rebindSource(options, entry, expectedHash) {
   const assets = options.native.assets;
@@ -321,7 +334,7 @@ async function loadCatalog(options) {
       if (audio.rejected.length || audio.accepted.length !== data.audio.length) throw new Error('audio catalog rejected');
     }
     if (options.maps && !needsMaps) {
-      for (const entry of relocated ? data.tiles : []) for (const source of entry.descriptor.sources) await rebindSource(options, source, source.sourceHash);
+      for (const entry of relocated ? data.tiles : []) for (const source of entry.descriptor.sources) await rebindSource(options, source, source.backingHash || source.sourceHash);
       const tiles = installationReport(await native.assets.installTileSetCatalog(data.tiles, false, true), 'tile catalog');
       if (tiles.rejected.length || tiles.accepted.length !== data.tiles.length) throw new Error('tile catalog rejected');
       native.assets.preparedMapIndex = data.mapIndex;

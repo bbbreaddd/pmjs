@@ -174,6 +174,7 @@ async function prepareGameAssets(options) {
     result.outcomeCounts = {};
     for (const { outcome } of result.outcomes) result.outcomeCounts[outcome] = (result.outcomeCounts[outcome] || 0) + 1;
     result.validation = session.files.stats;
+    result.timings = session.timings;
     result.inventory = { files: session.inventory.length, durationMs: session.inventoryMs };
     result.releaseCacheLease = session.releaseLease;
     Object.assign(result, createInvalidators(session.root, native, logger));

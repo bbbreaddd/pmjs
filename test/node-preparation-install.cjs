@@ -18,6 +18,12 @@ fs.writeFileSync(path.join(f.gameRoot, 'source.bin'), 'input');
     assert.equal(prepared.images.installed, 2);
     assert.equal(prepared.maps.installed, 1);
     const [first, second] = prepared.images.entries;
+    assert.deepEqual(native.assets.inspectPreparationSource(first.source), {
+      file: native.assets.sourcePath(first.source), identity: native.assets.sourceIdentity(first.source)
+    });
+    assert.equal(native.assets.inspectPreparationSource('missing'), null);
+    assert.equal(prepared.maps.timings.nativeConversion.calls, 1);
+    assert.equal(prepared.maps.timings.nativeValidation.calls, 1);
     const malformed = { ...first, descriptor: { ...first.descriptor, width: 0 } };
     const throwing = { ...first };
     Object.defineProperty(throwing, 'descriptor', { get() { throw new Error('fixture getter failure'); } });

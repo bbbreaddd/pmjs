@@ -847,12 +847,23 @@ test('native tile replay rejects conflicting overlaps, releases tile cache, and 
   assert.deepEqual(budgetRefused.negativeDecisions, []);
 });
 
-test('catalog map dependencies normalize randomized plugins and rebind relocated tile sources', async t => {
+for (const encrypted of [false, true]) test('catalog rebinds relocated tile sources (encrypted: ' + encrypted + ')', async t => {
   const { prepareGameAssets } = require('../runner/preparation.cjs');
   const { loadCatalog } = require('../runner/preparation-catalog.cjs');
   const { GameFileLayer } = require('../runner/game-preparation.cjs');
   const f = fixture(t), native = f.native;
   const originalResolve = native.assets.sourcePath;
+  const tile = 'img/tilesets/B.' + (encrypted ? 'rpgmvp' : 'png');
+  const tileBytes = fs.readFileSync(originalResolve('img/tilesets/B.png'));
+  let backing = tileBytes;
+  if (encrypted) {
+    const key = Buffer.alloc(16, 79);
+    fs.writeFileSync(path.join(f.gameRoot, 'data/System.json'),
+      JSON.stringify({ hasEncryptedImages: true, encryptionKey: key.toString('hex') }));
+    for (let i = 0; i < 16; ++i) tileBytes[i] ^= key[i];
+    backing = Buffer.concat([Buffer.from('5250474d560000000003010000000000', 'hex'), tileBytes]);
+    fs.unlinkSync(originalResolve('img/tilesets/B.png'));
+  }
   let mounted;
   native.assets.sourcePath = source => {
     const file = mounted && path.join(mounted, source);
@@ -886,7 +897,7 @@ test('catalog map dependencies normalize randomized plugins and rebind relocated
     try {
       layer.write('js/plugins/' + name + '.js', script);
       layer.write('js/plugins.js', 'var $plugins=' + JSON.stringify([{ name, status: true, parameters: {} }]) + ';');
-      layer.write('img/tilesets/B.png', fs.readFileSync(originalResolve('img/tilesets/B.png')));
+      layer.write(tile, backing);
       const result = layer.finish(); mounted = result.root;
       return { ...f, images: false, maps: true, fastStartup: true, allowPartial: true,
         sourceRoots: [mounted], preparationIdentity: result.preparationIdentity,
@@ -956,4 +967,84 @@ test('native tile repair appends only rejected maps and retains a usable partial
   warm.releaseCacheLease();
   fs.appendFileSync(path.join(f.gameRoot, 'data/Map002.json'), ' ');
   assert.equal(await loadCatalog(options), null);
+});
+
+test('encrypted tile snapshots persist validated receipts and recover from corruption', async t => {
+  const f = fixture(t);
+  const key = Buffer.alloc(16, 63);
+  const system = path.join(f.gameRoot, 'data/System.json');
+  const settings = { hasEncryptedImages: true, encryptionKey: key.toString('hex') };
+  fs.writeFileSync(system, JSON.stringify(settings));
+  for (const name of ['B', 'C']) {
+    const file = path.join(f.gameRoot, 'img/tilesets', name + '.png');
+    const bytes = fs.readFileSync(file);
+    for (let i = 0; i < 16; ++i) bytes[i] ^= key[i];
+    fs.writeFileSync(file.replace('.png', '.rpgmvp'),
+      Buffer.concat([Buffer.from('5250474d560000000003010000000000', 'hex'), bytes]));
+    fs.unlinkSync(file);
+  }
+  const cold = await prepareMaps(f);
+  assert.equal(cold.installed, 1);
+  assert.equal(cold.snapshotDecryptions, 1);
+  const source = cold.entries[0].descriptor.sources[0];
+  assert.notEqual(source.backingHash, source.sourceHash);
+  assert.equal(readIndex(f).snapshots[0], source.sourceHash);
+  const warm = await prepareMaps(f);
+  assert.equal(warm.snapshotReceiptHits, 1);
+  assert.equal(warm.snapshotDecryptions, 0);
+  assert.deepEqual(warm.index, cold.index);
+
+  fs.appendFileSync(source.snapshot, 'damaged');
+  const repaired = await prepareMaps(f);
+  assert.equal(repaired.snapshotDecryptions, 1);
+  assert.equal(crypto.createHash('sha256').update(fs.readFileSync(source.snapshot)).digest('hex'), source.sourceHash);
+  assert.equal((await prepareMaps({ ...f, verifyHashes: true })).snapshotDecryptions, 1);
+
+  fs.writeFileSync(system, JSON.stringify({ ...settings, gameTitle: 'Changed settings' }));
+  assert.equal((await prepareMaps(f)).snapshotDecryptions, 1);
+  assert.equal((await prepareMaps(f)).snapshotReceiptHits, 1);
+});
+
+test('catalog deduplicates map dependency records before source inspection', async t => {
+  const { saveCatalog } = require('../runner/preparation-catalog.cjs');
+  const f = fixture(t);
+  const source = 'data/Tilesets.json', file = f.native.assets.sourcePath(source);
+  const hash = crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  const dependency = { logical: source, file, hash };
+  const lookup = t.mock.method(f.native.assets, 'sourcePath');
+  const session = { root: f.cacheRoot, inventory: [], mapDependencies: [dependency, { ...dependency }],
+    timings: {}, outcomes: new Map(), data: { results: {}, indices: {} } };
+  fs.mkdirSync(session.root, { recursive: true });
+  const result = { portArtifacts: new Map(), portArtifactHashes: {} };
+  const options = { ...f, images: false, maps: true };
+  assert.equal(await saveCatalog(options, session, result), true);
+  assert.equal(lookup.mock.callCount(), 1);
+  assert.equal(session.timings.catalogMapDependencies.records, 2);
+  assert.equal(session.timings.catalogMapDependencies.inspected, 1);
+  session.mapDependencies[1].hash = '0'.repeat(64);
+  await assert.rejects(saveCatalog(options, session, result), /inconsistent map dependency/);
+  assert.equal(lookup.mock.callCount(), 1);
+});
+
+test('Tiled compilation tracks its companion RPG Maker map without reading it into JavaScript', async t => {
+  const f = { ...fixture(t), width: 64, height: 64 };
+  const companion = 'data/Map001.json';
+  const tiled = 'maps/Map1.json';
+  fs.mkdirSync(path.join(f.gameRoot, 'maps'));
+  fs.writeFileSync(path.join(f.gameRoot, tiled), JSON.stringify({
+    width: 2, height: 1, tilewidth: 48, tileheight: 48, tilesets: [{ firstgid: 1, image: 'B.png', columns: 10, tilewidth: 48, tileheight: 48 }],
+    layers: [{ data: [1, 0] }]
+  }));
+  const reads = t.mock.method(f.native.fs, 'readBytes');
+  const first = await prepareMaps(f);
+  assert.equal(first.installed, 1);
+  assert.equal(first.index[1].renderer, 'tiled');
+  assert.ok(first.mapInputs['Map001.json'].dependencies.some(input => input.logical === companion));
+  assert.ok(!reads.mock.calls.some(call => call.arguments[0] === companion));
+
+  fs.appendFileSync(path.join(f.gameRoot, companion), ' ');
+  const changed = await prepareMaps(f);
+  assert.equal(changed.compilationHits, 0);
+  assert.equal(changed.installed, 1);
+  assert.ok(!reads.mock.calls.some(call => call.arguments[0] === companion));
 });

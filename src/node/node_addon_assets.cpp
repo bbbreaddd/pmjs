@@ -7,6 +7,7 @@
 #include "core/log.hpp"
 
 #include <cmath>
+#include <chrono>
 #include <cerrno>
 #include <fcntl.h>
 #include <sys/file.h>
@@ -838,9 +839,12 @@ napi_value installTileSetsImpl(napi_env env, napi_callback_info info, bool catal
   auto& value = host(env);
   const auto count = arrayLength(env, args.at(0), 65536);
   if (catalog || args.size() < 4 || !asBoolean(env, args[3])) value.images.clearTileSetIndex();
-  std::uint32_t installed = 0;
+  std::uint32_t installed = 0, validationCalls = 0;
+  using Clock = std::chrono::steady_clock;
+  std::chrono::duration<double, std::milli> conversionTime{}, validationTime{};
   for (std::uint32_t i = 0; i < count; ++i) {
     std::string identifier = std::to_string(i);
+    const auto conversionStarted = Clock::now();
     try {
       auto entry = element(env, args[0], i); PreparedTileSet setValue;
       auto d = property(env, entry, "descriptor");
@@ -870,6 +874,8 @@ napi_value installTileSetsImpl(napi_env env, napi_callback_info info, bool catal
         output.path = *path; output.snapshot = asString(env, property(env, source, "snapshot"));
         output.identity = asString(env, property(env, source, "sourceIdentity"));
         if (hasProperty(env, source, "sourceHash")) output.sourceHash = asString(env, property(env, source, "sourceHash"));
+        output.backingHash = hasProperty(env, source, "backingHash")
+          ? asString(env, property(env, source, "backingHash")) : output.sourceHash;
         output.width = integer(env, property(env, source, "width")); output.height = integer(env, property(env, source, "height"));
         auto regions = property(env, source, "regions");
         const auto regionCount = arrayLength(env, regions, 65536);
@@ -892,7 +898,13 @@ napi_value installTileSetsImpl(napi_env env, napi_callback_info info, bool catal
       }
       std::vector<std::string> capturedPages, capturedSnapshots;
       std::string rejectionReason;
-      if (value.images.installTileSet(std::move(setValue), catalog ? &pages : nullptr, catalog ? &snapshots : nullptr, capture ? &capturedPages : nullptr, capture ? &capturedSnapshots : nullptr, &rejectionReason)) {
+      const auto validationStarted = Clock::now();
+      conversionTime += validationStarted - conversionStarted;
+      ++validationCalls;
+      const auto accepted = value.images.installTileSet(std::move(setValue), catalog ? &pages : nullptr,
+        catalog ? &snapshots : nullptr, capture ? &capturedPages : nullptr, capture ? &capturedSnapshots : nullptr, &rejectionReason);
+      validationTime += Clock::now() - validationStarted;
+      if (accepted) {
         ++installed;
         report.accepted.push_back(identifier);
         if (capture) {
@@ -906,7 +918,15 @@ napi_value installTileSetsImpl(napi_env env, napi_callback_info info, bool catal
       } else report.rejected.emplace_back(identifier, rejectionReason.empty() ? "tile sources, pages or descriptor rejected" : rejectionReason);
     } catch (const std::exception& error) { report.reject(env, identifier, error.what()); }
   }
-  return detailed ? report.result(env) : number(env, installed);
+  if (!detailed) return number(env, installed);
+  auto result = report.result(env);
+  napi_value timings;
+  check(env, napi_create_object(env, &timings), "cannot create tile installation timings");
+  set(env, timings, "convertedEntries", number(env, validationCalls));
+  set(env, timings, "conversionMs", number(env, conversionTime.count()));
+  set(env, timings, "validationMs", number(env, validationTime.count()));
+  set(env, result, "timings", timings);
+  return result;
 } catch (const std::exception& error) { napi_throw_error(env, nullptr, error.what()); return nullptr; }
 napi_value installTileSets(napi_env env, napi_callback_info info) { return installTileSetsImpl(env, info, false); }
 napi_value installTileSetCatalog(napi_env env, napi_callback_info info) { return installTileSetsImpl(env, info, true); }
