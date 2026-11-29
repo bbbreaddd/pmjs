@@ -428,6 +428,12 @@ test('checkpoints above the read budget keep the last valid state', async t => {
   assert.equal(await session.checkpoint(), false);
   assert.deepEqual(fs.readFileSync(filename), previous);
   assert.ok(f.warnings.some(message => message.includes('exceeds the storage budget')));
+  assert.equal(session.persistenceWarning, true);
+
+  delete session.data.failures.large;
+  assert.equal(await session.checkpoint(), true);
+  assert.equal(session.persistenceWarning, undefined);
+  assert.deepEqual(fs.readFileSync(filename), previous);
 });
 
 test('a port-only session keeps image and map receipts for the phases it did not run', async t => {

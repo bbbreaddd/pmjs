@@ -210,7 +210,11 @@ async function openPreparation({ gameRoot, cacheRoot, native, verifyHashes = fal
         }
         const current = checksumText(serializedData);
         checkpointSerialization.durationMs += performance.now() - serializationStarted;
-        if (current === lastChecksum) { stateDirty = false; return true; }
+        if (current === lastChecksum) {
+          stateDirty = false;
+          delete session.persistenceWarning;
+          return true;
+        }
         const temporary = filename + '.stage-' + crypto.randomBytes(6).toString('hex');
         const writeStarted = performance.now();
         try {
@@ -223,6 +227,7 @@ async function openPreparation({ gameRoot, cacheRoot, native, verifyHashes = fal
           await fsp.rename(temporary, filename);
           lastChecksum = current;
           stateDirty = false;
+          delete session.persistenceWarning;
           return true;
         } catch (error) {
           if (!session.persistenceWarning) logger.warn('[pmjs] preparation state could not be saved: ' + error.message);
