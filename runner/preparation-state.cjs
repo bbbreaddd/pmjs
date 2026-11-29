@@ -412,8 +412,7 @@ async function invalidateResults({ root, native, sources, logger = console }) {
       } finally { await fsp.rm(temporary, { force: true }); }
     }
     logger.info?.('[pmjs] preparation invalidation queued count=' + sources.length + ' deferred=true');
-  } catch (error) { logger.warn('[pmjs] cannot record preparation failure: ' + error.message); }
-  finally { release(); }
+  } finally { release(); }
 }
 
 async function invalidateCatalog({ root, native, logger = console }) {

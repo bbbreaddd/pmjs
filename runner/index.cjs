@@ -567,16 +567,24 @@ async function runSession(input, diagnostics, setNative) {
     const entry = native.assets.preparedMapIndex?.[mapId];
     if (!entry || !invalidatePreparation || invalidatedMaps.has(entry.identity)) return;
     invalidatedMaps.add(entry.identity);
-    recordPreparationInvalidation({ source: entry.identity, mapDemand: true }, 'map preparation');
+    recordPreparationInvalidation({ source: entry.identity, mapDemand: true }, 'map preparation',
+      () => invalidatedMaps.delete(entry.identity));
   };
   const pendingInvalidationWrites = new Set();
-  function recordPreparationInvalidation(sources, label = 'preparation') {
-    if (!invalidatePreparation) return;
+  function queueInvalidation(operation, label, onFailure) {
     let write;
-    write = Promise.resolve().then(() => invalidatePreparation(sources))
-      .catch(error => console.warn(`[pmjs] cannot record ${label} failure: ` + error.message))
-      .finally(() => pendingInvalidationWrites.delete(write));
+    write = Promise.resolve().then(operation).catch(async () => {
+      await new Promise(resolve => hostTimers.setTimeout(resolve, 1000));
+      await operation();
+    }).catch(error => {
+      onFailure?.();
+      console.warn(`[pmjs] cannot record ${label} invalidation: ` + error.message);
+    }).finally(() => pendingInvalidationWrites.delete(write));
     pendingInvalidationWrites.add(write);
+  }
+  function recordPreparationInvalidation(sources, label = 'preparation', onFailure) {
+    const invalidate = invalidatePreparation;
+    if (invalidate) queueInvalidation(() => invalidate(sources), label, onFailure);
   }
   async function drainPreparationInvalidations() {
     while (pendingInvalidationWrites.size)
@@ -587,13 +595,7 @@ async function runSession(input, diagnostics, setNative) {
       pendingInvalidations |= native.assets.consumePreparationInvalidations();
     if (!pendingInvalidations || (!force && performance.now() < retryInvalidationAt)) return;
     console.warn('[pmjs] preparation invalidation queued');
-    if (invalidatePreparationCatalog) {
-      let write;
-      write = Promise.resolve().then(() => invalidatePreparationCatalog())
-        .catch(error => console.warn('[pmjs] cannot invalidate preparation catalog: ' + error.message))
-        .finally(() => pendingInvalidationWrites.delete(write));
-      pendingInvalidationWrites.add(write);
-    }
+    if (invalidatePreparationCatalog) queueInvalidation(invalidatePreparationCatalog, 'preparation catalog');
     if (invalidatePreparation && typeof native.assets.consumePreparationFailures === 'function') {
       const failures = native.assets.consumePreparationFailures();
       if (failures.length) recordPreparationInvalidation(failures);

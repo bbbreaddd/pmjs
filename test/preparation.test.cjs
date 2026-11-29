@@ -727,6 +727,20 @@ test('live invalidation writes a small marker without reading or changing prepar
   assert.deepEqual(fs.readdirSync(directory), []);
 });
 
+test('a failed invalidation write can be retried without losing the request', async t => {
+  const f = fixture(), first = await f.run();
+  const rename = fs.promises.rename;
+  const stub = t.mock.method(fs.promises, 'rename', async (from, to) => {
+    if (String(to).includes(path.sep + 'invalidations' + path.sep)) throw new Error('fixture write failure');
+    return rename(from, to);
+  });
+  await assert.rejects(first.invalidate('img/pictures/a.png'), /fixture write failure/);
+  stub.mock.restore();
+  await first.invalidate('img/pictures/a.png');
+  const repaired = await f.run();
+  assert.equal(repaired.images.generated, 1);
+});
+
 test('concurrent and repeated live invalidations preserve every failed result', async () => {
   const f = fixture(); fs.writeFileSync(path.join(f.gameRoot, 'img/pictures/b.png'), PNG);
   const first = await f.run();
