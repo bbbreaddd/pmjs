@@ -120,6 +120,9 @@ test('completed startup catalog restores without inventory, and invalidations fo
   assets.installPreparedCatalog = () => undefined;
   assert.equal(await loadCatalog(options), null, 'an invalid installer response cannot authorize the fast path');
   assert.ok(f.warnings.at(-1).includes('invalid image catalog installation report'));
+  assets.installPreparedCatalog = () => { throw Object.assign(new Error('fixture missing prepared page'), { code: 'ENOENT' }); };
+  assert.equal(await loadCatalog(options), null);
+  assert.ok(f.warnings.at(-1).includes('fixture missing prepared page'));
   assets.installPreparedCatalog = installCatalog;
   assert.equal(await loadCatalog({ ...options, pageCodec: 'lz4' }), null, 'configuration changes reject the catalog');
   assert.equal(await loadCatalog({ ...options, virtualFiles: { overrides: { data: { '.json': '.pack' } } } }),

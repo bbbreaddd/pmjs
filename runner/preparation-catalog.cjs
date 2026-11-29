@@ -218,6 +218,7 @@ async function loadCatalog(options) {
     return null;
   }
   let releaseLock;
+  let readingCatalog = true;
   try {
     const gameRoot = await fsp.realpath(options.gameRoot);
     const cacheRoot = await fsp.realpath(options.cacheRoot);
@@ -237,7 +238,9 @@ async function loadCatalog(options) {
       phaseStarted = now;
     };
     const filename = path.join(root, catalogName(options));
-    const data = readCatalogData(await readCacheMetadata(filename));
+    const contents = await readCacheMetadata(filename);
+    readingCatalog = false;
+    const data = readCatalogData(contents);
     finishPhase('readAndChecksum');
     const expected = signature(options);
     if (!data.signature || typeof data.signature !== 'object') throw new Error('missing catalog signature');
@@ -433,7 +436,7 @@ async function loadCatalog(options) {
       portArtifacts: needsPort ? new Map() : new Map(data.portArtifacts), portArtifactHashes: needsPort ? {} : data.artifactHashes, releaseCacheLease: lease,
       ...createInvalidators(root, native, logger) };
   } catch (error) {
-    if (error.code === 'ENOENT') info('[pmjs] startup catalog missing; preparing assets');
+    if (readingCatalog && error.code === 'ENOENT') info('[pmjs] startup catalog missing; preparing assets');
     else warn('[pmjs] startup catalog unavailable; preparing assets: ' + error.message);
     return null;
   } finally { releaseLock?.(); }
