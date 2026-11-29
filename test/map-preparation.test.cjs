@@ -1033,6 +1033,75 @@ test('encrypted tile snapshots persist validated receipts and recover from corru
   assert.equal((await prepareMaps(f)).snapshotReceiptHits, 1);
 });
 
+test('catalog publication rejects maps changed after preparation', async t => {
+  const f = fixture(t);
+  const assets = f.native.assets;
+  const install = assets.installTileSets;
+  assets.installTileSets = (entries, capture, ...args) => {
+    if (capture) for (const entry of entries) {
+      entry.pageIdentities = ['page-id'];
+      entry.snapshotIdentities = ['snapshot-id'];
+    }
+    return install(entries, capture, ...args);
+  };
+  const warnings = [];
+  const options = { ...f, images: false, maps: true, fastStartup: true,
+    logger: { warn: message => warnings.push(message) } };
+  const file = path.join(f.gameRoot, 'data/Map001.json');
+  const result = await prepareGameAssets({ ...options, onPhaseComplete(name) {
+    if (name === 'maps') fs.writeFileSync(file, JSON.stringify({ ...f.map, data: f.map.data.map(() => 0) }));
+  } });
+  result.releaseCacheLease();
+  assert.equal(result.maps.installed, 1);
+  assert.notEqual(result.catalogSaved, true);
+  assert.ok(warnings.some(message => message.includes('map dependency changed before catalog publication: data/Map001.json')));
+});
+
+test('a rejected map edited in place invalidates the catalog', async t => {
+  const { loadCatalog } = require('../runner/preparation-catalog.cjs');
+  const f = fixture(t);
+  const assets = f.native.assets;
+  assets.installPreparedCatalog = assets.installDerivedCatalog = () => ({ accepted: [], rejected: [] });
+  assets.installTileSetCatalog = assets.installTileSets;
+  const options = { ...f, images: false, maps: true, fastStartup: true, allowPartial: true };
+  const file = path.join(f.gameRoot, 'data/Map001.json');
+  fs.writeFileSync(file, JSON.stringify({ ...f.map, data: [] }));
+  const declined = await prepareGameAssets(options);
+  declined.releaseCacheLease();
+  assert.equal(declined.catalogSaved, true);
+  assert.equal(declined.maps.refusalReasons['incomplete-map-visual-planes'], 1);
+  const warm = await loadCatalog(options);
+  assert.equal(warm?.needsMaps, false);
+  warm.releaseCacheLease();
+  fs.writeFileSync(file, JSON.stringify(f.map));
+  const repaired = await loadCatalog(options);
+  assert.equal(repaired?.needsMaps, true);
+  repaired.releaseCacheLease();
+});
+
+test('oversized startup catalogs compress and remain loadable', async t => {
+  const { loadCatalog, saveCatalog } = require('../runner/preparation-catalog.cjs');
+  const f = fixture(t);
+  const assets = f.native.assets;
+  const acceptEmpty = () => ({ accepted: [], rejected: [] });
+  assets.installPreparedCatalog = assets.installDerivedCatalog = assets.installTileSetCatalog = acceptEmpty;
+  const options = { ...f, images: false, maps: true, fastStartup: true };
+  const session = await require('../runner/preparation-state.cjs').openPreparation(options);
+  const metadata = 'x'.repeat(48 * 1024 * 1024);
+  try {
+    assert.equal(await saveCatalog(options, session, {
+      portArtifacts: new Map(), portArtifactHashes: {}, maps: { index: { metadata } }
+    }), true);
+    const header = fs.readFileSync(path.join(session.root, 'startup-catalog.json'));
+    assert.deepEqual([...header.subarray(0, 2)], [0x1f, 0x8b]);
+  } finally {
+    await session.close();
+  }
+  const warm = await loadCatalog(options);
+  assert.ok(warm?.maps.index.metadata === metadata);
+  warm.releaseCacheLease();
+});
+
 test('catalog deduplicates map dependency records before source inspection', async t => {
   const { saveCatalog } = require('../runner/preparation-catalog.cjs');
   const f = fixture(t);
@@ -1046,12 +1115,12 @@ test('catalog deduplicates map dependency records before source inspection', asy
   const result = { portArtifacts: new Map(), portArtifactHashes: {} };
   const options = { ...f, images: false, maps: true };
   assert.equal(await saveCatalog(options, session, result), true);
-  assert.equal(lookup.mock.callCount(), 1);
+  assert.equal(lookup.mock.callCount(), 2);
   assert.equal(session.timings.catalogMapDependencies.records, 2);
   assert.equal(session.timings.catalogMapDependencies.inspected, 1);
   session.mapDependencies[1].hash = '0'.repeat(64);
   await assert.rejects(saveCatalog(options, session, result), /inconsistent map dependency/);
-  assert.equal(lookup.mock.callCount(), 1);
+  assert.equal(lookup.mock.callCount(), 2);
 });
 
 test('Tiled compilation tracks its companion RPG Maker map without reading it into JavaScript', async t => {

@@ -135,9 +135,22 @@ test('completed startup catalog restores without inventory, and invalidations fo
   const afterRebuild = await loadCatalog(options);
   assert.ok(afterRebuild?.images.catalogHit);
   afterRebuild.releaseCacheLease();
-  const otherPreparation = await openPreparation(options);
-  await otherPreparation.close();
-  assert.equal(await loadCatalog(options), null, 'another preparation invalidates the previous catalog before making changes');
+  let cancelled = false;
+  const interrupted = await prepareGameAssets({ ...options, shouldCancel: () => cancelled,
+    onProgress: () => { cancelled = true; } });
+  assert.equal(interrupted.cancelled, true);
+  const afterCancellation = await loadCatalog(options);
+  assert.ok(afterCancellation?.images.catalogHit);
+  afterCancellation.releaseCacheLease();
+  const compressedState = Buffer.from([0x1f, 0x8b, 0x08, 0x00]);
+  fs.writeFileSync(path.join(cold.root, 'preparation-state.json'), compressedState);
+  await afterCancellation.invalidate('img/pictures/a.png');
+  const recovered = await prepareGameAssets(options);
+  recovered.releaseCacheLease();
+  assert.equal(recovered.catalogSaved, true);
+  const afterRecovery = await loadCatalog(options);
+  assert.ok(afterRecovery?.images.catalogHit);
+  afterRecovery.releaseCacheLease();
 });
 
 test('incomplete preparation and malformed catalogs never authorize the fast path', async () => {
@@ -342,7 +355,7 @@ test('oversized cached state rebuilds without loading its contents', async t => 
   const readFile = fs.promises.readFile;
   let stateReads = 0;
   t.mock.method(fs.promises, 'readFile', async (file, ...args) => {
-    if (String(file) === filename) ++stateReads;
+    if (String(file) === filename && fs.statSync(file).size > 48 * 1024 * 1024) ++stateReads;
     return readFile(file, ...args);
   });
   const rebuilt = await openPreparation({ ...f.options });
@@ -987,7 +1000,7 @@ test('malformed invalidations recover once and invalidate all configuration cata
   assert.ok((await loadCatalog(secondOptions)).images.catalogHit);
 });
 
-test('cache-open and later phase failures clear every prepared resource registry', async () => {
+test('cache-open failures clear all prepared resources and map failures clear map registrations', async () => {
   for (const failAt of ['open', 'maps']) {
     const f = fixture(), native = f.options.native, calls = [];
     for (const method of ['installPrepared', 'installDecrypted', 'installPackedFiles', 'installImageStorage', 'installTileSets'])
@@ -1001,10 +1014,15 @@ test('cache-open and later phase failures clear every prepared resource registry
       fs.writeFileSync(path.join(f.gameRoot, 'data/Map001.json'), '{}');
     }
     await prepareGameAssets({ ...f.options, images: false, maps: failAt === 'maps' });
-    for (const method of ['installPrepared', 'installDecrypted', 'installPackedFiles', 'installImageStorage', 'installTileSets', 'audio'])
-      assert.ok(calls.some(([name, entries]) => name === method && entries.length === 0), method);
+    assert.ok(calls.some(([name, entries]) => name === 'installTileSets' && entries.length === 0));
     assert.deepEqual(native.assets.preparedMapIndex, {});
-    assert.equal(native.assets.portArtifact('anything'), null);
+    if (failAt === 'open') {
+      for (const method of ['installPrepared', 'installDecrypted', 'installPackedFiles', 'installImageStorage', 'audio'])
+        assert.ok(calls.some(([name, entries]) => name === method && entries.length === 0), method);
+      assert.equal(native.assets.portArtifact('anything'), null);
+    } else {
+      assert.ok(!calls.some(([name]) => name === 'installPrepared' || name === 'installDecrypted' || name === 'audio'));
+    }
   }
 });
 

@@ -310,13 +310,13 @@ async function prepareStartupAssets(options, native, settings) {
         invalidateCatalog: cached.invalidateCatalog };
     }
   }
-  let indexed = readAssetIndex(options.assetIndex);
+  if (!preparationOptions.reuse || preparationOptions.reuse.needsMaps) {
+    const indexed = readAssetIndex(options.assetIndex);
+    preparationOptions.portableIndexIdentity = indexed?.identity || null;
+    preparationOptions.portableIndex = indexed ? loadAssetIndex(options.assetIndex, native, options, indexed.contents) : null;
+    preparationOptions.portableAssetRoot = preparationOptions.portableIndex ? path.dirname(options.assetIndex) : null;
+  }
   try { indexReceipts?.save(); } catch {}
-  preparationOptions.portableIndexIdentity = indexed?.identity || null;
-  preparationOptions.portableAssetRoot = indexed ? path.dirname(options.assetIndex) : null;
-  preparationOptions.portableIndex = indexed ? loadAssetIndex(options.assetIndex, native, options, indexed.contents) : null;
-  indexed = null;
-  if (!preparationOptions.portableIndex) preparationOptions.portableAssetRoot = null;
   let cancelled = false;
   let preparationFailed = false;
   let preparationError;

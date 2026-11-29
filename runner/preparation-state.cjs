@@ -34,18 +34,26 @@ function validState(record) {
       typeof record.data[key] === 'object' && !Array.isArray(record.data[key]));
 }
 
-async function readState(filename) {
+async function readCacheMetadata(filename) {
   if ((await fsp.stat(filename)).size > maximumStateBytes)
-    throw new Error('cached preparation state exceeds the memory budget');
+    throw new SyntaxError('cached preparation metadata exceeds the memory budget');
   const bytes = await fsp.readFile(filename);
-  const decoded = bytes[0] === 0x1f && bytes[1] === 0x8b
-    ? await decompress(bytes, { maxOutputLength: maximumDecodedStateBytes })
-    : bytes;
-  return JSON.parse(decoded.toString('utf8'));
+  if (bytes[0] !== 0x1f || bytes[1] !== 0x8b) return bytes.toString('utf8');
+  try {
+    return (await decompress(bytes, { maxOutputLength: maximumDecodedStateBytes })).toString('utf8');
+  } catch (error) {
+    if (error.code === 'ERR_BUFFER_TOO_LARGE' || error.code?.startsWith('Z_'))
+      throw new SyntaxError('invalid compressed preparation metadata: ' + error.message, { cause: error });
+    throw error;
+  }
 }
 
-function* stateChunks(current, serializedData) {
-  yield `{"version":1,"checksum":${JSON.stringify(current)},"data":`;
+async function readState(filename) {
+  return JSON.parse(await readCacheMetadata(filename));
+}
+
+function* metadataChunks(header, serializedData, footer) {
+  yield header;
   for (let offset = 0; offset < serializedData.length;) {
     let end = Math.min(offset + 64 * 1024, serializedData.length);
     const last = serializedData.charCodeAt(end - 1);
@@ -53,13 +61,13 @@ function* stateChunks(current, serializedData) {
     yield serializedData.slice(offset, end);
     offset = end;
   }
-  yield '}\n';
+  yield footer;
 }
 
-async function writeState(handle, current, serializedData) {
-  const size = Buffer.byteLength(serializedData) + 128;
-  if (size > maximumDecodedStateBytes) throw new Error('preparation state exceeds the memory budget');
-  const chunks = stateChunks(current, serializedData);
+async function writeCacheMetadata(handle, header, serializedData, footer) {
+  const size = Buffer.byteLength(header) + Buffer.byteLength(serializedData) + Buffer.byteLength(footer);
+  if (size > maximumDecodedStateBytes) throw new Error('preparation metadata exceeds the memory budget');
+  const chunks = metadataChunks(header, serializedData, footer);
   if (size <= maximumStateBytes) {
     for (const chunk of chunks) await handle.writeFile(chunk);
     return;
@@ -68,10 +76,14 @@ async function writeState(handle, current, serializedData) {
   await pipeline(chunks, createGzip({ level: 1 }), new Writable({
     write(chunk, encoding, done) {
       written += chunk.length;
-      if (written > maximumStateBytes) return done(new Error('compressed preparation state exceeds the storage budget'));
+      if (written > maximumStateBytes) return done(new Error('compressed preparation metadata exceeds the storage budget'));
       handle.writeFile(chunk).then(() => done(), done);
     },
   }));
+}
+
+function writeState(handle, current, serializedData) {
+  return writeCacheMetadata(handle, `{"version":1,"checksum":${JSON.stringify(current)},"data":`, serializedData, '}\n');
 }
 
 async function inventory(gameRoot, native, cacheRoot, sourceRoots = []) {
@@ -143,7 +155,7 @@ async function openPreparation({ gameRoot, cacheRoot, native, verifyHashes = fal
     () => onProgress({ phase: 'wait', completed: 0, total: 0 }), native.assets);
   if (!releaseLock) return null;
   try {
-    await fsp.rm(path.join(root, preparationIdentity ? 'startup-catalog-' + preparationIdentity + '.json' : 'startup-catalog.json'), { force: true });
+
     await applyPendingInvalidations({ root, native, logger });
     const filename = path.join(root, 'preparation-state.json');
     let saved = {}, verifiedChecksum = null;
@@ -340,6 +352,7 @@ async function openPreparation({ gameRoot, cacheRoot, native, verifyHashes = fal
           session.releaseLease = await adoptInstalledLease(native.assets, root, retained);
         }
         if (!committed) return;
+        await fsp.rm(path.join(root, preparationIdentity ? 'startup-catalog-' + preparationIdentity + '.json' : 'startup-catalog.json'), { force: true });
         try {
           if (session.packedFiles === null && session.phaseStates.get('images') === 'completed')
             await fsp.rename(path.join(root, 'packed-images.json'), path.join(root, 'packed-images.invalid.json'));
@@ -439,10 +452,12 @@ async function applyPendingInvalidations({ root, native, logger = console }) {
     let saved;
     try { saved = await readState(filename); }
     catch (error) {
-      if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
+      if (error.code !== 'ENOENT') {
+        if (!(error instanceof SyntaxError)) throw error;
+        logger.warn('[pmjs] preparation state unavailable; rebuilding: ' + error.message);
+      }
     }
     if (!validState(saved)) {
-      await fsp.rm(filename, { force: true });
       saved = { version: 1, data: { files: {}, results: {}, indices: {}, failures: {} } };
       invalidateAll = true;
     }
@@ -509,4 +524,4 @@ function createInvalidators(root, native, logger) {
   };
 }
 
-module.exports = { readState, validState, openPreparation, inventory, invalidateResults, invalidateCatalog, createInvalidators, installationReport };
+module.exports = { readCacheMetadata, writeCacheMetadata, readState, validState, openPreparation, inventory, invalidateResults, invalidateCatalog, createInvalidators, installationReport };

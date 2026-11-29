@@ -6,14 +6,14 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { performance } = require('node:perf_hooks');
 const { acquireLock, adoptInstalledLease } = require('./preparation-lifetime.cjs');
-const { createInvalidators, installationReport } = require('./preparation-state.cjs');
+const { createInvalidators, installationReport, readCacheMetadata, writeCacheMetadata } = require('./preparation-state.cjs');
 const { discoverAdapterProcessors, discoverBundledProcessors, loadProcessor, selectedOutputs } = require('./port-preparation.cjs');
 const { CACHE_VERSION, PROCESSOR_IDENTITY } = require('./asset-preparation.cjs');
 const { COMPILER_VERSION } = require('./map-demand.cjs');
 const { fileIdentity, fileIdentityMatches, isFuseFilesystem } = require('./preparation-files.cjs');
 
 // Bump when catalog contents or preparation decisions change incompatibly.
-const CATALOG_VERSION = 9;
+const CATALOG_VERSION = 10;
 
 const hash = value => crypto.createHash('sha256').update(value).digest('hex');
 const catalogHeader = checksum => `{"version":${CATALOG_VERSION},"checksum":"${checksum}","data":`;
@@ -77,16 +77,24 @@ async function mapDependencies(options, session) {
     if (!source) continue;
     const stable = options.preparationAliases?.[source] || source;
     const prior = unique.get(stable);
-    if (prior && (prior.source !== source || prior.hash !== dependency.hash || prior.file !== dependency.file))
+    if (prior && (prior.source !== source || prior.hash !== dependency.hash || prior.file !== dependency.file ||
+        prior.sourceIdentity !== dependency.sourceIdentity))
       throw new Error('inconsistent map dependency: ' + stable);
-    if (!prior) unique.set(stable, { source, hash: dependency.hash, file: dependency.file });
+    if (!prior) unique.set(stable, { ...dependency, source });
   }
   const result = [];
   for (const [stable, dependency] of unique) {
-    const file = options.native.assets.sourcePath(dependency.source);
-    result.push({ source: stable, file, identity: fileIdentity(await fsp.stat(file, { bigint: true })),
-      hash: dependency.source.toLowerCase() === 'js/plugins.js'
-        ? await dependencyHash(options, dependency.source, file) : dependency.hash });
+    const { assets } = options.native;
+    const file = assets.sourcePath(dependency.source);
+    const identity = fileIdentity(await fsp.stat(file, { bigint: true }));
+    const digest = dependency.source.toLowerCase() === 'js/plugins.js'
+      ? await dependencyHash(options, dependency.source, file) : dependency.hash;
+    if (file !== dependency.file || assets.sourcePath(dependency.source) !== file ||
+        (dependency.sourceIdentity && assets.sourceIdentity(dependency.source) !== dependency.sourceIdentity) ||
+        (dependency.identity && dependency.identity !== identity) ||
+        fileIdentity(await fsp.stat(file, { bigint: true })) !== identity)
+      throw new Error('map dependency changed before catalog publication: ' + dependency.source);
+    result.push({ source: stable, file, identity, hash: digest });
   }
   session.timings.catalogMapDependencies = {
     calls: 1, records: dependencies.length, inspected: unique.size, durationMs: performance.now() - started
@@ -189,9 +197,9 @@ async function saveCatalog(options, session, result) {
   const filename = path.join(session.root, catalogName(options));
   const temporary = filename + '.stage-' + crypto.randomBytes(6).toString('hex');
   try {
-    const contents = catalogHeader(hash(serialized)) + serialized + '}';
-    if (Buffer.byteLength(contents) > 48 * 1024 * 1024) return skip('catalog exceeds the memory budget');
-    await fsp.writeFile(temporary, contents, { flag: 'wx' });
+    const handle = await fsp.open(temporary, 'wx');
+    try { await writeCacheMetadata(handle, catalogHeader(hash(serialized)), serialized, '}'); }
+    finally { await handle.close(); }
     await fsp.rename(temporary, filename);
     info('[pmjs] startup catalog saved');
     return true;
@@ -229,8 +237,7 @@ async function loadCatalog(options) {
       phaseStarted = now;
     };
     const filename = path.join(root, catalogName(options));
-    if ((await fsp.stat(filename)).size > 48 * 1024 * 1024) throw new Error('catalog exceeds the memory budget');
-    const data = readCatalogData(await fsp.readFile(filename, 'utf8'));
+    const data = readCatalogData(await readCacheMetadata(filename));
     finishPhase('readAndChecksum');
     const expected = signature(options);
     if (!data.signature || typeof data.signature !== 'object') throw new Error('missing catalog signature');
@@ -344,6 +351,7 @@ async function loadCatalog(options) {
           const current = fileIdentity(stat);
           if (await dependencyHash(options, source, file) !== dependency.hash ||
               fileIdentity(await fsp.stat(file, { bigint: true })) !== current || native.assets.sourcePath(source) !== file) needsMaps = true;
+          else Object.assign(dependency, { file, identity: current });
         }
       } catch { needsMaps = true; }
     }

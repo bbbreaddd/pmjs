@@ -317,7 +317,7 @@ async function prepareMapsPhase({ gameRoot, cacheRoot, native, width = 816, heig
     const compilerDependencies = [...contract.compilerDependencies, systemInput.dependency, sheetsInput.dependency];
     const compilerHashes = compilerDependencies.map(input => input.hash);
     const sharedDependencies = [...compilerDependencies, ...contract.pluginDependencies];
-    session.mapDependencies = sharedDependencies;
+    session.mapDependencies = [...sharedDependencies];
     const checkedDependencies = new Map();
     async function validateDependencies(dependencies) {
       return measure('dependencyValidation', async () => {
@@ -490,6 +490,8 @@ async function prepareMapsPhase({ gameRoot, cacheRoot, native, width = 816, heig
         const refusalDirectory = path.join(root,'entries',refusalKey);
         const refusal = await measure('descriptorValidation', () => validateEntry(refusalDirectory, refusalKey, files, measureSync));
         if (refusal && !recompileMapInputs.has(filename)) {
+          await validateDependencies(verifyHashes ? [...sharedDependencies, ...dependencies] : dependencies);
+          session.mapDependencies.push(...dependencies);
           declined = true; keys.push(refusalKey); ++result.hits; ++result.negativeHits; throw new Error(refusal.reason);
         }
         try {
@@ -510,10 +512,11 @@ async function prepareMapsPhase({ gameRoot, cacheRoot, native, width = 816, heig
           stage = await fsp.mkdtemp(path.join(root,'entries','.stage-'));
           files.writeManifest(stage, { filename, compiler: COMPILER_VERSION, key: refusalKey,
             descriptor: null, descriptorHash: identity(null), outputs: [], reason: error.message });
-          await validateDependencies([...sharedDependencies, ...dependencies]);
+          await validateDependencies(verifyHashes ? [...sharedDependencies, ...dependencies] : dependencies);
           if (shouldCancel()) { result.cancelled=true; return; }
           await fsp.rm(refusalDirectory,{recursive:true,force:true});
           await fsp.rename(stage,refusalDirectory); files.publishManifest(stage, refusalDirectory); stage=null; ++result.generated;
+          session.mapDependencies.push(...dependencies);
           throw error;
         }
         if (demand.contract) {
@@ -671,7 +674,7 @@ async function prepareMapsPhase({ gameRoot, cacheRoot, native, width = 816, heig
           files.writeManifest(stage, manifest);
           if (!await validateEntry(stage, key,files)) throw new Error('tile output validation failed');
           if (shouldCancel()) { result.cancelled = true; return; }
-          await validateDependencies([...sharedDependencies, ...dependencies]);
+          await validateDependencies(verifyHashes ? [...sharedDependencies, ...dependencies] : dependencies);
           await fsp.rename(stage, directory); files.publishManifest(stage, directory); stage = null; ++result.generated;
         }
         await validateDependencies([...dependencies, ...inputs.map(input => sourceDependencies.get(input.source)).filter(Boolean)]);

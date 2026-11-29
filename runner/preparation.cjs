@@ -79,6 +79,7 @@ async function prepareGameAssets(options) {
     };
   };
   const phase = async (name, run) => {
+    if (session.phaseStates.size) await session.checkpoint();
     session.startPhase(name);
     onProgress(withOverall(name, { phase: 'start', source: '', completed: 0, total: 0 }));
     let value;
@@ -98,8 +99,8 @@ async function prepareGameAssets(options) {
               if (attempt === 1) session.outcome('image:' + record.source, 'ordinary-failure', item.reason);
             }
           }
-        await session.checkpoint();
         if (!rejected.length || shouldCancel()) break;
+        if (attempt === 0) await session.checkpoint();
       }
       const cancelled = shouldCancel() || value?.cancelled;
       session.finishPhase(name, cancelled ? 'cancelled' : value?.error ? 'failed' : 'completed');
@@ -162,12 +163,17 @@ async function prepareGameAssets(options) {
         for (const id of session.outcomes.keys()) session.outcome(id, 'ordinary-failure', error.message);
       }
     }
-    if (result.images?.error || result.maps?.error) {
-      if (!offline) clearPreparedResources(native);
-      result.portArtifacts = new Map();
-      if (result.images) Object.assign(result.images, { installed: 0, decrypted: 0, audioViews: 0 });
-      if (result.maps) Object.assign(result.maps, { installed: 0, index: {} });
+    if (result.images?.error) {
+      if (!offline) {
+        native.assets.installPrepared?.([]);
+        native.assets.installDecrypted?.([]);
+        native.assets.installPackedFiles?.([]);
+        native.assets.installImageStorage?.([]);
+        native.media?.installAudioViews?.([]);
+      }
+      Object.assign(result.images, { installed: 0, decrypted: 0, audioViews: 0 });
     }
+    if (result.maps?.error) Object.assign(result.maps, { installed: 0, index: {} });
     result.records = session.data.results;
     if (offline) result.fileReceipts = session.files.receipts;
     result.portArtifactHashes ||= {};
