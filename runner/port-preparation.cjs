@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { fileIdentity } = require('./preparation-files.cjs');
+const { fileIdentity, readBoundedFile } = require('./preparation-files.cjs');
 
 const MAX_INPUT_BYTES = 128 * 1024 * 1024;
 const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
@@ -14,23 +14,6 @@ const PROCESSOR_SUFFIX = '.pmjs-processor.cjs';
 const ID = /^[a-z][a-z0-9_-]{0,63}$/;
 const HASH = /^[a-f0-9]{64}$/;
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
-
-async function readBounded(file, limit) {
-  const handle = await fs.promises.open(file, 'r');
-  try {
-    const before = await handle.stat({ bigint: true });
-    if (!before.isFile() || before.size > BigInt(limit)) throw new Error('port input exceeds preparation limit');
-    const bytes = Buffer.alloc(Number(before.size));
-    for (let offset = 0; offset < bytes.length;) {
-      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
-      if (!bytesRead) throw new Error('port input changed while reading');
-      offset += bytesRead;
-    }
-    if (fileIdentity(before) !== fileIdentity(await handle.stat({ bigint: true })))
-      throw new Error('port input changed while reading');
-    return bytes;
-  } finally { await handle.close(); }
-}
 
 function relative(name) {
   return typeof name === 'string' && name.length > 0 && !name.includes('\\') &&
@@ -328,14 +311,14 @@ async function prepareForRun({ gameRoot, bundleRoot, descriptors, adapters = [],
           if (packaged?.file) {
             try {
               const candidate = fileInside(bundleRoot, packaged.file);
-              const bytes = await readBounded(candidate, MAX_OUTPUT_BYTES + 1024 * 1024);
+              const bytes = await readBoundedFile(candidate, MAX_OUTPUT_BYTES + 1024 * 1024, 'packaged port output');
               if (hash(bytes) !== packaged.sha256) throw new Error('packaged output checksum mismatch');
               if (!decompressArtifact || decompressArtifact(bytes)) { encoded = bytes; outcome = 'reused-package'; }
             } catch (error) { logger.warn(`[pmjs] port preparation ${id}: packaged output unavailable: ${error.message}`); }
           }
           let declined = false;
           if (!encoded) {
-            const bytes = await readBounded(input, MAX_INPUT_BYTES);
+            const bytes = await readBoundedFile(input, MAX_INPUT_BYTES, 'port input');
             if (hash(bytes) !== inputHash) throw new Error('port input changed while reading');
             const value = entry.generate ? entry.generate(bytes) : processor.generate(bytes, { id: entry.id, source: entry.source });
             declined = value === null;

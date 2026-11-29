@@ -53,6 +53,14 @@ async function compactionFixture() {
   return f;
 }
 
+test('packed cache rejects a nonregular index before reading it', async t => {
+  const f = fixture(), file = path.join(f.root, 'packed-images.json');
+  fs.mkdirSync(file);
+  const read = t.mock.method(fs.promises, 'readFile');
+  assert.equal(await loadPackedCache(f.root, { assets: f.assets }, quiet), null);
+  assert.ok(!read.mock.calls.some(call => call.arguments[0] === file));
+});
+
 test('packing preserves exact ranged bytes, bounded packs, and verification headers', async () => {
   const f = fixture();
   const result = await packCache(f.root, f.assets, { maximumBytes: 80 });

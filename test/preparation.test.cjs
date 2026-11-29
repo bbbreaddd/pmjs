@@ -369,7 +369,7 @@ test('oversized cached state rebuilds without loading its contents', async t => 
   t.after(() => rebuilt.close());
   assert.equal(stateReads, 0, 'oversized metadata must be rejected before parsing');
   assert.deepEqual(rebuilt.data.results, {});
-  assert.ok(f.warnings.some(message => message.includes('exceeds the memory budget')));
+  assert.ok(f.warnings.some(message => message.includes('cached preparation metadata exceeds preparation limit')));
 });
 
 test('large state checkpoints use bounded write buffers and preserve Unicode at chunk boundaries', async t => {

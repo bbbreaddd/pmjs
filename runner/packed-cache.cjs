@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const fsp = fs.promises;
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { fileIdentity, fileIdentityMatches } = require('./preparation-files.cjs');
+const { readBoundedFile, fileIdentity, fileIdentityMatches } = require('./preparation-files.cjs');
 const maximumPackBytes = 64 * 1024 * 1024;
 const filename = 'packed-images.json';
 const maximumIndexBytes = 16 * 1024 * 1024;
@@ -34,11 +34,10 @@ async function hashFile(file, expectedSize) {
 
 async function readPackedIndex(root) {
   const entries = new Map(), file = path.join(root, filename);
-  let stat;
-  try { stat = await fsp.stat(file); }
+  let contents;
+  try { contents = await readBoundedFile(file, maximumIndexBytes, 'packed image index'); }
   catch (error) { if (error.code === 'ENOENT') return { entries, packs: [], damagedPacks: [] }; throw error; }
-  if (stat.size > maximumIndexBytes) throw new Error('packed image index exceeds limit');
-  const record = JSON.parse(await fsp.readFile(file, 'utf8'));
+  const record = JSON.parse(contents);
   const data = record.data;
   if (record.version !== 1 || record.checksum !== hash(JSON.stringify(data)) ||
       !Array.isArray(data?.files) || data.files.length > maximumEntries || !Array.isArray(data.packs))

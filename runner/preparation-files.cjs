@@ -31,6 +31,24 @@ function isFuseFilesystem(device, file, filesystemTypes) {
   return filesystemTypes.get(device) === FUSE_SUPER_MAGIC;
 }
 
+async function readBoundedFile(file, maximumBytes, label) {
+  const handle = await fsp.open(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+  try {
+    const before = await handle.stat({ bigint: true });
+    if (!before.isFile()) throw new SyntaxError(label + ' is not a regular file');
+    if (before.size > BigInt(maximumBytes)) throw new SyntaxError(label + ' exceeds preparation limit');
+    const bytes = Buffer.allocUnsafe(Number(before.size));
+    for (let offset = 0; offset < bytes.length;) {
+      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+      if (!bytesRead) throw new Error(label + ' changed while reading');
+      offset += bytesRead;
+    }
+    if (fileIdentity(before) !== fileIdentity(await handle.stat({ bigint: true })))
+      throw new Error(label + ' changed while reading');
+    return bytes;
+  } finally { await handle.close(); }
+}
+
 async function writeJson(file, value, flush = true) {
   const handle = await fsp.open(file, 'wx');
   try {
@@ -277,4 +295,4 @@ async function preparationFiles(session, verifyHashes = false) {
 
 }
 
-module.exports = { preparationFiles, writeJson, fileIdentity, fileIdentityMatches, isFuseFilesystem };
+module.exports = { readBoundedFile, preparationFiles, writeJson, fileIdentity, fileIdentityMatches, isFuseFilesystem };
