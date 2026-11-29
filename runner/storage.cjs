@@ -208,7 +208,15 @@ function createStorage(root) {
         fs.fsyncSync(descriptor);
         fs.closeSync(descriptor);
         descriptor = undefined;
-        fs.renameSync(temporary, destination);
+        if (options.exclusive) {
+          try { fs.linkSync(temporary, destination); }
+          catch (error) {
+            if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP'].includes(error.code)) throw error;
+            fs.copyFileSync(temporary, destination, fs.constants.COPYFILE_EXCL);
+            const published = fs.openSync(destination, 'r');
+            try { fs.fsyncSync(published); } finally { fs.closeSync(published); }
+          }
+        } else fs.renameSync(temporary, destination);
         syncDirectory(path.dirname(destination));
       } finally {
         if (descriptor !== undefined) fs.closeSync(descriptor);
@@ -535,4 +543,29 @@ function createGameFilesystem(host, root) {
   });
 }
 
-module.exports = { createStorage, createGameFilesystem };
+function createSaveRecovery(saveRoot, saves) {
+  const root = fs.realpathSync(path.resolve(saveRoot));
+  if (path.dirname(root) === root) throw new Error('save recovery requires a save subdirectory');
+  saves ||= createStorage(root);
+  const recoveryRoot = root + '.pmjs-recovery';
+  function recovery() {
+    const location = fs.lstatSync(recoveryRoot, { throwIfNoEntry: false });
+    if (location && !location.isDirectory()) throw new Error('invalid save recovery directory');
+    return createStorage(recoveryRoot);
+  }
+  return {
+    capture(name) {
+      const bytes = saves.readBytes(name);
+      if (bytes !== null) return () => recovery().writeBytes(name, bytes);
+    },
+    restore(name) {
+      if (!fs.existsSync(recoveryRoot)) return false;
+      const bytes = recovery().readBytes(name);
+      if (bytes === null) return false;
+      saves.writeBytes(name, bytes, { exclusive: true });
+      return true;
+    }
+  };
+}
+
+module.exports = { createStorage, createGameFilesystem, createSaveRecovery };

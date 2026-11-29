@@ -129,15 +129,58 @@ test('Photo Album Extended exports the decoded picture without decrypting it twi
   assert.equal(definition.replace(unrelated), unrelated);
 });
 
-test('Actual Turn Order uses descending speed, preserves ties and excludes unavailable actors', () => {
-  const members = [20, 90, 50, 50, 100, 300].map((agi, id) => ({ agi, isAlive: () => id !== 4, isBattleMember: () => id !== 5 }));
-  const methods = [], ordinary = () => [0];
-  const context = { $gameParty: { members: () => members }, BattleManager: {}, NativeHost: { runtime: {} },
-    PMJS: { config: {}, plugins: { onLoaded() {} }, phases: { on() {} }, methods: { own: definition => methods.push(definition) } } };
+test('a guest turn-order option retains its fixed-order branch', () => {
+  const context = { __pmjsBuiltinRequire: require,
+    BattleManager: { fixedOrder: [0, 1] },
+    PMJS: { config: {}, plugins: { onLoaded() {} } } };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../../../js/pmjs-core/methods.js'), 'utf8'), context);
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../../../patches/omori/plugins.js'), 'utf8'), context);
-  const definition = methods.find(method => method.method === 'getActorInputOrder');
-  const legacy = function() { return [[0, 20], [1, 90]].sort((a, b) => b[1] > a[1]); };
-  assert.deepEqual(Array.from(definition.replace(legacy)()), [1, 2, 3, 0]);
-  assert.deepEqual(members.map(actor => actor.agi), [20, 90, 50, 50, 100, 300]);
-  assert.equal(definition.replace(ordinary), ordinary);
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../../../patches/omori/legacy-array-sort.js'), 'utf8'), context);
+  vm.runInNewContext(`
+    const members = [20, 90, 50, 50, 100, 300].map((agi, id) => ({
+      agi, isAlive: () => id !== 4, isBattleMember: () => id !== 5
+    }));
+    const $gameParty = { members: () => members };
+    BattleManager.getActorInputOrder = function() {
+      if (!this.useAgility) return this.fixedOrder;
+      const list = $gameParty.members().map((actor, index) =>
+        [index, actor.agi, actor.isAlive() && actor.isBattleMember()]);
+      list.sort((a, b) => b[1] > a[1]);
+      return list.filter(member => member[2]).map(member => member[0]);
+    };
+  `, context);
+  const original = context.BattleManager.getActorInputOrder;
+  context.PMJS.methods.install();
+  assert.equal(context.BattleManager.getActorInputOrder, original);
+  assert.deepEqual(context.BattleManager.getActorInputOrder(), [0, 1]);
+  context.BattleManager.useAgility = true;
+  assert.deepEqual(Array.from(context.BattleManager.getActorInputOrder()), [1, 2, 3, 0]);
+});
+
+test('legacy sort preserves NW.js short-array comparison order and delegates other inputs', () => {
+  const context = vm.createContext({ __pmjsBuiltinRequire: require });
+  vm.runInContext(`
+    const nativeSort = Array.prototype.sort;
+    const cases = [
+      () => [2, , 1],
+      () => [2, undefined, 1],
+      () => Array.from({length: 11}, (_, index) => index),
+      () => new Proxy([2, 1], {}),
+      () => Object.freeze([2, 1]),
+    ];
+    function observe(array, sort) {
+      const calls = [];
+      let error;
+      try { sort.call(array, (a, b) => { calls.push([a, b]); return a > b; }); }
+      catch (caught) { error = caught.name; }
+      return JSON.stringify({ array, calls, error });
+    }
+  `, context);
+  vm.runInContext('void 0;\n' +
+    fs.readFileSync(path.join(__dirname, '../../../patches/omori/legacy-array-sort.js'), 'utf8'), context);
+  assert.equal(vm.runInContext('observe([20, 90, 50, 70], Array.prototype.sort)', context),
+    '{"array":[20,50,70,90],"calls":[[20,90],[90,50],[20,50],[90,70],[50,70]]}');
+  assert.equal(vm.runInContext('cases.every(make => observe(make(), [].sort) === observe(make(), nativeSort))',
+    context), true);
+  assert.throws(() => vm.runInContext('[].sort.call(null)', context), { name: 'TypeError' });
 });

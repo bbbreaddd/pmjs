@@ -14,7 +14,7 @@ import { formatLauncherIdentity, formatLauncherEnvironment } from '../runner/lau
 
 const require = createRequire(import.meta.url);
 const action = process.argv[3];
-if (!['--build-info', '--help', 'help', 'self-test', 'bundle', 'package'].includes(action)) {
+if (!['--build-info', '--help', 'help', 'self-test', 'bundle', 'package', 'recover-save'].includes(action)) {
   installConsoleLogging();
   startLauncherLog();
   console.log(formatLauncherEnvironment());
@@ -40,6 +40,7 @@ Usage:
       [--submission DIR] [--layout testing|pr] [--no-image-compression]
   pmjs run --game DIR [--state DIR] [--save-root DIR] [--asset-cache-root DIR]
   pmjs prepare --game DIR [--state DIR] [--config FILE] [--manifest FILE]
+  pmjs recover-save SAVE_ROOT RELATIVE_SAVE
   pmjs self-test [--graphics]
   pmjs --build-info
 Game paths may contain a www/ directory. Prepared files use the user cache;
@@ -133,6 +134,13 @@ function prepare(context) {
 async function main() {
   if (first === '--build-info') { console.log(buildInfo); return; }
   if (first === '--help' || first === 'help') { console.log(help); return; }
+  if (first === 'recover-save') {
+    if (args.length !== 2 || guestArguments) throw new Error('expected SAVE_ROOT and RELATIVE_SAVE');
+    const { createSaveRecovery } = require('../runner/storage.cjs');
+    if (!createSaveRecovery(args[0]).restore(args[1])) throw new Error('no recovery copy for this save');
+    console.log('Restored ' + args[1]);
+    return;
+  }
   if (first === 'self-test') {
     if (args.some(value => value !== '--graphics') || args.length > 1) throw new Error('invalid self-test arguments');
     invoke(path.join(share, 'tools/package-self-test.cjs'), [root, ...args]);

@@ -6,7 +6,7 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 const { loadPmjsRuntime, runModule } = require('./helpers/runtime-context.cjs');
-const { createStorage, createGameFilesystem } = require('../runner/storage.cjs');
+const { createStorage, createGameFilesystem, createSaveRecovery } = require('../runner/storage.cjs');
 const { temporaryDirectory } = require('./helpers/temp.cjs');
 
 test('localStorage v2 namespace avoids legacy collisions and clears both namespaces', () => {
@@ -294,33 +294,26 @@ for (const disabled of [false, true]) {
     }
   });
 
-  test('MV recovery and deliberate deletion survive restart, cache disabled=' + disabled, () => {
-    const { storage, lz } = localStorageContext({ disabled });
-    storage.writeText('file1.rpgsave.bak', lz.compressToBase64('backup'));
-    function restart() {
-      const { context, manager } = localStorageContext({ storage, disabled });
-      context.installNativeStorageManager();
-      return manager;
-    }
-    let manager = restart();
-    assert.equal(manager.localFileExists(1), true);
-    assert.equal(manager.loadFromLocalFile(1), 'backup');
-    manager.removeLocalFile(1);
-    manager = restart();
+  test('MV sees only primary saves across renames and restarts, cache disabled=' + disabled, () => {
+    const { context, manager, storage, lz } = localStorageContext({ disabled });
+    context.installNativeStorageManager();
+    manager.saveToLocalFile(1, 'primary');
+    manager.backup(1);
+    storage.rename('file1.rpgsave', 'file2.rpgsave');
     assert.equal(manager.localFileExists(1), false);
     assert.equal(manager.loadFromLocalFile(1), null);
-    assert.equal(storage.exists('file1.rpgsave.bak'), true);
-    manager.restoreBackup(1);
-    manager = restart();
-    assert.equal(manager.loadFromLocalFile(1), 'backup');
-    assert.equal(storage.exists('file1.rpgsave.deleted'), false);
-    manager.removeLocalFile(1);
-    manager.saveToLocalFile(1, 'new save');
-    assert.equal(restart().loadFromLocalFile(1), 'new save');
+    assert.equal(manager.loadFromLocalFile(2), 'primary');
+    assert.equal(lz.decompressFromBase64(storage.readText('file1.rpgsave.bak')), 'primary');
+    const restarted = localStorageContext({ storage, disabled });
+    restarted.context.installNativeStorageManager();
+    assert.equal(restarted.manager.localFileExists(1), false);
+    restarted.manager.restoreBackup(1);
+    assert.equal(restarted.manager.loadFromLocalFile(1), 'primary');
+    restarted.manager.removeLocalFile(1);
     assert.equal(storage.exists('file1.rpgsave.deleted'), false);
   });
 
-  test('MV decompression and backup read errors propagate, cache disabled=' + disabled, () => {
+  test('MV propagates primary decompression errors and ignores guest backups, cache disabled=' + disabled, () => {
     const { context, manager, storage, lz } = localStorageContext({ disabled });
     storage.writeText('file1.rpgsave', lz.compressToBase64('primary'));
     storage.writeText('file1.rpgsave.bak', lz.compressToBase64('backup'));
@@ -339,9 +332,42 @@ for (const disabled of [false, true]) {
       if (name.endsWith('.bak')) throw error;
       return readText.call(this, name);
     };
-    assert.throws(() => manager.loadFromLocalFile(1), caught => caught === error);
+    assert.equal(manager.loadFromLocalFile(1), null);
   });
 }
+
+test('explicit recovery restores a missing primary without exposing snapshots or replacing saves', () => {
+  const root = path.join(temporaryDirectory('pmjs-private-recovery-'), 'save');
+  const storage = createStorage(root);
+  storage.captureSaveSnapshot = createSaveRecovery(root, storage).capture;
+  const { context, manager } = localStorageContext({ storage });
+  manager.localFilePath = id => '/save/profiles/' + String(id) + '.rpgsave';
+  const saveToLocalFile = manager.saveToLocalFile;
+  manager.saveToLocalFile = function(id, contents) {
+    if (contents === 'failed save') throw new Error('write failed');
+    saveToLocalFile.call(this, id, contents);
+  };
+  context.installNativeStorageManager();
+  const slot = Symbol('custom');
+  const name = 'profiles/Symbol(custom).rpgsave';
+  manager.saveToLocalFile(slot, 'previous save');
+  manager.backup(slot);
+  manager.saveToLocalFile(slot, 'current save');
+  assert.throws(() => manager.saveToLocalFile(slot, 'failed save'), /write failed/);
+  assert.deepEqual(storage.readDirectory('profiles').sort(),
+    ['Symbol(custom).rpgsave', 'Symbol(custom).rpgsave.bak']);
+  const recovery = createSaveRecovery(root);
+  assert.throws(() => recovery.restore(name), { code: 'EEXIST' });
+  assert.equal(manager.loadFromLocalFile(slot), 'current save');
+  manager.removeLocalFile(slot);
+  assert.equal(manager.loadFromLocalFile(slot), null);
+  assert.equal(recovery.restore(name), true);
+  const restarted = localStorageContext({ storage: createStorage(root) });
+  restarted.manager.localFilePath = manager.localFilePath;
+  restarted.context.installNativeStorageManager();
+  assert.equal(restarted.manager.loadFromLocalFile(slot), 'previous save');
+  assert.equal(storage.exists(name + '.bak'), true);
+});
 
 test('MV relocates local storage without replacing plugin filenames', () => {
   const { context, manager, storage, lz } = localStorageContext();
@@ -379,8 +405,6 @@ test('plugin filenames govern backup, deletion, recovery and restore', () => {
     manager.backup(id);
     assert.equal(lz.decompressFromBase64(storage.readText(filename + '.bak')), 'original');
     storage.remove(filename);
-    assert.equal(manager.localFileExists(id), true);
-    assert.equal(manager.loadFromLocalFile(id), 'original');
     manager.removeLocalFile(id);
     assert.equal(manager.localFileExists(id), false);
     assert.equal(manager.loadFromLocalFile(id), null);
@@ -560,19 +584,19 @@ test('synchronous-burst storage read coalescing preserves stock DataManager obje
 
   assert.equal(storageReads, 1, 'Only 1 storage read for the entire burst of 16 calls');
   assert.equal(lzDecompresses, 16, 'Every load must call the effective guest decompressor');
-  assert.equal(storageStats, 38, 'Missing slots check primary and backup once per burst');
+  assert.equal(storageStats, 20, 'Each slot checks its primary once per burst');
 
   context.StorageManager.remove(1);
   const c = context.DataManager.loadGlobalInfo();
   assert.equal(storageReads, 2, 'Storage mutation must invalidate burst cache, causing fresh read');
   assert.equal(lzDecompresses, 17, 'Loads continue decoding after a storage mutation');
-  assert.equal(storageStats, 76, 'Storage mutation must invalidate burst cache, causing fresh stats');
+  assert.equal(storageStats, 40, 'Storage mutation must invalidate burst cache, causing fresh stats');
 
   await new Promise(resolve => queueMicrotask(resolve));
   const d = context.DataManager.loadGlobalInfo();
   assert.equal(storageReads, 3, 'New microtask turn must execute fresh storage read');
   assert.equal(lzDecompresses, 18, 'Loads continue decoding in the next microtask turn');
-  assert.equal(storageStats, 114, 'New microtask turn must execute fresh stats');
+  assert.equal(storageStats, 60, 'New microtask turn must execute fresh stats');
 });
 
 test('storage read coalescing runs underneath plugin wrappers and respects dynamic localFilePath', () => {
@@ -890,12 +914,12 @@ test('decoded cache bypasses changed library state and decoding intrinsics', () 
   assert.equal(ctx.decodes, 5);
 });
 
-test('decoded cache preserves backup recovery and missing-file behavior', () => {
+test('decoded cache ignores backup and legacy deletion sidecars', () => {
   const { ctx, storage, manager } = decodedStorageContext();
   storage.writeText('file0.bak', 'backup');
-  assert.equal(manager.loadFromLocalFile(0), 'backup');
-  assert.equal(manager.loadFromLocalFile(0), 'backup');
-  assert.equal(ctx.decodes, 1);
+  assert.equal(manager.loadFromLocalFile(0), null);
+  assert.equal(manager.loadFromLocalFile(0), null);
+  assert.equal(ctx.decodes, 0);
   storage.writeText('file0.deleted', '');
   assert.equal(manager.loadFromLocalFile(0), null);
   storage.writeText('file0', 'replacement');

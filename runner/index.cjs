@@ -14,7 +14,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { performance } = require('node:perf_hooks');
 const { measureStartup } = require('./startup-metrics.cjs');
-const { createStorage, createGameFilesystem } = require('./storage.cjs');
+const { createStorage, createGameFilesystem, createSaveRecovery } = require('./storage.cjs');
 const { resolveDefaults, validate, PMJS_MV_LOGIC_HZ, PMJS_SUPPORTED_RENDER_HZ,
   parseTimingConfig, resolveSwapDefault } = require('./config.cjs');
 const hostTimers = require('node:timers');
@@ -603,6 +603,7 @@ async function runSession(input, diagnostics, setNative) {
   }
   try {
     native.storage = createStorage(options.saveRoot);
+    native.storage.captureSaveSnapshot = createSaveRecovery(options.saveRoot, native.storage).capture;
     settings = createSettings({ native,
       fonts: options.preparationFonts, storage: native.storage, width: options.width, height: options.height });
     native.fs = createGameFilesystem(native.fs, path.join(options.saveRoot, 'game-files'));

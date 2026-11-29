@@ -55,3 +55,25 @@ test('--build-info remains an implemented, version-free launcher command', () =>
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout.trim(), 'PMJS build=fixture-build source=dirty');
 });
+
+test('recover-save restores a missing file without replacing an occupied slot', () => {
+  const { createStorage, createSaveRecovery } = require('../runner/storage.cjs');
+  const root = temporaryDirectory('pmjs-recover-save-command-');
+  fs.writeFileSync(path.join(root, 'build-info.json'), JSON.stringify({
+    source: { dirty: true, commit: 'abc123' }
+  }));
+  const saveRoot = path.join(root, 'saves');
+  const storage = createStorage(saveRoot);
+  const name = 'profile/slot.rpgsave';
+  storage.writeText(name, 'old save');
+  createSaveRecovery(saveRoot).capture(name)();
+  storage.writeText(name, 'new save');
+  const restore = () => spawnSync(process.execPath, [path.resolve(__dirname, '../tools/pmjs.mjs'),
+    root, 'recover-save', saveRoot, name], { encoding: 'utf8' });
+  assert.equal(restore().status, 1);
+  assert.equal(storage.readText(name), 'new save');
+  storage.remove(name);
+  const result = restore();
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(storage.readText(name), 'old save');
+});

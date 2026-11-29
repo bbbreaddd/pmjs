@@ -144,16 +144,9 @@ function installNativeStorageManager() {
     return decoded;
   }
 
-  // Null content may recover from a backup; read/decompression errors propagate.
   function pmjsReadLocalSave(savefileId) {
     var storagePath = normalizeStoragePath(this.localFilePath(savefileId));
-    var primary = pmjsReadDecompressed(storagePath);
-    if (primary !== null) return primary;
-    if (pmjsCachedStorageExists(storagePath + '.bak') &&
-        !pmjsCachedStorageExists(storagePath + '.deleted')) {
-      return pmjsReadDecompressed(storagePath + '.bak');
-    }
-    return null;
+    return pmjsReadDecompressed(storagePath);
   }
 
   function pmjsCachedStorageExists(storagePath) {
@@ -170,33 +163,28 @@ function installNativeStorageManager() {
 
   function pmjsLocalSaveExists(savefileId) {
     var storagePath = normalizeStoragePath(this.localFilePath(savefileId));
-    return pmjsCachedStorageExists(storagePath) ||
-      (pmjsCachedStorageExists(storagePath + '.bak') &&
-        !pmjsCachedStorageExists(storagePath + '.deleted'));
+    return pmjsCachedStorageExists(storagePath);
   }
 
-  // Keep rollback backups, but distinguish deliberate deletion from interrupted
-  // writes across restarts. A successful save or restore revives the slot.
-  if (typeof StorageManager.removeLocalFile === 'function') {
-    var removeLocalFile = StorageManager.removeLocalFile;
-    StorageManager.removeLocalFile = function(savefileId) {
-      var storagePath = normalizeStoragePath(this.localFilePath(savefileId));
-      NativeHost.storage.writeText(storagePath + '.deleted', '');
-      return removeLocalFile.apply(this, arguments);
-    };
-  }
-  ['saveToLocalFile', 'restoreBackup'].forEach(function(method) {
-    if (typeof StorageManager[method] !== 'function') return;
-    var original = StorageManager[method];
-    StorageManager[method] = function(savefileId) {
-      var result = original.apply(this, arguments);
-      var storagePath = normalizeStoragePath(this.localFilePath(savefileId));
-      if (NativeHost.storage.exists(storagePath)) {
-        NativeHost.storage.remove(storagePath + '.deleted');
+  if (typeof NativeHost.storage.captureSaveSnapshot === 'function' &&
+      typeof StorageManager.saveToLocalFile === 'function') {
+    var saveToLocalFile = StorageManager.saveToLocalFile;
+    StorageManager.saveToLocalFile = function(savefileId) {
+      var publish;
+      try {
+        publish = NativeHost.storage.captureSaveSnapshot(normalizeStoragePath(this.localFilePath(savefileId)));
+      } catch (error) {
+        console.warn('[pmjs] Could not snapshot prior save:', error);
+      }
+      var result = saveToLocalFile.apply(this, arguments);
+      try {
+        if (publish && result !== false) publish();
+      } catch (error) {
+        console.warn('[pmjs] Could not snapshot prior save:', error);
       }
       return result;
     };
-  });
+  }
 
   if (typeof StorageManager.loadFromLocalFile === 'function' &&
       !StorageManager._pmjsLoadPatched) {
