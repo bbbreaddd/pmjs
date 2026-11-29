@@ -55,6 +55,7 @@ struct CustomFilterPass {
 };
 struct CustomFilterPlan {
   std::array<float, 4> frame{};
+  std::array<float, 2> screenSize{};
   std::vector<float> resolutions;
   std::vector<CustomFilterPass> passes;
   ImageStore* images = nullptr;
@@ -506,6 +507,7 @@ class Renderer {
   bool matchesColorMatrixPlan(const CustomFilterPlan& plan,
                              const std::array<double, 20>& matrix) const;
   void reduceConstantBlackGroups();
+  std::array<int, 2> customFilterTargetSize(const CustomFilterPlan& plan, float resolution) const;
   void drawCustomFilterPlan(const CustomFilterPlan& plan, RenderTarget& source,
                             const RenderTarget& output, const RenderCommand& command,
                             float sourceResolution, float outputResolution, bool outputYDown,

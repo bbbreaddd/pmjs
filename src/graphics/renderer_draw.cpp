@@ -1307,13 +1307,12 @@ void Renderer::renderScene() {
         std::array<float, 4>{0, 0, static_cast<float>(width_), static_cast<float>(height_)};
       rasterFrames[filterDepth] = rasterFrame;
       if (activeProgram) projectTarget(activeProgram);
-      const auto pot = [](int size) { int result = 1; while (result < size) result *= 2; return result; };
-      const int targetWidth = std::max(1, static_cast<int>(rasterFrame[2] * rasterResolution));
-      const int targetHeight = std::max(1, static_cast<int>(rasterFrame[3] * rasterResolution));
+      const auto targetSize = operation.command->customFilterPlan ?
+        customFilterTargetSize(*operation.command->customFilterPlan, rasterResolution) :
+        std::array<int, 2>{width_, height_};
       if (!reuseFilterContent && diagnostics_) ++stats_.filterTargetAcquires;
       const bool reused = !reuseFilterContent && ensureFilterTarget(groupTargets_[filterDepth],
-        operation.command->customFilterPlan ? pot(targetWidth) : targetWidth,
-        operation.command->customFilterPlan ? pot(targetHeight) : targetHeight);
+        targetSize[0], targetSize[1]);
       if (diagnostics_ && reused) ++stats_.filterTargetReuses;
       std::array<int, 4> boundedRect{};
       const bool bounded = !operation.command->customFilterPlan && filterBoundsRect(operation.command, &boundedRect);

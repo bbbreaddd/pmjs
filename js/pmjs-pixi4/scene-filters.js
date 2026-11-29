@@ -135,15 +135,19 @@ function nativeRecordCustomFilter(filter, node, filters) {
     frame.x -= padding; frame.y -= padding;
     frame.width += padding * 2; frame.height += padding * 2;
   }
+  var screenSize = [renderer && renderer.width || screenWidth,
+    renderer && renderer.height || screenHeight];
   var plan = { frame: [frame.x, frame.y, frame.width, frame.height],
-    resolutions: [resolution, 1], passes: [] };
+    screenSize: screenSize, resolutions: [resolution, 1], passes: [] };
   var zeroBlurPasses = null;
   var targets = [], pool = [];
   function target(index, targetResolution) {
     function pot(value) { value = Math.max(1, value | 0); var size = 1; while (size < value) size *= 2; return size; }
+    var width = frame.width * targetResolution, height = frame.height * targetResolution;
+    var screenTarget = width === screenSize[0] && height === screenSize[1];
     var result = { _nativeFilterTarget: index, resolution: targetResolution,
-      size: { width: pot(frame.width * targetResolution) / targetResolution,
-        height: pot(frame.height * targetResolution) / targetResolution },
+      size: { width: (screenTarget ? width : pot(width)) / targetResolution,
+        height: (screenTarget ? height : pot(height)) / targetResolution },
       sourceFrame: frame, destinationFrame: { x: 0, y: 0, width: frame.width, height: frame.height },
       transform: null };
     targets.push(result);

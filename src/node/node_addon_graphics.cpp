@@ -194,6 +194,16 @@ napi_value createFilterPlan(napi_env env, napi_callback_info info) try {
       plan->frame[2] < 0 || plan->frame[3] < 0 ||
       plan->frame[2] > 65536 || plan->frame[3] > 65536)
     throw std::invalid_argument("invalid filter frame");
+  if (hasProperty(env, args[0], "screenSize")) {
+    const auto screen = elements(property(env, args[0], "screenSize"), 2);
+    if (screen.size() != 2) throw std::invalid_argument("filter screen requires two dimensions");
+    for (std::size_t i = 0; i < screen.size(); ++i) {
+      const double size = finite(screen[i]);
+      if (size < 1 || size > 65536 || std::floor(size) != size)
+        throw std::invalid_argument("invalid filter screen size");
+      plan->screenSize[i] = size;
+    }
+  }
   for (auto item : elements(property(env, args[0], "resolutions"), 64)) {
     const float resolution = finite(item);
     if (resolution <= 0 || resolution > 16) throw std::invalid_argument("invalid filter resolution");

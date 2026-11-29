@@ -196,7 +196,7 @@ std::string Renderer::filterIntermediateKey(const RenderCommand& command) const 
   const auto append = [&](const auto& value) {
     key.append(reinterpret_cast<const char*>(&value), sizeof(value));
   };
-  append(width_); append(height_); append(plan.frame); append(command.clip); append(command.clipped);
+  append(width_); append(height_); append(plan.frame); append(plan.screenSize); append(command.clip); append(command.clipped);
   append(plan.passes.size());
   for (std::size_t index = 0; index < plan.passes.size(); ++index) {
     const auto& pass = plan.passes[index];
@@ -259,6 +259,22 @@ std::string Renderer::filterIntermediateKey(const RenderCommand& command) const 
   return ended && draws ? key : std::string{};
 }
 
+std::array<int, 2> Renderer::customFilterTargetSize(const CustomFilterPlan& plan,
+                                                    float resolution) const {
+  const std::array<float, 2> extent{plan.frame[2] * resolution, plan.frame[3] * resolution};
+  const bool screenTarget = extent == plan.screenSize && extent[0] > 0 && extent[1] > 0;
+  std::array<int, 2> size{};
+  for (std::size_t i = 0; i < extent.size(); ++i) {
+    if (!std::isfinite(extent[i]) || extent[i] > maxTextureSize_)
+      throw std::invalid_argument("custom filter target exceeds texture size");
+    const int needed = std::max(1, static_cast<int>(extent[i]));
+    size[i] = screenTarget ? needed : 1;
+    while (size[i] < needed) size[i] *= 2;
+    if (size[i] > maxTextureSize_) throw std::invalid_argument("custom filter target exceeds texture size");
+  }
+  return size;
+}
+
 void Renderer::drawCustomFilterPlan(const CustomFilterPlan& plan, RenderTarget& source,
                                     const RenderTarget& output, const RenderCommand& command,
                                     float sourceResolution, float outputResolution, bool outputYDown,
@@ -271,23 +287,14 @@ void Renderer::drawCustomFilterPlan(const CustomFilterPlan& plan, RenderTarget& 
   if (frame[2] == 0 || frame[3] == 0) return;
   const bool identity = isIdentityColorMatrixPlan(plan);
   if (identity) ensureIdentityFilterProgram(plan.passes.front().program);
-  const auto pot = [this](float value) {
-    if (!std::isfinite(value) || value > maxTextureSize_)
-      throw std::invalid_argument("custom filter target exceeds texture size");
-    const int size = std::max(1, static_cast<int>(value));
-    int result = 1;
-    while (result < size) result *= 2;
-    if (result > maxTextureSize_) throw std::invalid_argument("custom filter target exceeds texture size");
-    return result;
-  };
+  const auto sourceSize = customFilterTargetSize(plan, plan.resolutions[0]);
   // Custom groups already have downward-oriented RGBA storage and cleared padding.
   // Borrow only a read-only input; longer chains can write back into target zero.
   const bool borrowInput = sourcePaddingKnownZero &&
       plan.resolutions.size() == 2 && plan.passes.size() == 1 &&
       plan.passes[0].input == 0 && plan.passes[0].output == 1 &&
       plan.passes[0].samplers.empty() && sourceResolution == plan.resolutions[0] &&
-      source.width == pot(frame[2] * plan.resolutions[0]) &&
-      source.height == pot(frame[3] * plan.resolutions[0]) &&
+      source.width == sourceSize[0] && source.height == sourceSize[1] &&
       source.framebuffer != output.framebuffer && source.texture != output.texture;
   const bool sourceCache = plan.passes.size() == 1 && borrowInput;
   // Targets are reused only after the complete pass sequence has finished.
@@ -301,8 +308,8 @@ void Renderer::drawCustomFilterPlan(const CustomFilterPlan& plan, RenderTarget& 
   for (std::size_t index = 0; !cacheHit && index < plan.resolutions.size(); ++index) {
     if (index == 1 || (index == 0 && borrowInput)) continue;
     auto& target = customPassTargets_[index];
-    ensureFilterTarget(target, pot(frame[2] * plan.resolutions[index]),
-      pot(frame[3] * plan.resolutions[index]));
+    const auto size = customFilterTargetSize(plan, plan.resolutions[index]);
+    ensureFilterTarget(target, size[0], size[1]);
     glBindFramebuffer(GL_FRAMEBUFFER, target.framebuffer);
     glDisable(GL_SCISSOR_TEST);
     glClearColor(0, 0, 0, 0);
