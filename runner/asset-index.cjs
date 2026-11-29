@@ -465,14 +465,24 @@ async function generateAssetIndex({ root, gameRoot, options, output, includeAsse
 }
 
 function readAssetIndex(file) {
+  if (!file) return null;
+  let descriptor;
   try {
-    if (!file) return null;
-    const before = fs.statSync(file, { bigint: true });
-    if (before.size > 64n * 1024n * 1024n) return null;
-    const contents = fs.readFileSync(file);
-    if (fileIdentity(before) !== fileIdentity(fs.statSync(file, { bigint: true }))) return null;
+    descriptor = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+    const before = fs.fstatSync(descriptor, { bigint: true });
+    if (!before.isFile() || before.size > 64n * 1024n * 1024n) return null;
+    const contents = Buffer.allocUnsafe(Number(before.size));
+    for (let offset = 0; offset < contents.length;) {
+      const read = fs.readSync(descriptor, contents, offset, contents.length - offset, offset);
+      if (!read) return null;
+      offset += read;
+    }
+    const expected = fileIdentity(before);
+    if (fileIdentity(fs.fstatSync(descriptor, { bigint: true })) !== expected ||
+        fileIdentity(fs.statSync(file, { bigint: true })) !== expected) return null;
     return { contents, identity: { loader: 1, sha256: crypto.createHash('sha256').update(contents).digest('hex') } };
   } catch { return null; }
+  finally { if (descriptor !== undefined) fs.closeSync(descriptor); }
 }
 
 function loadAssetIndex(file, native, options, contents) {

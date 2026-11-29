@@ -127,16 +127,21 @@ test('index identity and deferred interpretation use the same captured bytes', (
   assert.equal(loadAssetIndex(f.file, f.native, f.options), null);
 });
 
-test('index capture rejects changed, missing and oversized inputs', t => {
+test('index capture rejects changed, missing, oversized and nonregular inputs', t => {
   const f = fixture();
   f.load();
-  const read = fs.readFileSync;
-  const mocked = t.mock.method(fs, 'readFileSync', (file, ...args) => {
-    const bytes = read(file, ...args);
-    if (file === f.file) fs.appendFileSync(file, ' ');
-    return bytes;
+  assert.equal(readAssetIndex(path.dirname(f.file)), null);
+  const initialSize = fs.statSync(f.file).size;
+  const read = fs.readSync;
+  let bytesRead = 0;
+  const mocked = t.mock.method(fs, 'readSync', (descriptor, buffer, offset, length, position) => {
+    if (offset === 0) fs.appendFileSync(f.file, ' ');
+    const count = read(descriptor, buffer, offset, length, position);
+    bytesRead += count;
+    return count;
   });
   assert.equal(readAssetIndex(f.file), null);
+  assert.equal(bytesRead, initialSize);
   mocked.mock.restore();
   fs.truncateSync(f.file, 64 * 1024 * 1024 + 1);
   assert.equal(readAssetIndex(f.file), null);
