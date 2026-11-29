@@ -82,6 +82,8 @@ std::uint32_t Renderer::linkProgram(const char* vertexSource, const char* fragme
     for (const auto& attribute : attributes)
       glBindAttribLocation(program, attribute.location, attribute.name);
     glLinkProgram(program);
+    glDetachShader(program, vertex.handle);
+    glDetachShader(program, fragment.handle);
   }
 
   GLint linked = GL_FALSE;
@@ -160,6 +162,19 @@ Renderer::Renderer(int width, int height, ImageStore& images)
   if (maxTextureSize_ <= 0) {
     throw std::runtime_error("cannot query GL_MAX_TEXTURE_SIZE");
   }
+  bool bgraSupported = false;
+  if (const auto* extensions = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS))) {
+    std::string_view list(extensions);
+    std::size_t pos = 0;
+    while (pos < list.size()) {
+      const auto end = list.find(' ', pos);
+      const auto token = list.substr(pos, end == std::string_view::npos ? std::string_view::npos : end - pos);
+      if (token == "GL_EXT_texture_format_BGRA8888") { bgraSupported = true; break; }
+      if (end == std::string_view::npos) break;
+      pos = end + 1;
+    }
+  }
+  images_.setSupportsBgraUpload(bgraSupported);
   using namespace renderer_shaders;
   generatedTextureProgram_ = linkProgram(vertexSource,
                                           generatedTextureFragmentSource);

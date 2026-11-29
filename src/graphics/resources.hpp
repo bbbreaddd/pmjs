@@ -329,9 +329,14 @@ class ImageStore {
                                                 bool retainCpuPixels = false);
   std::optional<ImageInfo> createRgba(int width, int height, const void* pixels, bool premultiplied = false,
       std::optional<bool> knownOpaque = std::nullopt);
+  std::optional<ImageInfo> createBgra(int width, int height, const void* pixels, bool premultiplied = false,
+      std::optional<bool> knownOpaque = std::nullopt);
+  void setSupportsBgraUpload(bool supported) { supportsBgraUpload_ = supported; }
+  bool supportsBgraUpload() const { return supportsBgraUpload_; }
   // GPU-only image storage. readPixels() intentionally returns no CPU copy.
   std::optional<ImageInfo> createRenderTarget(int width, int height,
                                              bool premultiplied = false);
+  void setExternalCpuOwner(ImageHandle handle, bool external = true);
   bool isRenderTarget(ImageHandle handle) const;
   std::optional<std::uint64_t> contentRevision(ImageHandle handle) const;
   std::uint64_t textureEpoch() const { return textureEpoch_; }
@@ -341,6 +346,8 @@ class ImageStore {
   bool visitResidentImages(ImageHandle handle, const ResidentImageVisitor& visitor) const;
   bool updateRgba(ImageHandle handle, const void* pixels, std::optional<bool> knownOpaque = std::nullopt);
   bool updateRgbaRegion(ImageHandle handle, int x, int y, int width, int height,
+                        const void* pixels, int sourceRowPixels, bool imageKnownAllZero = false);
+  bool updateBgraRegion(ImageHandle handle, int x, int y, int width, int height,
                         const void* pixels, int sourceRowPixels, bool imageKnownAllZero = false);
   std::shared_ptr<ImagePixelSnapshot> deferPixelRead(ImageHandle handle,
       int x, int y, int width, int height);
@@ -410,6 +417,7 @@ class ImageStore {
   struct PreparedPool;
   struct SharedTexture;
   struct PaletteBacking;
+  struct PreparedSpec;
   struct PreparedBacking;
   bool realizeSourceTexture(ImageHandle handle);
   std::uint64_t textureArtifactLoads_ = 0, textureArtifactFailures_ = 0, sourceTextureBuilds_ = 0;
@@ -497,6 +505,8 @@ class ImageStore {
     bool mipmapsReady = false, premultipliedMipmapsReady = false;
     bool retainCpuPixels = false;
     bool sceneryFullMaterialized = false;
+    bool bgraTexture = false;
+    bool externalCpuOwner = false;
     bool live = false;
     std::size_t textureBytes() const {
       return compressedBytes ? compressedBytes : static_cast<std::size_t>(width) * height * storage.channels;
@@ -576,7 +586,9 @@ class ImageStore {
   std::optional<ImageInfo> createImage(int width, int height, const void* pixels,
                                      bool premultiplied, ImageChannelStorage storage,
       std::shared_ptr<PaletteBacking> palette = {}, const ImageStorageDecision* decision = nullptr,
-      std::optional<bool> knownOpaque = std::nullopt);
+      std::optional<bool> knownOpaque = std::nullopt, bool bgra = false);
+  bool updateRegion(ImageHandle handle, int x, int y, int width, int height,
+                    const void* pixels, int sourceRowPixels, bool imageKnownAllZero, bool bgra);
   bool detachSharedTexture(Slot& slot);
   bool promoteToRgba(Slot& slot, const void* replacement = nullptr);
   std::deque<Slot> slots_;
@@ -598,11 +610,12 @@ class ImageStore {
     std::size_t offset = 0, size = 0;
   };
   std::unordered_map<std::string, PackedSpan> packedFiles_;
-  std::unordered_map<std::string, std::shared_ptr<PreparedBacking>> preparedSources_;
+  std::unordered_map<std::string, std::shared_ptr<const PreparedSpec>> preparedSources_;
   std::size_t liveCount_ = 0;
   std::size_t gpuBytes_ = 0;
   std::size_t peakGpuBytes_ = 0;
   std::size_t warmBudgetBytes_ = defaultWarmBudgetBytes;
+  bool supportsBgraUpload_ = false;
   std::uint64_t useSerial_ = 0;
   std::uint64_t cacheHits_ = 0;
   std::uint64_t warmHits_ = 0;

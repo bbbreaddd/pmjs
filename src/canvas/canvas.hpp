@@ -323,6 +323,7 @@ class CanvasStore {
   const Surface* lookup(CanvasHandle handle) const;
 
   Content* lookupContent(CanvasHandle handle) const;
+  Content* findContentByImageHandle(ImageHandle handle) const;
   Content* writableContent(CanvasHandle handle);
   bool transformColor(CanvasHandle handle, bool hue, double red, double green, double blue);
   bool realizeContent(Content& surface, bool allowRasterCache = false);

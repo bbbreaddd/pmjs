@@ -122,8 +122,12 @@ struct UnpackState {
   }
 };
 
+#ifndef GL_BGRA_EXT
+#define GL_BGRA_EXT 0x80E1
+#endif
+
 std::uint32_t uploadTexture(int width, int height, const void* rgba, ImageChannelStorage storage,
-                            std::uint32_t texture = 0, bool packed = false) {
+                            std::uint32_t texture = 0, bool packed = false, bool bgra = false) {
   const int channels = storage.channels;
   // SDL owns the GL context. Some firmware SDL builds make it current through an EGL
   // provider other than the libEGL this addon links, so its EGL cannot see the context
@@ -165,8 +169,8 @@ std::uint32_t uploadTexture(int width, int height, const void* rgba, ImageChanne
         glTexParameteri(GL_TEXTURE_2D, parameters[c], components[storage.swizzle[c]]);
     }
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    const auto format = channels == 1 ? GL_RED : channels == 2 ? GL_RG : GL_RGBA;
-    const auto internalFormat = channels == 1 ? GL_R8 : channels == 2 ? GL_RG8 : GL_RGBA;
+    const auto format = channels == 1 ? GL_RED : channels == 2 ? GL_RG : (bgra ? static_cast<GLenum>(GL_BGRA_EXT) : GL_RGBA);
+    const auto internalFormat = channels == 1 ? GL_R8 : channels == 2 ? GL_RG8 : (bgra ? static_cast<GLenum>(GL_BGRA_EXT) : GL_RGBA);
     glTexImage2D(GL_TEXTURE_2D, 0, internalFormat, width, height, 0, format, GL_UNSIGNED_BYTE, bytes);
     if (!texture || glGetError() != GL_NO_ERROR) {
       if (texture) glDeleteTextures(1, &texture);
@@ -610,11 +614,24 @@ struct ImageStore::PaletteBacking {
   }
 };
 
-struct ImageStore::PreparedBacking {
+struct ImageStore::PreparedSpec {
+  struct Page {
+    std::filesystem::path path;
+    std::string identity, expectedHash;
+  };
+  PreparedImageDescriptor descriptor;
   std::string sourceIdentity, sourceHash;
+  std::filesystem::path texturePath;
+  std::string textureHash;
+  std::vector<Page> pages;
+};
+
+struct ImageStore::PreparedBacking {
+  std::shared_ptr<const PreparedSpec> spec;
   std::shared_ptr<std::atomic<std::uint64_t>> pageDecodes;
   std::shared_ptr<PreparedPool> pool;
   struct Page {
+    const PreparedSpec::Page* spec = nullptr;
     std::shared_ptr<ImageFileSource> source;
     std::shared_ptr<ImagePixels> pixels;
     std::shared_ptr<SparsePalettePage> sparse;
@@ -628,8 +645,6 @@ struct ImageStore::PreparedBacking {
     std::vector<std::shared_ptr<PaletteBacking>> retiredPalettes;
     bool paletteChecked = false;
     std::uint64_t lastGpuUse = 0;
-    std::filesystem::path path;
-    std::string identity, expectedHash;
     bool verifyHash = false;
     std::shared_ptr<MemoryLedger> cpuMemory;
     MemoryCharge pixelCharge, sparseCharge;
@@ -648,11 +663,8 @@ struct ImageStore::PreparedBacking {
       setSparse(sparse);
     }
   };
-  PreparedImageDescriptor descriptor;
   std::shared_ptr<ImageFileSource> textureSource;
   std::shared_ptr<ImageFileSource> originalSource;
-  std::filesystem::path texturePath;
-  std::string textureHash;
   bool textureChecked = false;
   std::vector<Page> pages;
   std::vector<ImageHandle> cellImages;
@@ -678,11 +690,11 @@ struct ImageStore::PreparedBacking {
   bool requiresSourceSampling() {
     if (!sourceSampling) {
       sourceSampling = false;
-      if (descriptor.framePages) {
+      if (spec->descriptor.framePages) {
         GLint maximum = 0;
         glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maximum);
-        sourceSampling = descriptor.width <= maximum && descriptor.height <= maximum &&
-          checkedImageExtent(descriptor.width, descriptor.height, 16384).has_value();
+        sourceSampling = spec->descriptor.width <= maximum && spec->descriptor.height <= maximum &&
+          checkedImageExtent(spec->descriptor.width, spec->descriptor.height, 16384).has_value();
       }
     }
     return *sourceSampling;
@@ -739,7 +751,7 @@ std::shared_ptr<ImageStore::SharedTexture> ImageStore::shareTexture(
 }
 
 std::string ImageStore::preparedTextureKey(PreparedBacking& backing, bool premultiplied) {
-  const auto& descriptor = backing.descriptor;
+  const auto& descriptor = backing.spec->descriptor;
   std::ostringstream key;
   key << "full:" << descriptor.version << ':' << descriptor.width << ':' << descriptor.height
       << ':' << descriptor.halo << ':' << premultiplied << ':';
@@ -1026,7 +1038,13 @@ const ImagePixels* ImageStore::readPixels(ImageHandle handle) const {
 std::optional<ImageInfo> ImageStore::createRgba(int width, int height,
                                                  const void* pixels, bool premultiplied,
                                                  std::optional<bool> knownOpaque) {
-  return createImage(width, height, pixels, premultiplied, {}, {}, nullptr, knownOpaque);
+  return createImage(width, height, pixels, premultiplied, {}, {}, nullptr, knownOpaque, false);
+}
+
+std::optional<ImageInfo> ImageStore::createBgra(int width, int height,
+                                                 const void* pixels, bool premultiplied,
+                                                 std::optional<bool> knownOpaque) {
+  return createImage(width, height, pixels, premultiplied, {}, {}, nullptr, knownOpaque, true);
 }
 
 std::size_t ImageStore::decodedStorageBytes(const ImagePixels& pixels) {
@@ -1082,7 +1100,7 @@ bool ImageStore::hasBlockStorage(ImageHandle handle) const {
   if (!compactSamplingEnabled_ || !inspect(handle)) return false;
   const auto& slot = slots_[(handle & indexMask) - 1U];
   return slot.prepared && !slot.tiles && !slot.palette &&
-    !slot.prepared->texturePath.empty() && slot.prepared->requiresSourceSampling();
+    !slot.prepared->spec->texturePath.empty() && slot.prepared->requiresSourceSampling();
 }
 
 bool ImageStore::realizeSourceTexture(ImageHandle handle) try {
@@ -1095,7 +1113,7 @@ bool ImageStore::realizeSourceTexture(ImageHandle handle) try {
   const auto source = std::move(backing.textureSource);
   std::unique_ptr<AVSHA, decltype(&av_free)> artifactDigest(nullptr, &av_free);
   std::size_t hashedBytes = 0;
-  if (source && !backing.textureHash.empty()) {
+  if (source && !backing.spec->textureHash.empty()) {
     artifactDigest.reset(av_sha_alloc());
     if (!artifactDigest) throw std::bad_alloc();
     av_sha_init(artifactDigest.get(), 256);
@@ -1121,7 +1139,7 @@ bool ImageStore::realizeSourceTexture(ImageHandle handle) try {
     if (!layout || layout->width != slot.width || layout->height != slot.height) {
       layout.reset(); ++textureArtifactFailures_; textureArtifactFailureReason_ = "layout";
     }
-  } else if (!backing.descriptor.textureArtifact.empty()) {
+  } else if (!backing.spec->descriptor.textureArtifact.empty()) {
     ++textureArtifactFailures_; textureArtifactFailureReason_ = "missing";
   }
   auto upload = [&](const TextureLayout& l, bool artifact) {
@@ -1134,8 +1152,8 @@ bool ImageStore::realizeSourceTexture(ImageHandle handle) try {
       std::vector<GLuint> ids;
       ~Textures() { glDeleteTextures(ids.size(), ids.data()); }
     } textures;
-    const auto paletteKey = validContentHash(backing.textureHash) && !blockKind
-      ? "source:" + backing.textureHash : std::string{};
+    const auto paletteKey = validContentHash(backing.spec->textureHash) && !blockKind
+      ? "source:" + backing.spec->textureHash : std::string{};
     auto sharedPalette = paletteKey.empty() ? std::shared_ptr<PaletteBacking>{} : preparedPalettes_[paletteKey].lock();
     if (!sharedPalette) textures.ids.resize(l.planes.size());
     auto palette = !sharedPalette && !blockKind ? std::make_shared<PaletteBacking>() : nullptr;
@@ -1183,7 +1201,7 @@ bool ImageStore::realizeSourceTexture(ImageHandle handle) try {
         constexpr char digits[] = "0123456789abcdef";
         std::string hash;
         for (const auto byte : digest) { hash += digits[byte >> 4]; hash += digits[byte & 15]; }
-        if (hashedBytes != source->size_ || hash != backing.textureHash) return false;
+        if (hashedBytes != source->size_ || hash != backing.spec->textureHash) return false;
       }
     }
     if (sharedPalette) {
@@ -1269,7 +1287,7 @@ std::uint32_t ImageStore::paletteTable(PaletteBacking& palette, bool premultipli
 std::optional<ImagePixels> ImageStore::readPalettePixels(const Slot& slot, std::optional<std::array<int, 4>> region) const {
   if (slot.prepared) {
     const auto r = region.value_or(std::array<int,4>{0,0,slot.width,slot.height});
-    if (!slot.prepared->pages.empty() && !slot.prepared->texturePath.empty()) ++pmtxOrdinaryCpuRegionReads_;
+    if (!slot.prepared->pages.empty() && !slot.prepared->spec->texturePath.empty()) ++pmtxOrdinaryCpuRegionReads_;
     bool acquired = false;
     auto pixels = readPreparedRegion(*slot.prepared,r[0],r[1],r[2],r[3],&acquired);
     if (acquired) trimPreparedPages();
@@ -1326,7 +1344,7 @@ std::size_t ImageStore::paletteCpuBytes(const Slot& slot) const {
 std::optional<ImageInfo> ImageStore::createImage(int width, int height,
     const void* pixels, bool premultiplied, ImageChannelStorage storage,
     std::shared_ptr<PaletteBacking> palette, const ImageStorageDecision* decision,
-    std::optional<bool> knownOpaque) {
+    std::optional<bool> knownOpaque, bool bgra) {
   const int channels = storage.channels;
   const auto extent = checkedImageExtent(width, height, 16384);
   if (!extent) return std::nullopt;
@@ -1334,7 +1352,7 @@ std::optional<ImageInfo> ImageStore::createImage(int width, int height,
   while (index < slots_.size() && slots_[index].live) ++index;
   if (index >= indexMask) return std::nullopt;
   if (index == slots_.size()) slots_.emplace_back();
-  const auto texture = palette ? 0U : uploadTexture(width, height, pixels, storage);
+  const auto texture = palette ? 0U : uploadTexture(width, height, pixels, storage, 0, false, bgra);
   if (!texture && !palette) return std::nullopt;
   if (!palette) ++textureCreates_;
   ++textureEpoch_;
@@ -1366,7 +1384,9 @@ std::optional<ImageInfo> ImageStore::createImage(int width, int height,
   setCachedPixels(slot, std::nullopt);
   slot.gpuOnly = pixels == nullptr;
   slot.renderTarget = false;
+  slot.externalCpuOwner = false;
   slot.premultiplied = premultiplied;
+  slot.bgraTexture = bgra && !palette;
   slot.knownAllZero = pixels && (decision && decision->hasPixelFacts ? decision->allZero : allZeroRgba(pixels, width, height, width));
   if (decision && decision->hasPixelFacts) {
     slot.opaque = decision->opaque;
@@ -1388,6 +1408,17 @@ std::optional<ImageInfo> ImageStore::createRenderTarget(int width, int height,
   auto image = createRgba(width, height, nullptr, premultiplied);
   if (image) slots_[(image->handle & indexMask) - 1U].renderTarget = true;
   return image;
+}
+
+void ImageStore::setExternalCpuOwner(ImageHandle handle, bool external) {
+  if (!inspect(handle)) return;
+  auto& slot = slots_[(handle & indexMask) - 1U];
+  slot.externalCpuOwner = external;
+  if (external) {
+    slot.retainCpuPixels = false;
+    slot.cpuPixelFrames = 0;
+    setCachedPixels(slot, std::nullopt);
+  }
 }
 
 void ImageStore::setCachedPixels(const Slot& slot, std::optional<ImagePixels> pixels) const {
@@ -1600,6 +1631,18 @@ bool ImageStore::updateRgba(ImageHandle handle, const void* pixels,
 bool ImageStore::updateRgbaRegion(ImageHandle handle, int x, int y, int width,
                                   int height, const void* pixels,
                                   int sourceRowPixels, bool imageKnownAllZero) {
+  return updateRegion(handle, x, y, width, height, pixels, sourceRowPixels, imageKnownAllZero, false);
+}
+
+bool ImageStore::updateBgraRegion(ImageHandle handle, int x, int y, int width,
+                                  int height, const void* pixels,
+                                  int sourceRowPixels, bool imageKnownAllZero) {
+  return updateRegion(handle, x, y, width, height, pixels, sourceRowPixels, imageKnownAllZero, true);
+}
+
+bool ImageStore::updateRegion(ImageHandle handle, int x, int y, int width,
+                              int height, const void* pixels,
+                              int sourceRowPixels, bool imageKnownAllZero, bool bgra) {
   const auto info = lookup(handle);
   if (!info || !pixels || x < 0 || y < 0 || width <= 0 || height <= 0 ||
       x + width > info->width || y + height > info->height ||
@@ -1614,19 +1657,33 @@ bool ImageStore::updateRgbaRegion(ImageHandle handle, int x, int y, int width,
   clearPrepared(slot);
   if (!slot.astc) clearPremultipliedTexture(slot);
   if (slot.storage.channels != 4 && !promoteToRgba(slot)) return false;
+  if (slot.bgraTexture && !bgra && !promoteToRgba(slot)) return false;
   while (glGetError() != GL_NO_ERROR) {}
   glBindTexture(GL_TEXTURE_2D, slot.texture);
   glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
   glPixelStorei(GL_UNPACK_ROW_LENGTH, sourceRowPixels);
-  glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, width, height, GL_RGBA,
+  glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, width, height,
+                  (bgra && slot.bgraTexture) ? static_cast<GLenum>(GL_BGRA_EXT) : GL_RGBA,
                   GL_UNSIGNED_BYTE, pixels);
   glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
   const bool ok = glGetError() == GL_NO_ERROR;
   if (ok) {
-    if (slot.cachedPixels) for (int row = 0; row < height; ++row)
-      std::copy_n(static_cast<const std::uint8_t*>(pixels) + static_cast<std::size_t>(row)*sourceRowPixels*4,
-                  static_cast<std::size_t>(width)*4,
-                  slot.cachedPixels->rgba.data() + (static_cast<std::size_t>(y+row)*slot.width+x)*4);
+    if (slot.cachedPixels) {
+      for (int row = 0; row < height; ++row) {
+        const auto* src = static_cast<const std::uint8_t*>(pixels) + static_cast<std::size_t>(row) * sourceRowPixels * 4;
+        auto* dst = slot.cachedPixels->rgba.data() + (static_cast<std::size_t>(y + row) * slot.width + x) * 4;
+        if (bgra) {
+          for (int col = 0; col < width; ++col) {
+            dst[col * 4 + 0] = src[col * 4 + 2];
+            dst[col * 4 + 1] = src[col * 4 + 1];
+            dst[col * 4 + 2] = src[col * 4 + 0];
+            dst[col * 4 + 3] = src[col * 4 + 3];
+          }
+        } else {
+          std::copy_n(src, static_cast<std::size_t>(width) * 4, dst);
+        }
+      }
+    }
     slot.knownAllZero = !slot.gpuOnly && !slot.renderTarget && canProveZero &&
         allZeroRgba(pixels, width, height, sourceRowPixels);
     slots_[(handle & indexMask) - 1U].mipmapsReady = false;
@@ -2252,7 +2309,7 @@ bool ImageStore::installPrepared(const std::filesystem::path& sourcePath,
       (!textureHash.empty() && !validContentHash(textureHash)) ||
       (pageHashes && (pageHashes->size() != descriptor.pages.size() ||
         !std::all_of(pageHashes->begin(), pageHashes->end(), validContentHash)))) return false;
-  auto backing = std::make_shared<PreparedBacking>();
+  auto spec = std::make_shared<PreparedSpec>();
   const auto sourceIdentity = expectedSourceIdentity.empty() ? original->key() : expectedSourceIdentity;
   const bool astc = descriptor.compression == "astc-4x4";
   if (!descriptor.compression.empty() && !astc) return false;
@@ -2315,29 +2372,29 @@ bool ImageStore::installPrepared(const std::filesystem::path& sourcePath,
     if (page.width <= 0 || page.height <= 0 || page.width > (astc ? 8192 : 2048) || page.height > (astc ? 8192 : 2048) ||
         (astc && (page.width != descriptor.width || page.height != descriptor.height || page.path.extension() != ".astc")) ||
         page.path.empty() || page.path.is_absolute() || page.path.has_parent_path()) return false;
-    PreparedBacking::Page prepared;
+    PreparedSpec::Page prepared;
     if (pageIdentities) {
-      prepared.path = directory / page.path; prepared.identity = pageIdentities->at(backing->pages.size());
+      prepared.path = directory / page.path; prepared.identity = pageIdentities->at(spec->pages.size());
       if (prepared.identity.empty()) return false;
     } else {
       auto source = openPreparedFile(directory / page.path);
       if (!source) return false;
       prepared.path = source->path(); prepared.identity = source->key();
     }
-    if (pageHashes) prepared.expectedHash = pageHashes->at(backing->pages.size());
-    backing->pages.push_back(std::move(prepared));
+    if (pageHashes) prepared.expectedHash = pageHashes->at(spec->pages.size());
+    spec->pages.push_back(std::move(prepared));
   }
-  if (capturedPages) for (const auto& page : backing->pages) capturedPages->push_back(page.identity);
+  if (capturedPages) for (const auto& page : spec->pages) capturedPages->push_back(page.identity);
   if (!descriptor.textureArtifact.empty()) {
     if (descriptor.textureArtifact != "texture.pmtx" || !descriptor.framePages || astc || descriptor.uniform) return false;
-    backing->texturePath = directory / descriptor.textureArtifact;
-    backing->textureHash = textureHash;
+    spec->texturePath = directory / descriptor.textureArtifact;
+    spec->textureHash = textureHash;
   }
-  backing->descriptor = std::move(descriptor);
-  backing->sourceIdentity = sourceIdentity;
-  backing->sourceHash = backingHash;
+  spec->descriptor = std::move(descriptor);
+  spec->sourceIdentity = sourceIdentity;
+  spec->sourceHash = backingHash;
   const auto canonicalSource = original ? original->path().string() : sourcePath.string();
-  preparedSources_[canonicalSource] = std::move(backing);
+  preparedSources_[canonicalSource] = std::move(spec);
   return true;
 }
 
@@ -2348,22 +2405,25 @@ std::shared_ptr<ImageStore::PreparedLoad> ImageStore::capturePrepared(
     if (!tiles) return nullptr;
     auto load = std::make_shared<PreparedLoad>(); load->tiles = std::move(tiles); return load;
   }
-  std::shared_ptr<PreparedBacking> prototype;
+  const PreparedBacking* prototype = nullptr;
+  std::shared_ptr<const PreparedSpec> spec;
   const auto cached = pathCache_.find(source.key());
-  if (cached != pathCache_.end() && inspect(cached->second))
-    prototype = slots_[(cached->second & indexMask) - 1U].prepared;
+  if (cached != pathCache_.end() && inspect(cached->second)) {
+    prototype = slots_[(cached->second & indexMask) - 1U].prepared.get();
+    if (prototype) spec = prototype->spec;
+  }
   const auto found = preparedSources_.find(source.path().string());
-  if (!prototype && found != preparedSources_.end() && found->second->sourceIdentity != source.key() &&
+  if (!spec && found != preparedSources_.end() && found->second->sourceIdentity != source.key() &&
       !(validContentHash(found->second->sourceHash) && inodeOnlyChange(found->second->sourceIdentity, source.key()))) {
     preparationInvalidations_->fetch_or(1, std::memory_order_relaxed);
     preparationFailures_->record(source.path().string());
     return nullptr;
   }
-  if (!prototype && found == preparedSources_.end()) return nullptr;
+  if (!spec && found == preparedSources_.end()) return nullptr;
   auto load = std::make_shared<PreparedLoad>();
   load->invalidations = preparationInvalidations_;
   load->failures = preparationFailures_; load->sourceName = source.path().string();
-  if (!prototype) prototype = found->second;
+  if (!spec) spec = found->second;
   if (!source.unchanged()) {
     preparationInvalidations_->fetch_or(1, std::memory_order_relaxed);
     preparationFailures_->record(source.path().string());
@@ -2371,13 +2431,11 @@ std::shared_ptr<ImageStore::PreparedLoad> ImageStore::capturePrepared(
   }
   load->backing = std::make_shared<PreparedBacking>();
   auto& backing = *load->backing;
+  backing.spec = spec;
   backing.pageDecodes = preparedPageDecodes_;
   backing.pool = preparedPool_;
-  backing.descriptor = prototype->descriptor;
-  backing.sourceIdentity = source.key();
-  backing.sourceHash = prototype->sourceHash;
-  if (backing.descriptor.compression == "astc-4x4" ||
-      (prototype->pages.empty() && !prototype->texturePath.empty())) {
+  if (spec->descriptor.compression == "astc-4x4" ||
+      (spec->pages.empty() && !spec->texturePath.empty())) {
     load->original.reset(new ImageFileSource());
     auto& captured = *load->original;
     captured.descriptor_ = fcntl(source.descriptor_, F_DUPFD_CLOEXEC, 0);
@@ -2388,7 +2446,7 @@ std::shared_ptr<ImageStore::PreparedLoad> ImageStore::capturePrepared(
     captured.path_ = source.path_; captured.key_ = source.key_; captured.encryptionKey_ = source.encryptionKey_;
     backing.originalSource = load->original;
   }
-  if (prototype->sourceIdentity != source.key()) {
+  if (spec->sourceIdentity != source.key()) {
     load->sourceToVerify.reset(new ImageFileSource());
     auto& captured = *load->sourceToVerify;
     captured.descriptor_ = fcntl(source.descriptor_, F_DUPFD_CLOEXEC, 0);
@@ -2398,24 +2456,23 @@ std::shared_ptr<ImageStore::PreparedLoad> ImageStore::capturePrepared(
     captured.modifiedNanoseconds_ = source.modifiedNanoseconds_;
     captured.path_ = source.path_; captured.key_ = source.key_;
   }
-  backing.texturePath = prototype->texturePath;
-  backing.textureHash = prototype->textureHash;
-  backing.textureSource = prototype->textureSource ? prototype->textureSource :
-    backing.texturePath.empty() ? nullptr : openPreparedFile(backing.texturePath);
-  for (const auto& page : prototype->pages) {
-    auto file = page.source ? page.source : openPreparedFile(page.path);
-    if (!file || (file->key() != page.identity &&
-        !(validContentHash(page.expectedHash) && file->inodeOnlyChangeFrom(page.identity)))) {
+  backing.textureSource = (prototype && prototype->textureSource) ? prototype->textureSource :
+    spec->texturePath.empty() ? nullptr : openPreparedFile(spec->texturePath);
+  backing.pages.reserve(spec->pages.size());
+  for (std::size_t i = 0; i < spec->pages.size(); ++i) {
+    const auto& pageSpec = spec->pages[i];
+    auto file = (prototype && i < prototype->pages.size() && prototype->pages[i].source) ?
+      prototype->pages[i].source : openPreparedFile(pageSpec.path);
+    if (!file || (file->key() != pageSpec.identity &&
+        !(validContentHash(pageSpec.expectedHash) && file->inodeOnlyChangeFrom(pageSpec.identity)))) {
       preparationInvalidations_->fetch_or(1, std::memory_order_relaxed);
-    preparationFailures_->record(source.path().string());
+      preparationFailures_->record(source.path().string());
       return nullptr;
     }
     PreparedBacking::Page captured;
+    captured.spec = &pageSpec;
     captured.source = std::move(file);
-    captured.path = page.path;
-    captured.identity = captured.source->key();
-    captured.expectedHash = page.expectedHash;
-    captured.verifyHash = captured.identity != page.identity;
+    captured.verifyHash = captured.source->key() != pageSpec.identity;
     backing.pages.push_back(std::move(captured));
   }
   return load;
@@ -2442,26 +2499,26 @@ bool ImageStore::validatePrepared(PreparedLoad& load, bool retainCpu) {
     if (load.sourceToVerify) {
       const auto bytes = readCapturedBytes(*load.sourceToVerify);
       const auto offset = load.sourceToVerify->encryptionKey_ ? 16U : 0U;
-      if (!bytes || !contentHashMatches(std::span(*bytes).subspan(offset), backing.sourceHash)) return invalid();
+      if (!bytes || !contentHashMatches(std::span(*bytes).subspan(offset), backing.spec->sourceHash)) return invalid();
       load.sourceToVerify.reset();
     }
     const bool deferRecovery = !retainCpu && backing.textureSource &&
-      validContentHash(backing.textureHash) && std::all_of(backing.pages.begin(), backing.pages.end(),
-        [](const auto& page) { return validContentHash(page.expectedHash); });
+      validContentHash(backing.spec->textureHash) && std::all_of(backing.pages.begin(), backing.pages.end(),
+        [](const auto& page) { return validContentHash(page.spec->expectedHash); });
     for (std::size_t i = 0; i < backing.pages.size(); ++i) {
-      if (!backing.texturePath.empty()) ++pmtxOrdinaryValidationReads_;
+      if (!backing.spec->texturePath.empty()) ++pmtxOrdinaryValidationReads_;
       if (deferRecovery) {
         auto& page = backing.pages[i];
         const auto bytes = page.source ? readCapturedBytes(*page.source) : std::nullopt;
-        if (!bytes || !contentHashMatches(*bytes, page.expectedHash)) return invalid();
+        if (!bytes || !contentHashMatches(*bytes, page.spec->expectedHash)) return invalid();
         page.verifyHash = true;
         continue;
       }
-      if (backing.descriptor.compression == "astc-4x4") {
+      if (backing.spec->descriptor.compression == "astc-4x4") {
         const auto& page = backing.pages[i];
         const auto bytes = page.source ? readCapturedBytes(*page.source) : std::nullopt;
-        if (!bytes || !validAstc4x4(*bytes, backing.descriptor.width, backing.descriptor.height) ||
-            (page.verifyHash && !contentHashMatches(*bytes, page.expectedHash))) return invalid();
+        if (!bytes || !validAstc4x4(*bytes, backing.spec->descriptor.width, backing.spec->descriptor.height) ||
+            (page.verifyHash && !contentHashMatches(*bytes, page.spec->expectedHash))) return invalid();
       } else if (!preparedSparsePage(backing, i) && !preparedPixels(backing, i)) return invalid();
       if (!retainCpu && backing.textureSource) {
         backing.pages[i].setPixels({});
@@ -2471,13 +2528,13 @@ bool ImageStore::validatePrepared(PreparedLoad& load, bool retainCpu) {
     load.validated = true;
   }
   if (retainCpu && !load.pixels &&
-      checkedImageExtent(backing.descriptor.width, backing.descriptor.height, 16384)) {
-    if (!backing.texturePath.empty() && backing.descriptor.compression != "astc-4x4")
+      checkedImageExtent(backing.spec->descriptor.width, backing.spec->descriptor.height, 16384)) {
+    if (!backing.spec->texturePath.empty() && backing.spec->descriptor.compression != "astc-4x4")
       ++pmtxFullSourceReconstructions_;
-    load.pixels = (backing.descriptor.compression == "astc-4x4" ||
-                   (backing.pages.empty() && !backing.texturePath.empty())) ?
+    load.pixels = (backing.spec->descriptor.compression == "astc-4x4" ||
+                   (backing.pages.empty() && !backing.spec->texturePath.empty())) ?
       (load.original ? decodeFile(*load.original) : std::nullopt) :
-      readPreparedRegion(backing, 0, 0, backing.descriptor.width, backing.descriptor.height);
+      readPreparedRegion(backing, 0, 0, backing.spec->descriptor.width, backing.spec->descriptor.height);
     for (auto& page : backing.pages) page.setPixels({});
     if (!load.pixels) return false;
   }
@@ -2511,10 +2568,10 @@ std::optional<ImageInfo> ImageStore::installPreparedLoad(const ImageFileSource& 
     } else if (retainCpu) retainCpuPixels(cached->handle);
     return cached;
   }
-  if (load->backing->descriptor.compression == "astc-4x4") {
+  if (load->backing->spec->descriptor.compression == "astc-4x4") {
     GLint maxTexture = 0; glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTexture);
-    if (retainCpu || !supportsAstc() || load->backing->descriptor.width > maxTexture ||
-        load->backing->descriptor.height > maxTexture) {
+    if (retainCpu || !supportsAstc() || load->backing->spec->descriptor.width > maxTexture ||
+        load->backing->spec->descriptor.height > maxTexture) {
       if (!pixels && load->original) pixels = decodeFile(*load->original);
       return pixels ? installDecoded(source, std::move(*pixels), retainCpu) : std::nullopt;
     }
@@ -2522,7 +2579,7 @@ std::optional<ImageInfo> ImageStore::installPreparedLoad(const ImageFileSource& 
     if (!image) return std::nullopt;
     auto& slot = slots_[(image->handle & indexMask)-1U];
     glDeleteTextures(1, &slot.texture); slot.texture = 0; gpuBytes_ -= 4;
-    slot.width = load->backing->descriptor.width; slot.height = load->backing->descriptor.height;
+    slot.width = load->backing->spec->descriptor.width; slot.height = load->backing->spec->descriptor.height;
     slot.storage = grayscaleStorage(1); slot.compressedBytes = astc4x4Bytes(slot.width, slot.height);
     slot.astc = std::make_shared<Slot::AstcBacking>();
     slot.astc->original = load->original;
@@ -2536,8 +2593,8 @@ std::optional<ImageInfo> ImageStore::installPreparedLoad(const ImageFileSource& 
   auto cacheKey = source.key();
   auto sourcePath = source.path();
   auto backing = std::move(load->backing);
-  const auto& descriptor = backing->descriptor;
-  backing->cellImages.assign(backing->descriptor.cells.size() + 1, 0);
+  const auto& descriptor = backing->spec->descriptor;
+  backing->cellImages.assign(backing->spec->descriptor.cells.size() + 1, 0);
   std::size_t index = 0;
   while (index < slots_.size() && slots_[index].live) ++index;
   if (index >= indexMask) return std::nullopt;
@@ -2578,7 +2635,7 @@ std::optional<ImageInfo> ImageStore::installPreparedLoad(const ImageFileSource& 
     // Larger page sets remain pageable rather than expanding the source sheet.
     std::size_t staged = 0;
     if (!descriptor.framePages && hasPaletteStorage(handle)) for (std::size_t page=0; page<slot.prepared->pages.size(); ++page) {
-      const auto& dimensions = slot.prepared->descriptor.pages[page];
+      const auto& dimensions = slot.prepared->spec->descriptor.pages[page];
       const auto bytes = static_cast<std::size_t>(dimensions.width)*dimensions.height*4U;
       if (bytes>preparedPageCacheBudget-staged) break;
       if (!preparedPage(slot,page,true)) break;
@@ -2636,14 +2693,14 @@ std::vector<std::array<float,4>> ImageStore::preparedSpriteParts(ImageHandle han
   if (!logical || source[0]<0 || source[1]<0 || source[2]<=0 || source[3]<=0 ||
       source[0]+source[2]>logical->width || source[1]+source[3]>logical->height) return {};
   const auto& slot = slots_[(handle & indexMask)-1U];
-  if (!slot.prepared || slot.tiles || slot.prepared->descriptor.uniform) return {};
+  if (!slot.prepared || slot.tiles || slot.prepared->spec->descriptor.uniform) return {};
   const auto& backing = *slot.prepared;
-  const double bytes = (std::ceil(source[2])+2*backing.descriptor.halo+1)*
-    (std::ceil(source[3])+2*backing.descriptor.halo+1)*4;
+  const double bytes = (std::ceil(source[2])+2*backing.spec->descriptor.halo+1)*
+    (std::ceil(source[3])+2*backing.spec->descriptor.halo+1)*4;
   if (bytes <= preparedPageSplitThresholdBytes()) return {};
   std::vector<std::array<float,4>> parts;
   double area = 0;
-  for (const auto& cell : backing.descriptor.cells) {
+  for (const auto& cell : backing.spec->descriptor.cells) {
     const auto& r = cell.rect;
     const float x=std::max(source[0],float(r[0])), y=std::max(source[1],float(r[1]));
     const float right=std::min(source[0]+source[2],float(r[0]+r[2]));
@@ -2730,7 +2787,7 @@ bool ImageStore::visitResidentImages(ImageHandle handle, const ResidentImageVisi
     for (std::size_t i = 0; i < backing.pages.size(); ++i) {
       const auto& page = backing.pages[i];
       const auto name = "page-" + std::to_string(i);
-      const auto& extent = backing.descriptor.pages[i];
+      const auto& extent = backing.spec->descriptor.pages[i];
       if (page.pixels) visitor(name + "-cpu-rgba", page.pixels.get(), "");
       if (page.sparse) {
         auto decoded = page.sparse->pixels();
@@ -2774,7 +2831,7 @@ std::optional<ImagePixels> ImageStore::readPixelsRegion(ImageHandle handle,
   if (slot.tiles) return readTileRegion(slot, x, y, width, height);
   if (!slot.prepared) {
     // Mutable GPU surfaces are read on demand; never retain a stale CPU copy.
-    if (slot.gpuOnly || slot.renderTarget)
+    if (slot.gpuOnly || slot.renderTarget || slot.externalCpuOwner)
       return readTexturePixels(*info, slot.storage, std::array<int, 4>{x, y, width, height});
     auto* full = readPixels(handle);
     if (!full) {
@@ -2790,7 +2847,7 @@ std::optional<ImagePixels> ImageStore::readPixelsRegion(ImageHandle handle,
     return result;
   }
   ++preparedRegionReads_;
-  if (!slot.prepared->pages.empty() && !slot.prepared->texturePath.empty()) ++pmtxOrdinaryCpuRegionReads_;
+  if (!slot.prepared->pages.empty() && !slot.prepared->spec->texturePath.empty()) ++pmtxOrdinaryCpuRegionReads_;
   bool acquired = false;
   auto result = readPreparedRegion(*slot.prepared, x, y, width, height, &acquired);
   if (acquired) trimPreparedPages();
@@ -2897,8 +2954,8 @@ bool ImageStore::readPreparedRegionInto(PreparedBacking& backing, int x, int y,
       destinationX < 0 || destinationY < 0 ||
       destinationX > destination.width - width ||
       destinationY > destination.height - height || x < 0 || y < 0 ||
-      x > backing.descriptor.width - width ||
-      y > backing.descriptor.height - height ||
+      x > backing.spec->descriptor.width - width ||
+      y > backing.spec->descriptor.height - height ||
       destination.rgba.size() < static_cast<std::size_t>(destination.width) *
         static_cast<std::size_t>(destination.height) * 4U) return false;
   const auto fillRectangle = [&](int left, int top, int right, int bottom,
@@ -2919,14 +2976,14 @@ bool ImageStore::readPreparedRegionInto(PreparedBacking& backing, int x, int y,
     for (int row = top + 1; row < bottom; ++row)
       std::memcpy(first + static_cast<std::size_t>(row - top) * stride, first, rowBytes);
   };
-  if (backing.descriptor.uniform) {
-    fillRectangle(x, y, x + width, y + height, *backing.descriptor.uniform);
+  if (backing.spec->descriptor.uniform) {
+    fillRectangle(x, y, x + width, y + height, *backing.spec->descriptor.uniform);
     return true;
   }
-  if (backing.pages.empty() && !backing.texturePath.empty()) {
+  if (backing.pages.empty() && !backing.spec->texturePath.empty()) {
     if (backing.originalSource) {
       auto decoded = decodeFile(*backing.originalSource);
-      if (!decoded || decoded->width != backing.descriptor.width || decoded->height != backing.descriptor.height)
+      if (!decoded || decoded->width != backing.spec->descriptor.width || decoded->height != backing.spec->descriptor.height)
         return false;
       const auto srcStride = static_cast<std::size_t>(decoded->width) * 4U;
       const auto dstStride = static_cast<std::size_t>(destination.width) * 4U;
@@ -2941,9 +2998,9 @@ bool ImageStore::readPreparedRegionInto(PreparedBacking& backing, int x, int y,
       }
       return true;
     }
-    return readTextureArtifactRegion(backing.texturePath, x, y, width, height, destination, destinationX, destinationY);
+    return readTextureArtifactRegion(backing.spec->texturePath, x, y, width, height, destination, destinationX, destinationY);
   }
-  for (const auto& cell : backing.descriptor.cells) {
+  for (const auto& cell : backing.spec->descriptor.cells) {
     const int left = std::max(x, cell.rect[0]), top = std::max(y, cell.rect[1]);
     const int right = std::min(x + width, cell.rect[0] + cell.rect[2]);
     const int bottom = std::min(y + height, cell.rect[1] + cell.rect[3]);
@@ -2984,7 +3041,7 @@ bool ImageStore::readPreparedRegionInto(PreparedBacking& backing, int x, int y,
 }
 
 void ImageStore::reserveFramePage(PreparedBacking& backing, std::size_t index) {
-  if (!backing.descriptor.framePages || backing.pages[index].pixels || backing.pages[index].sparse) return;
+  if (!backing.spec->descriptor.framePages || backing.pages[index].pixels || backing.pages[index].sparse) return;
   for (;;) {
     std::size_t resident = 0;
     PreparedBacking::Page* oldest = nullptr;
@@ -3012,8 +3069,8 @@ bool ImageStore::preparedSparsePage(PreparedBacking& backing, std::size_t index)
       std::memcmp(header.data(), "PML4", 4) || (header[4] != 2 && header[4] != 3)) return false;
   const auto bytes = readCapturedBytes(*page.source);
   if (!bytes) return false;
-  const auto& d = backing.descriptor.pages[index];
-  const auto key = preparedPageKey(*bytes, d.width, d.height, page.verifyHash ? &page.expectedHash : nullptr);
+  const auto& d = backing.spec->descriptor.pages[index];
+  const auto key = preparedPageKey(*bytes, d.width, d.height, page.verifyHash ? &page.spec->expectedHash : nullptr);
   if (key.empty()) return false;
   {
     std::lock_guard lock(backing.pool->mutex);
@@ -3058,7 +3115,7 @@ ImagePixels* ImageStore::preparedPixels(PreparedBacking& backing, std::size_t in
   }
   if (!page.pixels) {
     if (acquired) *acquired = true;
-    const auto& dimensions = backing.descriptor.pages[index];
+    const auto& dimensions = backing.spec->descriptor.pages[index];
     const auto requestedBytes = static_cast<std::size_t>(dimensions.width)*dimensions.height*4U;
     if (requestedBytes > preparedPageCacheBudget) return nullptr;
     std::size_t cachedBytes = 0;
@@ -3091,7 +3148,7 @@ ImagePixels* ImageStore::preparedPixels(PreparedBacking& backing, std::size_t in
       }
       if (!source.unchanged()) return nullptr;
       const auto key = preparedPageKey(encoded, dimensions.width, dimensions.height,
-          page.verifyHash ? &page.expectedHash : nullptr);
+          page.verifyHash ? &page.spec->expectedHash : nullptr);
       if (key.empty()) return nullptr;
       page.verifyHash = false;
       {
@@ -3139,14 +3196,14 @@ std::optional<ImageInfo> ImageStore::preparedPage(Slot& slot, std::size_t index,
   auto& texture = premultiplied ? page.premultipliedTexture : page.texture;
   auto& shared = premultiplied ? page.sharedPremultipliedTexture : page.sharedTexture;
   if (!texture) {
-    if (!backing.texturePath.empty()) ++pmtxOrdinaryGpuUploads_;
+    if (!backing.spec->texturePath.empty()) ++pmtxOrdinaryGpuUploads_;
     bool acquired = false;
     const auto* decoded = preparedPixels(backing, index, &acquired);
     if (!decoded) return std::nullopt;
     const auto key = "page:" + page.shared->key + (premultiplied ? "p" : "s");
     if (auto existing = preparedTextures_[key].lock()) {
       shared = std::move(existing); texture = shared->texture; page.storage = shared->storage; ++preparedSharedTextureHits_;
-      const auto& d = backing.descriptor.pages[index];
+      const auto& d = backing.spec->descriptor.pages[index];
       if (acquired) trimPreparedPages();
       return ImageInfo{0, d.width, d.height, texture, premultiplied, false};
     }
@@ -3183,7 +3240,7 @@ std::optional<ImageInfo> ImageStore::preparedPage(Slot& slot, std::size_t index,
     if (!shared) backing.gpuBytes += uploaded;
     if (acquired) trimPreparedPages();
   }
-  const auto& dimensions = backing.descriptor.pages[index];
+  const auto& dimensions = backing.spec->descriptor.pages[index];
   return ImageInfo{0, dimensions.width, dimensions.height, texture, premultiplied, false};
 }
 
@@ -3200,13 +3257,13 @@ std::optional<SpriteImageRegion> ImageStore::resolveSpriteRegion(ImageHandle han
   }
   if (!slot.prepared) return std::nullopt;
   auto& backing = *slot.prepared;
-  const bool blockBacked = !slot.palette && !backing.texturePath.empty() && backing.requiresSourceSampling();
+  const bool blockBacked = !slot.palette && !backing.spec->texturePath.empty() && backing.requiresSourceSampling();
   if (!blockBacked && backing.requiresSourceSampling()) return std::nullopt;
-  if (blockBacked && backing.descriptor.cells.empty()) return std::nullopt;
-  if (backing.descriptor.uniform) {
+  if (blockBacked && backing.spec->descriptor.cells.empty()) return std::nullopt;
+  if (backing.spec->descriptor.uniform) {
     auto& image = backing.cellImages.back();
     if (!image) {
-      auto created = createRgba(1, 1, backing.descriptor.uniform->data());
+      auto created = createRgba(1, 1, backing.spec->descriptor.uniform->data());
       if (!created) return std::nullopt;
       image = created->handle;
     }
@@ -3216,15 +3273,15 @@ std::optional<SpriteImageRegion> ImageStore::resolveSpriteRegion(ImageHandle han
     return SpriteImageRegion{*physical, {x,y,width,height}, {0,0,1,1}, info->width, info->height};
   }
   if (requireSafeLinearSampling &&
-      (!backing.descriptor.safeLinearTrimmedSampling || backing.descriptor.framePages ||
-       backing.descriptor.halo < 2)) {
+      (!backing.spec->descriptor.safeLinearTrimmedSampling || backing.spec->descriptor.framePages ||
+       backing.spec->descriptor.halo < 2)) {
     return std::nullopt;
   }
-  for (std::size_t i = 0; i < backing.descriptor.cells.size(); ++i) {
-    const auto& cell = backing.descriptor.cells[i]; const auto& r = cell.rect;
+  for (std::size_t i = 0; i < backing.spec->descriptor.cells.size(); ++i) {
+    const auto& cell = backing.spec->descriptor.cells[i]; const auto& r = cell.rect;
     if (x < r[0] || y < r[1] || x + width > r[0] + r[2] || y + height > r[1] + r[3]) continue;
     const bool zero = std::all_of(cell.fill.begin(), cell.fill.end(), [](std::uint8_t v) { return v == 0; });
-    if (zero && (!cell.crop[2] || !cell.crop[3]) && !backing.descriptor.framePages) {
+    if (zero && (!cell.crop[2] || !cell.crop[3]) && !backing.spec->descriptor.framePages) {
       auto& image = backing.cellImages.back();
       if (!image) {
         static constexpr std::array<std::uint8_t, 4> transparent{0, 0, 0, 0};
@@ -3237,7 +3294,7 @@ std::optional<SpriteImageRegion> ImageStore::resolveSpriteRegion(ImageHandle han
       ++preparedRegions_;
       return SpriteImageRegion{*physical, {x,y,width,height}, {0,0,1,1}, info->width, info->height};
     }
-    if (zero && cell.crop[2] && cell.crop[3] && !backing.descriptor.framePages) {
+    if (zero && cell.crop[2] && cell.crop[3] && !backing.spec->descriptor.framePages) {
       auto physical = preparedPage(slot, cell.page, premultiplied);
       if (!physical) return std::nullopt;
       ++preparedRegions_;
@@ -3245,15 +3302,15 @@ std::optional<SpriteImageRegion> ImageStore::resolveSpriteRegion(ImageHandle han
         {static_cast<float>(r[0] + cell.crop[0]), static_cast<float>(r[1] + cell.crop[1]),
          static_cast<float>(cell.crop[2]), static_cast<float>(cell.crop[3])},
         {static_cast<float>(cell.atlas[0]), static_cast<float>(cell.atlas[1]),
-         static_cast<float>(cell.atlas[2]), static_cast<float>(cell.atlas[3])}, info->width, info->height, backing.descriptor.halo};
+         static_cast<float>(cell.atlas[2]), static_cast<float>(cell.atlas[3])}, info->width, info->height, backing.spec->descriptor.halo};
     }
     if (requireSafeLinearSampling) return std::nullopt;
-    if (blockBacked && backing.descriptor.cells.size() <= 1 &&
+    if (blockBacked && backing.spec->descriptor.cells.size() <= 1 &&
         r[2] == info->width && r[3] == info->height) return std::nullopt;
-    const int halo = backing.descriptor.halo;
+    const int halo = backing.spec->descriptor.halo;
     const auto extent = checkedImageExtent(r[2] + 2 * halo, r[3] + 2 * halo);
     if (!extent) return std::nullopt;
-    const bool useGlobalBlockCache = blockBacked && !backing.descriptor.framePages;
+    const bool useGlobalBlockCache = blockBacked && !backing.spec->descriptor.framePages;
     if (useGlobalBlockCache && extent->rgbaBytes > maxBlockRegionCacheBytes) return std::nullopt;
     if (useGlobalBlockCache) {
       auto& image = backing.cellImages[i];
@@ -3281,7 +3338,7 @@ std::optional<SpriteImageRegion> ImageStore::resolveSpriteRegion(ImageHandle han
         });
         recentBlockRegions_.push_back({handle, i, image, extent->rgbaBytes});
       }
-    } else if (backing.descriptor.framePages) {
+    } else if (backing.spec->descriptor.framePages) {
       auto& recent = backing.recentCells;
       std::erase(recent, i);
       while (recent.size() >= 4) {
@@ -3303,7 +3360,7 @@ std::optional<SpriteImageRegion> ImageStore::resolveSpriteRegion(ImageHandle han
             if (entry.region == image) { blockRegionCacheBytes_ -= entry.bytes; return true; }
             return false;
           });
-        } else if (backing.descriptor.framePages) {
+        } else if (backing.spec->descriptor.framePages) {
           std::erase(backing.recentCells, i);
         }
         release(image);
@@ -3355,7 +3412,7 @@ std::optional<SpriteImageRegion> ImageStore::resolveSpriteRegion(ImageHandle han
         blockRegionCacheBytes_ += extent->rgbaBytes;
       }
     }
-    if (backing.descriptor.framePages &&
+    if (backing.spec->descriptor.framePages &&
         std::find(activePreparedFrames_.begin(), activePreparedFrames_.end(), image) == activePreparedFrames_.end()) {
       beginUse(image);
       activePreparedFrames_.push_back(image);
@@ -3365,8 +3422,8 @@ std::optional<SpriteImageRegion> ImageStore::resolveSpriteRegion(ImageHandle han
     ++preparedRegions_;
     return SpriteImageRegion{*physical,
       {static_cast<float>(r[0]), static_cast<float>(r[1]), static_cast<float>(r[2]), static_cast<float>(r[3])},
-      {static_cast<float>(backing.descriptor.halo),static_cast<float>(backing.descriptor.halo),
-       static_cast<float>(r[2]),static_cast<float>(r[3])}, info->width, info->height, backing.descriptor.halo};
+      {static_cast<float>(backing.spec->descriptor.halo),static_cast<float>(backing.spec->descriptor.halo),
+       static_cast<float>(r[2]),static_cast<float>(r[3])}, info->width, info->height, backing.spec->descriptor.halo};
   }
   return std::nullopt;
 }
@@ -3447,6 +3504,8 @@ void main() {
   glAttachShader(prog, vs);
   glAttachShader(prog, fs);
   glLinkProgram(prog);
+  glDetachShader(prog, vs);
+  glDetachShader(prog, fs);
   glDeleteShader(vs);
   glDeleteShader(fs);
   GLint linked = 0;
@@ -3563,11 +3622,11 @@ std::optional<BlockImageRegion> ImageStore::resolveBlockRegion(ImageHandle handl
   if (!slot.prepared || slot.tiles) return std::nullopt;
   auto& backing = *slot.prepared;
   if (!compactSamplingEnabled_) {
-    if (!backing.texturePath.empty()) ++pmtxFallbackRequests_;
+    if (!backing.spec->texturePath.empty()) ++pmtxFallbackRequests_;
     return std::nullopt;
   }
   if (!backing.requiresSourceSampling()) {
-    if (!backing.texturePath.empty()) ++pmtxFallbackRequests_;
+    if (!backing.spec->texturePath.empty()) ++pmtxFallbackRequests_;
     return std::nullopt;
   }
   if (backing.filteredTileSize >= 8 && backing.channelAtlas) {
@@ -3584,7 +3643,7 @@ std::optional<BlockImageRegion> ImageStore::resolveBlockRegion(ImageHandle handl
       logical->width, logical->height, backing.filteredTileSize};
   }
   if (!backing.channelAtlas) {
-    if (!backing.texturePath.empty()) ++pmtxFallbackRequests_;
+    if (!backing.spec->texturePath.empty()) ++pmtxFallbackRequests_;
     return std::nullopt;
   }
   ++blockRegions_;
@@ -3696,7 +3755,7 @@ bool ImageStore::hasPreparedBacking(ImageHandle handle) const {
 }
 
 bool ImageStore::hasUniformPreparedBacking(ImageHandle handle) const {
-  return inspect(handle) && slots_[(handle & indexMask)-1U].prepared && slots_[(handle & indexMask)-1U].prepared->descriptor.uniform.has_value();
+  return inspect(handle) && slots_[(handle & indexMask)-1U].prepared && slots_[(handle & indexMask)-1U].prepared->spec->descriptor.uniform.has_value();
 }
 
 void ImageStore::notePreparedFallback(ImageHandle handle, const std::string& reason) {

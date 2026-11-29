@@ -720,8 +720,7 @@ struct CanvasStore::FontState {
 };
 
 CanvasStore::CanvasStore(ImageStore& images)
-    : images_(images), fonts_(std::make_unique<FontState>()) {
-  if (textBackend_.skia()) fonts_->telemetryEnabled = false;
+    : images_(images), fonts_(textBackend_.skia() ? nullptr : std::make_unique<FontState>()) {
 }
 
 CanvasStore::~CanvasStore() {
@@ -918,6 +917,10 @@ bool CanvasStore::drawImageNow(Content& destinationSurface, const DrawImageCmd& 
       if (!realizeContent(*canvas)) return false;
       sourcePixels = {canvas->width, canvas->height, canvas->pixels.data(), PixelEncoding::PremultipliedBGRA8, canvas->mayHaveOverAlpha};
     }
+  } else if (auto* ownedCanvas = findContentByImageHandle(source)) {
+    if (!realizeContent(*ownedCanvas)) return false;
+    sourcePixels = {ownedCanvas->width, ownedCanvas->height, ownedCanvas->pixels.data(),
+      PixelEncoding::PremultipliedBGRA8, ownedCanvas->mayHaveOverAlpha};
   } else {
     const auto* decoded = images_.hasPreparedBacking(source) ? nullptr : images_.readPixels(source);
     if (!decoded) {
@@ -1396,6 +1399,14 @@ const CanvasStore::Surface* CanvasStore::lookup(CanvasHandle handle) const {
 CanvasStore::Content* CanvasStore::lookupContent(CanvasHandle handle) const {
   const auto* surface = lookup(handle);
   return surface ? surface->content.get() : nullptr;
+}
+
+CanvasStore::Content* CanvasStore::findContentByImageHandle(ImageHandle handle) const {
+  if (!handle) return nullptr;
+  for (const auto& surface : surfaces_) {
+    if (surface.live && surface.image == handle && surface.content) return surface.content.get();
+  }
+  return nullptr;
 }
 
 CanvasStore::Content* CanvasStore::writableContent(CanvasHandle handle) {
@@ -2182,20 +2193,37 @@ bool CanvasStore::uploadSurface(Surface& target) {
   const int y = target.image ? surface.dirtyY0 : 0;
   const int width = target.image ? surface.dirtyX1 - x : surface.width;
   const int height = target.image ? surface.dirtyY1 - y : surface.height;
-  std::vector<std::uint8_t> pixels(static_cast<std::size_t>(width) * height * 4);
-  for (int row = 0; row < height; ++row) for (int column = 0; column < width; ++column) {
-    const auto source = (static_cast<std::size_t>(y + row) * surface.width + x + column) * 4;
-    const auto destination = (static_cast<std::size_t>(row) * width + column) * 4;
-    convertPixel(surface.pixels.data() + source, PixelEncoding::PremultipliedBGRA8,
-                 pixels.data() + destination, PixelEncoding::PremultipliedRGBA8);
-  }
-  if (target.image == 0) {
-    const auto image = images_.createRgba(surface.width, surface.height, pixels.data(), true);
-    if (!image) return false;
-    target.image = image->handle;
-  } else if (!images_.updateRgbaRegion(target.image, x, y, width, height, pixels.data(), width,
-      surface.knownAllZero && target.imageRevision == images_.contentRevision(target.image))) {
-    return false;
+  if (images_.supportsBgraUpload()) {
+    if (target.image == 0) {
+      const auto image = images_.createBgra(surface.width, surface.height, surface.pixels.data(), true);
+      if (!image) return false;
+      images_.setExternalCpuOwner(image->handle, true);
+      target.image = image->handle;
+    } else {
+      const auto* src = surface.pixels.data() +
+          (static_cast<std::size_t>(y) * surface.width + x) * 4;
+      if (!images_.updateBgraRegion(target.image, x, y, width, height, src, surface.width,
+          surface.knownAllZero && target.imageRevision == images_.contentRevision(target.image))) {
+        return false;
+      }
+    }
+  } else {
+    std::vector<std::uint8_t> pixels(static_cast<std::size_t>(width) * height * 4);
+    for (int row = 0; row < height; ++row) for (int column = 0; column < width; ++column) {
+      const auto source = (static_cast<std::size_t>(y + row) * surface.width + x + column) * 4;
+      const auto destination = (static_cast<std::size_t>(row) * width + column) * 4;
+      convertPixel(surface.pixels.data() + source, PixelEncoding::PremultipliedBGRA8,
+                   pixels.data() + destination, PixelEncoding::PremultipliedRGBA8);
+    }
+    if (target.image == 0) {
+      const auto image = images_.createRgba(surface.width, surface.height, pixels.data(), true);
+      if (!image) return false;
+      images_.setExternalCpuOwner(image->handle, true);
+      target.image = image->handle;
+    } else if (!images_.updateRgbaRegion(target.image, x, y, width, height, pixels.data(), width,
+        surface.knownAllZero && target.imageRevision == images_.contentRevision(target.image))) {
+      return false;
+    }
   }
   target.imageRevision = images_.contentRevision(target.image);
   surface.dirtyX0 = surface.dirtyY0 = 0;
@@ -2259,11 +2287,12 @@ std::size_t CanvasStore::deferredCommandBytes() const {
 }
 
 CanvasTextStats CanvasStore::glyphCacheStats() const {
+  if (!fonts_) return {};
   return fonts_->getStats();
 }
 
 void CanvasStore::setGlyphCacheLimits(std::size_t maxBytes, std::size_t maxEntries) {
-  if (textBackend_.skia()) { textBackend_.limits(maxBytes, maxEntries); return; }
+  if (textBackend_.skia() || !fonts_) { textBackend_.limits(maxBytes, maxEntries); return; }
   fonts_->setLimits(maxBytes, maxEntries);
 }
 

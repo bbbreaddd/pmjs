@@ -507,6 +507,10 @@ bool CanvasStore::drawAffineImage(CanvasHandle handle, uint32_t sourceHandle, co
     if (!realizeContent(*captured)) return false;
     sourceWidth = pixelWidth = captured->width; sourceHeight = captured->height;
     pixels = captured->pixels.data(); encoding = PixelEncoding::PremultipliedBGRA8;
+  } else if (auto* ownedCanvas = findContentByImageHandle(sourceHandle)) {
+    if (!realizeContent(*ownedCanvas)) return false;
+    sourceWidth = pixelWidth = ownedCanvas->width; sourceHeight = ownedCanvas->height;
+    pixels = ownedCanvas->pixels.data(); encoding = PixelEncoding::PremultipliedBGRA8;
   } else {
     const auto info = images_.inspect(sourceHandle);
     if (!info) return false;
