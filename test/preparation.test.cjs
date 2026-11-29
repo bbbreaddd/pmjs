@@ -352,11 +352,15 @@ test('oversized cached state rebuilds without loading its contents', async t => 
   fs.mkdirSync(invalidations, { recursive: true });
   fs.writeFileSync(path.join(invalidations, '0'.repeat(64) + '.json'),
     JSON.stringify({ version: 1, request: 'img/pictures/a.png' }));
-  const readFile = fs.promises.readFile;
+  const open = fs.promises.open;
   let stateReads = 0;
-  t.mock.method(fs.promises, 'readFile', async (file, ...args) => {
-    if (String(file) === filename && fs.statSync(file).size > 48 * 1024 * 1024) ++stateReads;
-    return readFile(file, ...args);
+  t.mock.method(fs.promises, 'open', async (file, ...args) => {
+    const handle = await open(file, ...args);
+    if (String(file) === filename && fs.statSync(file).size > 48 * 1024 * 1024) {
+      const read = handle.read.bind(handle);
+      handle.read = (...args) => { ++stateReads; return read(...args); };
+    }
+    return handle;
   });
   const rebuilt = await openPreparation({ ...f.options });
   t.after(() => rebuilt.close());

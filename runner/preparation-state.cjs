@@ -10,7 +10,7 @@ const { createGzip, gunzip } = require('node:zlib');
 const { promisify } = require('node:util');
 const { performance } = require('node:perf_hooks');
 const { acquireLock, adoptInstalledLease, retainLeases } = require('./preparation-lifetime.cjs');
-const { preparationFiles, writeJson } = require('./preparation-files.cjs');
+const { fileIdentity, preparationFiles, writeJson } = require('./preparation-files.cjs');
 const maximumStateBytes = 48 * 1024 * 1024;
 const maximumDecodedStateBytes = 64 * 1024 * 1024;
 const decompress = promisify(gunzip);
@@ -35,9 +35,22 @@ function validState(record) {
 }
 
 async function readCacheMetadata(filename) {
-  if ((await fsp.stat(filename)).size > maximumStateBytes)
-    throw new SyntaxError('cached preparation metadata exceeds the memory budget');
-  const bytes = await fsp.readFile(filename);
+  const handle = await fsp.open(filename, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+  let bytes;
+  try {
+    const stat = await handle.stat({ bigint: true });
+    if (!stat.isFile()) throw new SyntaxError('cached preparation metadata is not a regular file');
+    if (stat.size > BigInt(maximumStateBytes))
+      throw new SyntaxError('cached preparation metadata exceeds the memory budget');
+    bytes = Buffer.allocUnsafe(Number(stat.size));
+    for (let offset = 0; offset < bytes.length;) {
+      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+      if (!bytesRead) throw new Error('cached preparation metadata changed while reading');
+      offset += bytesRead;
+    }
+    if (fileIdentity(stat) !== fileIdentity(await handle.stat({ bigint: true })))
+      throw new Error('cached preparation metadata changed while reading');
+  } finally { await handle.close(); }
   if (bytes[0] !== 0x1f || bytes[1] !== 0x8b) return bytes.toString('utf8');
   try {
     return (await decompress(bytes, { maxOutputLength: maximumDecodedStateBytes })).toString('utf8');
