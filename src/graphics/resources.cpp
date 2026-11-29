@@ -249,7 +249,10 @@ std::optional<ImagePixels> decodePngFromMemory(const void *data, std::size_t siz
     rows[y] = result.rgba.data() + size_t(y) * result.width * 4;
   png_read_image(png, rows.data());
   png_read_end(png, info);
+  // Premultiplied WebGL uploads use the tagged PNG's encoded colors.
+  if (transform.value) result.encodedRgba = result.rgba;
   transform.apply(result.rgba.data(), result.width * result.height);
+  if (result.encodedRgba == result.rgba) result.encodedRgba.clear();
   return std::move(result);
 }
 
@@ -941,6 +944,11 @@ std::optional<ImageInfo> ImageStore::installDecoded(
   if (!created) return std::nullopt;
   const std::size_t index = (created->handle & indexMask) - 1U;
   try {
+    if (!pixels.encodedRgba.empty() &&
+        !installPremultipliedPixels(slots_[index], std::move(pixels.encodedRgba), true)) {
+      destroySlot(index);
+      return std::nullopt;
+    }
     slots_[index].cacheKey = cacheKey;
     slots_[index].sourcePath = source.path();
     slots_[index].retainCpuPixels = retainCpuPixels;
@@ -961,6 +969,11 @@ std::optional<ImageInfo> ImageStore::installDecodedMemory(
   auto created = createDecoded(pixels);
   if (!created) return std::nullopt;
   const std::size_t index = (created->handle & indexMask) - 1U;
+  if (!pixels.encodedRgba.empty() &&
+      !installPremultipliedPixels(slots_[index], std::move(pixels.encodedRgba), true)) {
+    destroySlot(index);
+    return std::nullopt;
+  }
   // Memory images have no path to decode again after their load bytes are gone.
   slots_[index].retainCpuPixels = true;
   setCachedPixels(slots_[index], std::move(pixels));
@@ -1999,33 +2012,38 @@ std::optional<ImageInfo> ImageStore::lookupPremultiplied(ImageHandle handle,
       ? std::optional<ImagePixels>(*slot.cachedPixels)
       : readTexturePixels(*info, slot.storage);
     if (!pixels) return std::nullopt;
-    bool changed = false;
-    for (std::size_t offset = 0; offset < pixels->rgba.size(); offset += 4) {
-      const unsigned alpha = pixels->rgba[offset + 3];
-      for (std::size_t channel = 0; channel < 3; ++channel) {
-        auto& value = pixels->rgba[offset + channel];
-        const auto converted = static_cast<std::uint8_t>((value * alpha + 127) / 255);
-        changed |= converted != value;
-        value = converted;
-      }
-    }
-    if (!changed) {
-      slot.premultipliedTexture = slot.texture;
-    } else {
-      const auto texture = uploadTexture(info->width, info->height, pixels->rgba.data(), slot.storage);
-      if (!texture) return std::nullopt;
-      const auto bytes = static_cast<std::size_t>(info->width) * info->height * slot.storage.channels;
-      slot.premultipliedTexture = texture;
-      ++textureCreates_;
-      ++textureEpoch_;
-      textureUploadBytes_ += bytes;
-      gpuBytes_ += bytes;
-      peakGpuBytes_ = std::max(peakGpuBytes_, gpuBytes_);
-    }
+    if (!installPremultipliedPixels(slot, std::move(pixels->rgba), false)) return std::nullopt;
   }
   info->texture = slot.premultipliedTexture;
   info->premultiplied = true;
   return info;
+}
+
+bool ImageStore::installPremultipliedPixels(Slot& slot, std::vector<std::uint8_t> rgba,
+    bool changed) {
+  for (std::size_t offset = 0; offset < rgba.size(); offset += 4) {
+    const unsigned alpha = rgba[offset + 3];
+    for (std::size_t channel = 0; channel < 3; ++channel) {
+      auto& value = rgba[offset + channel];
+      const auto converted = static_cast<std::uint8_t>((value * alpha + 127) / 255);
+      changed |= converted != value;
+      value = converted;
+    }
+  }
+  if (!changed) {
+    slot.premultipliedTexture = slot.texture;
+  } else {
+    const auto texture = uploadTexture(slot.width, slot.height, rgba.data(), slot.storage);
+    if (!texture) return false;
+    const auto bytes = static_cast<std::size_t>(slot.width) * slot.height * slot.storage.channels;
+    slot.premultipliedTexture = texture;
+    ++textureCreates_;
+    ++textureEpoch_;
+    textureUploadBytes_ += bytes;
+    gpuBytes_ += bytes;
+    peakGpuBytes_ = std::max(peakGpuBytes_, gpuBytes_);
+  }
+  return true;
 }
 
 bool ImageStore::ensureMipmaps(ImageHandle handle, bool premultiplied) {
@@ -2398,6 +2416,40 @@ bool ImageStore::installPrepared(const std::filesystem::path& sourcePath,
   return true;
 }
 
+bool ImageStore::pngNeedsSeparateUpload(const ImageFileSource& source) {
+#ifdef PMJS_HAS_SKIA65
+  auto read = [&](std::size_t offset, std::span<std::uint8_t> bytes) {
+    if (offset > source.size_ || bytes.size() > source.size_ - offset) return false;
+    return pread(source.descriptor_, bytes.data(), bytes.size(), source.offset_ + offset) ==
+      static_cast<ssize_t>(bytes.size());
+  };
+  const std::size_t pngOffset = source.encryptionKey_ ? 16 : 0;
+  std::array<std::uint8_t, 8> header;
+  if (!read(pngOffset, header)) return false;
+  if (source.encryptionKey_) {
+    for (std::size_t i = 0; i < header.size(); ++i) header[i] ^= (*source.encryptionKey_)[i];
+  }
+  if (png_sig_cmp(header.data(), 0, header.size()) != 0) return false;
+  bool icc = false, chromaticities = false, gamma = false;
+  // IHDR has a fixed 13-byte payload. Color metadata precedes image data.
+  for (std::size_t offset = pngOffset + 33; read(offset, header);) {
+    const auto* type = header.data() + 4;
+    if (std::memcmp(type, "IDAT", 4) == 0) return icc || (chromaticities && gamma);
+    if (std::memcmp(type, "sRGB", 4) == 0) return false;
+    icc |= std::memcmp(type, "iCCP", 4) == 0;
+    chromaticities |= std::memcmp(type, "cHRM", 4) == 0;
+    gamma |= std::memcmp(type, "gAMA", 4) == 0;
+    const auto size = std::uint32_t(header[0]) << 24 | std::uint32_t(header[1]) << 16 |
+      std::uint32_t(header[2]) << 8 | header[3];
+    if (source.size_ - offset < 12 || size > source.size_ - offset - 12) break;
+    offset += 12 + size;
+  }
+#else
+  (void)source;
+#endif
+  return false;
+}
+
 std::shared_ptr<ImageStore::PreparedLoad> ImageStore::capturePrepared(
     const ImageFileSource& source, const std::string& tileSet) const {
   if (!tileSet.empty()) {
@@ -2420,6 +2472,8 @@ std::shared_ptr<ImageStore::PreparedLoad> ImageStore::capturePrepared(
     return nullptr;
   }
   if (!spec && found == preparedSources_.end()) return nullptr;
+  // Prepared pages contain Canvas colors and cannot restore the encoded WebGL samples.
+  if (pngNeedsSeparateUpload(source)) return nullptr;
   auto load = std::make_shared<PreparedLoad>();
   load->invalidations = preparationInvalidations_;
   load->failures = preparationFailures_; load->sourceName = source.path().string();

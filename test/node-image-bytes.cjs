@@ -5,6 +5,7 @@ const path = require('node:path');
 const native = require(path.resolve(process.argv[2]));
 const assert = require('node:assert/strict');
 const { png } = require('./helpers/png.cjs');
+const { spritePacket, drawPacket } = require('./helpers/sparse-palette.cjs');
 const { temporaryDirectory } = require('./helpers/temp.cjs');
 const root = path.resolve(process.argv[3]);
 native.initialize({gameRoot:root,assetRoot:'',width:640,height:480,windowTitle:'pmjs test'});
@@ -60,6 +61,12 @@ async function main() {
       native.canvas.clear(target.handle);
       native.canvas.drawImage(target.handle, image.handle, 0, 0, width, height, 0, 0, width, height, 1);
       assert.deepEqual(Array.from(native.canvas.readPixels(target.handle, 0, 0, width, height)), pixels, name);
+      if (name === 'icc-linear.png') {
+        const packet = spritePacket(native, image, { crop: [0, 0, 1, 1] });
+        packet.metadata[3] = 0xffffff;
+        packet.values[6] = 1;
+        assert.deepEqual([...drawPacket(native, packet).subarray(0, 4)], [128, 128, 128, 255]);
+      }
       native.images.release(image.handle);
     }
     if (name.endsWith('.png')) {

@@ -514,6 +514,8 @@ class ImageStore {
       return compressedBytes ? compressedBytes : static_cast<std::size_t>(width) * height * storage.channels;
     };
   };
+  static bool pngNeedsSeparateUpload(const ImageFileSource& source);
+  bool installPremultipliedPixels(Slot& slot, std::vector<std::uint8_t> rgba, bool changed);
   void setCachedPixels(const Slot& slot, std::optional<ImagePixels> pixels) const;
   std::shared_ptr<MemoryLedger> cpuMemory_ = std::make_shared<MemoryLedger>();
 

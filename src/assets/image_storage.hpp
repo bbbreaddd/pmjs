@@ -8,6 +8,7 @@ struct ImagePixels {
   int width = 0;
   int height = 0;
   std::vector<std::uint8_t> rgba;
+  std::vector<std::uint8_t> encodedRgba{};
 };
 
 struct ImageChannelStorage {
