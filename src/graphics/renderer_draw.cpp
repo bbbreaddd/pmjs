@@ -692,6 +692,7 @@ void Renderer::renderScene() {
   std::vector<DrawOperation> operations;
   std::size_t preparingFilterDepth = 0;
   std::array<const RenderCommand*, scene_packet::maxFilterDepth> preparingFilters{};
+  bool rootAlphaIsolation = false;
   std::array<float, 4> viewportMapping{1, 1, 0, 0};
   std::deque<RenderCommand> splitCommands;
   std::unordered_map<const RenderCommand*,std::array<float,4>> splitUvs;
@@ -765,7 +766,16 @@ void Renderer::renderScene() {
     const auto* inlineMatrix = hasFilterGroups ? inlineFilterMatrix[commandIndex] : nullptr;
     if (command.action != RenderCommand::Action::draw) {
       viewportMapping = {1, 1, 0, 0};
-      if (command.action == RenderCommand::Action::filterBegin) preparingFilters[preparingFilterDepth] = &command;
+      if (command.action == RenderCommand::Action::filterBegin) {
+        preparingFilters[preparingFilterDepth] = &command;
+        if (preparingFilterDepth == 0) {
+          rootAlphaIsolation = !offscreenRender_ && !command.customFilterPlan &&
+            command.filterKind == scene_packet::FilterKind::alpha &&
+            command.filterParameters[0] == 1.0F &&
+            command.blendMode == BlendMode::normal &&
+            command.filterResolution == 1.0F;
+        }
+      }
       if (command.action == RenderCommand::Action::filterEnd &&
           preparingFilterDepth > 0) --preparingFilterDepth;
       DrawOperation operation{};
@@ -849,7 +859,11 @@ void Renderer::renderScene() {
     const auto p1 = point(localWidth, 0, 1);
     const auto p2 = point(localWidth, localHeight, 2);
     const auto p3 = point(0, localHeight, 3);
-    if (preparingFilterDepth == 0 &&
+    const bool fullSceneRaster = preparingFilterDepth == 0 ||
+      (preparingFilterDepth == 1 && rootAlphaIsolation &&
+       (command.primitive == RenderCommand::Primitive::sprite ||
+        command.primitive == RenderCommand::Primitive::tilingSprite));
+    if (fullSceneRaster &&
         sceneProjection_ == std::array<float, 6>{1, 0, 0, 1, 0, 0}) {
       const bool left = p0[0] <= 0 && p1[0] <= 0 &&
                         p2[0] <= 0 && p3[0] <= 0;

@@ -185,3 +185,23 @@ native.scene.submit(native.scene.packetVersion, clearElisionMetadata, clearElisi
 native.renderFrame();
 const afterClearElision = native.render.stats();
 assert.equal(afterClearElision.clearRectsSkipped - afterMaskReuse.clearRectsSkipped, 2);
+
+const isolatedSprite = new Uint32Array([
+  6, 0xffffffff, 0, 0xffffff, 20, 0, 0,
+  1, 0xffffffff, image.handle, 0xffffff, 0, 0, 0,
+  ...end
+]);
+const isolatedValues = new Float32Array(stride * 3);
+for (let index = 0; index < 3; index++) {
+  isolatedValues.set([1, 0, 0, 1, 0, 0, 1], index * stride);
+}
+isolatedValues[7] = 1;
+isolatedValues.set([0, 0, 2, 2, 2, 2], stride + 9);
+for (const [left, expectedDraws] of [[32, 0], [31, 1]]) {
+  isolatedValues[stride + 4] = left;
+  const before = native.render.stats();
+  native.beginFrame();
+  native.scene.submit(native.scene.packetVersion, isolatedSprite, isolatedValues, 3);
+  native.renderFrame();
+  assert.equal(native.render.stats().spriteDrawCalls - before.spriteDrawCalls, expectedDraws);
+}

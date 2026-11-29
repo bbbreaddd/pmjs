@@ -733,18 +733,6 @@ async function runSession(input, diagnostics, setNative) {
     // Preparation input belongs to the host screen, not the guest's first step.
     native.input.snapshot();
     native.input.consumePressed();
-    diagnostics.stage('bootstrap');
-    try {
-      vm.runInThisContext(fs.readFileSync(options.bootstrap, 'utf8'), {
-        filename: options.bootstrap, displayErrors: true,
-      });
-    } finally {
-      dispatcher = globalThis.PMJS && globalThis.PMJS.tasks;
-    }
-    if (typeof globalThis.__pmjsTick !== 'function' ||
-        typeof globalThis.__pmjsRender !== 'function') {
-      throw new Error('bootstrap did not install __pmjsTick and __pmjsRender');
-    }
     removePromiseRejectionBridge = installPromiseRejectionBridge(hostProcess, {
       getTasks: () => dispatcher,
       reportUnhandled: (reason, promise, origin) => {
@@ -756,6 +744,26 @@ async function runSession(input, diagnostics, setNative) {
         globalThis.pmjsReportHandledPromiseRejection(promise, origin);
       }
     });
+
+    diagnostics.stage('bootstrap');
+    await new Promise((resolve, reject) => {
+      hostSetImmediate(() => {
+        try {
+          vm.runInThisContext(fs.readFileSync(options.bootstrap, 'utf8'), {
+            filename: options.bootstrap, displayErrors: true,
+          });
+          resolve();
+        } catch (error) {
+          reject(error);
+        } finally {
+          dispatcher = globalThis.PMJS && globalThis.PMJS.tasks;
+        }
+      });
+    });
+    if (typeof globalThis.__pmjsTick !== 'function' ||
+        typeof globalThis.__pmjsRender !== 'function') {
+      throw new Error('bootstrap did not install __pmjsTick and __pmjsRender');
+    }
 
     let startupError;
     if (globalThis.__pmjsStartup) globalThis.__pmjsStartup.then(preparationLifecycle.complete).catch(error => { startupError = error; });

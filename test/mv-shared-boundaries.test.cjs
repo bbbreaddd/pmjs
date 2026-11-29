@@ -12,7 +12,7 @@ function run(context, file) {
   vm.runInContext(fs.readFileSync(path.join(runtime, file), 'utf8'), context);
 }
 
-test('missing primary save recovers from backup without moving the primary during save', () => {
+test('a guest backup stays separate from the primary save', () => {
   const files = new Map([['file1.rpgsave.bak', 'old']]);
   let generation = 0;
   const storage = {
@@ -37,9 +37,10 @@ test('missing primary save recovers from backup without moving the primary durin
   const context = vm.createContext(sandbox);
   run(context, 'pmjs-mv/storage.js');
   vm.runInContext('installNativeStorageManager()', context);
-  assert.equal(manager.localFileExists(1), true);
-  assert.equal(manager.loadFromLocalFile(1), 'old');
+  assert.equal(manager.localFileExists(1), false);
+  assert.equal(manager.loadFromLocalFile(1), null);
   manager.saveToLocalFile(1, 'new');
+  assert.equal(manager.localFileExists(1), true);
   assert.equal(files.get('file1.rpgsave'), 'new');
   assert.equal(files.get('file1.rpgsave.bak'), 'old');
   assert.equal(manager.loadFromLocalFile(1), 'new');
