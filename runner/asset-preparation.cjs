@@ -145,7 +145,11 @@ async function decryptFile(file, output, key, extension, files, sourceSize) {
   if (!prefix.subarray(0, 16).equals(ENCRYPTED_HEADER)) throw new Error('invalid encrypted asset header');
   const body = prefix.subarray(16);
   for (let i = 0; i < 16; ++i) body[i] ^= key[i];
-  if (!mediaHeader(body, extension)) throw new Error('decrypted media signature does not match encryption settings');
+  if (!mediaHeader(body, extension)) {
+    const error = new Error('decrypted media signature does not match encryption settings');
+    if (extension === '.png') error.code = 'PMJS_IMAGE_DECODE';
+    throw error;
+  }
   async function* chunks() {
     yield body;
     yield* fs.createReadStream(file, { start: 32 });

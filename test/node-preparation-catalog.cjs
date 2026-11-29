@@ -144,6 +144,16 @@ async function run() {
   const encryptedWarm = await loadCatalog(options);
   assert.ok(encryptedWarm?.images.catalogHit);
   encryptedWarm.releaseCacheLease();
+  const badSignature = Buffer.from(encrypted);
+  badSignature[0] ^= 1;
+  fs.writeFileSync(path.join(gameRoot, encryptedSource), Buffer.concat([
+    Buffer.from('5250474d560000000003010000000000', 'hex'), badSignature ]));
+  const signatureFailure = await prepareGameAssets(options);
+  assert.equal(signatureFailure.images.failedFiles, 1);
+  assert.deepEqual(signatureFailure.images.ordinaryFailures[0].dependencies.map(item => item.source),
+    [encryptedSource, 'data/System.json']);
+  assert.equal(signatureFailure.catalogSaved, true);
+  signatureFailure.releaseCacheLease();
   const systemFile = path.join(gameRoot, 'data/System.json');
   const system = JSON.parse(fs.readFileSync(systemFile));
   fs.writeFileSync(systemFile, JSON.stringify({ ...system, gameTitle: 'changed' }));
