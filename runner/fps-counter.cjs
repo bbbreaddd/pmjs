@@ -1,7 +1,5 @@
 'use strict';
-const fs = require('node:fs');
-const path = require('node:path');
-const vm = require('node:vm');
+const { loadFallbackText } = require('./fallback-font.cjs');
 
 function createFpsCounter(native, globals = globalThis) {
   let canvas, fallbackText, start, frames = 0, steps = 0, firstSteps = 0;
@@ -33,10 +31,7 @@ function createFpsCounter(native, globals = globalThis) {
     start = now; frames = 0; firstSteps = steps;
     if (!canvas) {
       canvas = native.canvas.create(136, 56);
-      const scope = {};
-      const root = fs.existsSync(path.join(__dirname, 'js')) ? __dirname : path.resolve(__dirname, '..');
-      vm.runInNewContext(fs.readFileSync(path.join(root, 'js/pmjs-web/fallback-font.js'), 'utf8'), scope);
-      fallbackText = scope.PMJS.web.fallbackText;
+      fallbackText = loadFallbackText(__dirname);
     }
     native.canvas.clearRect(canvas.handle, 0, 0, 136, 56);
     native.canvas.fillRect(canvas.handle, 0, 0, 136, 56, 0x000000cc);

@@ -118,10 +118,7 @@ function createSettings({ native, fonts, storage }) {
     const overlay = native.runtime.settingsOverlay({ title, question, yes, no, rows, footer, selected, fonts, confirming, confirmYes });
     if (overlay.hasFont) { native.runtime.settingsPresent(true); dirty = false; return; }
     if (!fallbackText) {
-      const scope = {};
-      const root = fs.existsSync(path.join(__dirname, 'js')) ? __dirname : path.resolve(__dirname, '..');
-      vm.runInNewContext(fs.readFileSync(path.join(root, 'js/pmjs-web/fallback-font.js'), 'utf8'), scope);
-      fallbackText = scope.PMJS.web.fallbackText;
+      fallbackText = require('./fallback-font.cjs').loadFallbackText(__dirname);
     }
     const rasterWidth = overlay.width, rasterHeight = overlay.height;
     const pixels = native.canvas.readPixels(overlay.canvas, 0, 0, rasterWidth, rasterHeight);
