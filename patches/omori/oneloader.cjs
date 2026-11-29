@@ -86,7 +86,9 @@ function prepare(options) {
       try {
         for (const name of metadataFiles) layer.write(name, fs.readFileSync(path.join(prepared.root, name)));
         const overridden = new Map();
+        let entryCount = 0;
         for await (const entry of entries) {
+          ++entryCount;
           const key = logicalKey(entry.path);
           if (compatibility.watchedKeys.has(key)) {
             const decoded = files.decode(entry.path, entry.bytes);
@@ -113,7 +115,9 @@ function prepare(options) {
           : initialEvaluation;
         for (const [name, bytes] of evaluated.files) layer.write(name, bytes);
         const { root, changed, preparationIdentity } = layer.finish();
-        if (mountedRoot !== root || changed) {
+        if (mountedRoot === undefined && entryCount === 0) {
+          mountedRoot = root;
+        } else if (mountedRoot !== root || changed) {
           native.fs.mountReadOnlyOverlay(root);
           if (native.runtime.refreshAssets) await native.runtime.refreshAssets([root], { preparationIdentity, preparationAliases });
           mountedRoot = root;
