@@ -13,7 +13,8 @@ function createFpsCounter(native, globals = globalThis) {
   }
   function frame(enabled, now) {
     if (!enabled) { hide(); return; }
-    if (!sceneManager && typeof globals.SceneManager?.updateScene === 'function') {
+    if (typeof globals.SceneManager?.updateScene === 'function' &&
+        globals.SceneManager.updateScene !== countedUpdate) {
       sceneManager = globals.SceneManager;
       updateScene = sceneManager.updateScene;
       const original = updateScene;

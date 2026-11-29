@@ -106,3 +106,19 @@ test('engines without a scene update hook show unavailable logic and preserve la
   g.counter.dispose();
   assert.equal(g.globals.SceneManager.updateScene, replacement);
 });
+
+test('re-wraps SceneManager.updateScene when replaced by a later plugin', () => {
+  const f = fixture();
+  f.counter.frame(true, 0);
+  let replacedCalls = 0;
+  const replacement = () => { ++replacedCalls; };
+  f.globals.SceneManager.updateScene = replacement;
+  f.counter.frame(true, 100);
+  f.globals.SceneManager.updateScene();
+  f.globals.SceneManager.updateScene();
+  f.counter.frame(true, 500);
+  assert.equal(replacedCalls, 2);
+  f.expectLabels(['FPS 4.0', 'LOGIC 4.0']);
+  f.counter.dispose();
+  assert.equal(f.globals.SceneManager.updateScene, replacement);
+});
