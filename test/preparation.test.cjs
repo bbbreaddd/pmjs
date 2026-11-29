@@ -181,6 +181,20 @@ test('catalogs retain unchanged image decode failures and retry changed, removed
   assert.equal(warm.images.failedFiles, 2);
   warm.releaseCacheLease();
   assert.equal(attempts, 3, 'unchanged decode failures do not rerun preparation');
+  const relocated = path.join(path.dirname(f.gameRoot), 'relocated.png');
+  fs.copyFileSync(broken, relocated);
+  const originalResolve = assets.sourcePath;
+  assets.sourcePath = source => source === 'img/pictures/broken.png' ? relocated :
+    originalResolve ? originalResolve(source) : path.join(f.gameRoot, source);
+  const relocatedCatalog = await loadCatalog(options);
+  assert.ok(relocatedCatalog?.images.catalogHit, 'identical fallback dependencies can move between layers');
+  assert.equal(relocatedCatalog.images.ordinaryFailures.find(item => item.source.endsWith('/broken.png')).dependencies[0].file,
+    relocated);
+  relocatedCatalog.releaseCacheLease();
+  fs.appendFileSync(relocated, 'changed');
+  assert.equal(await loadCatalog(options), null, 'different bytes at the relocated path invalidate the fallback');
+  if (originalResolve) assets.sourcePath = originalResolve;
+  else delete assets.sourcePath;
   const stat = fs.statSync(broken);
   fs.utimesSync(broken, stat.atime, new Date(stat.mtimeMs + 1000));
   const metadataOnly = await loadCatalog(options);
@@ -253,6 +267,13 @@ test('startup catalogs survive unrelated runner edits and explain incompatible v
 
   const filename = path.join(cold.root, 'startup-catalog.json');
   const record = JSON.parse(fs.readFileSync(filename, 'utf8'));
+  fs.writeFileSync(filename, JSON.stringify(record, null, 2));
+  const formatted = await loadUpdatedCatalog(options);
+  assert.ok(formatted?.images.catalogHit);
+  formatted.releaseCacheLease();
+  fs.writeFileSync(filename, JSON.stringify({ ...record, data: { ...record.data, imageSettingsHash: 'changed' } }));
+  assert.equal(await loadUpdatedCatalog(options), null);
+  assert.ok(f.warnings.at(-1).includes('catalog checksum mismatch'));
   record.version = 1;
   record.data.signature = '0'.repeat(64);
   record.checksum = hash(JSON.stringify(record.data));

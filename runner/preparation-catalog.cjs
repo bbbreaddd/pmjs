@@ -10,12 +10,26 @@ const { createInvalidators, installationReport } = require('./preparation-state.
 const { discoverAdapterProcessors, discoverBundledProcessors, loadProcessor, selectedOutputs } = require('./port-preparation.cjs');
 const { CACHE_VERSION, PROCESSOR_IDENTITY } = require('./asset-preparation.cjs');
 const { COMPILER_VERSION } = require('./map-demand.cjs');
-const { fileIdentity, fileIdentityMatches } = require('./preparation-files.cjs');
+const { fileIdentity, fileIdentityMatches, isFuseFilesystem } = require('./preparation-files.cjs');
 
 // Bump when catalog contents or preparation decisions change incompatibly.
 const CATALOG_VERSION = 8;
 
 const hash = value => crypto.createHash('sha256').update(value).digest('hex');
+const catalogHeader = checksum => `{"version":${CATALOG_VERSION},"checksum":"${checksum}","data":`;
+
+function readCatalogData(contents) {
+  const header = /^\{"version":(\d+),"checksum":"([a-f0-9]{64})","data":/.exec(contents);
+  if (header && Number(header[1]) === CATALOG_VERSION && contents.endsWith('}')) {
+    const serialized = contents.slice(header[0].length, -1);
+    if (hash(serialized) === header[2]) return JSON.parse(serialized);
+  }
+  const record = JSON.parse(contents);
+  if (record.version !== CATALOG_VERSION) throw new Error('catalog format version changed');
+  if (record.checksum !== hash(JSON.stringify(record.data))) throw new Error('catalog checksum mismatch');
+  return record.data;
+}
+
 const catalogName = options => options.preparationIdentity ? 'startup-catalog-' + options.preparationIdentity + '.json' : 'startup-catalog.json';
 const rebuildMarker = 'runtime-settings/rebuild-assets';
 const processorDiscovery = options => options.portDescriptors?.length ? [] :
@@ -79,14 +93,30 @@ async function mapDependencies(options, session) {
   };
   return result;
 }
-async function rebindSource(options, entry, expectedHash) {
-  const assets = options.native.assets;
+function nativeInodeDrift(previous, current, filesystemTypes) {
+  const pattern = /^(.*):(\d+):\d+:((?:\d+:){4}\d+)$/s;
+  const before = pattern.exec(previous), after = pattern.exec(current);
+  return before && after && before[1] === after[1] && before[2] === after[2] && before[3] === after[3] &&
+    isFuseFilesystem(BigInt(after[2]), after[1], filesystemTypes);
+}
+
+async function rebindSource(assets, entry, expectedHash, verified, filesystemTypes) {
   const current = assets.sourceIdentity?.(entry.source);
   if (current === undefined || current === entry.sourceIdentity) return;
+  if (!/^[a-f0-9]{64}$/.test(expectedHash || '')) throw new Error('missing source rebind checksum');
+  // Keep the old identity so native readers verify the bytes when the source is first used.
+  if (current && nativeInodeDrift(entry.sourceIdentity, current, filesystemTypes)) return;
   const file = assets.sourcePath(entry.source);
-  if (!file || !/^[a-f0-9]{64}$/.test(expectedHash || '')) throw new Error('missing source rebind checksum');
-  if (await hashFile(file) !== expectedHash || assets.sourceIdentity(entry.source) !== current)
-    throw new Error('catalog source changed: ' + entry.source);
+  if (!file) throw new Error('missing source rebind file: ' + entry.source);
+  const key = file + '\0' + current;
+  let actualHash = verified.get(key);
+  if (actualHash === undefined) {
+    actualHash = await hashFile(file);
+    if (assets.sourceIdentity(entry.source) !== current || assets.sourcePath(entry.source) !== file)
+      throw new Error('catalog source changed: ' + entry.source);
+    verified.set(key, actualHash);
+  }
+  if (actualHash !== expectedHash) throw new Error('catalog source changed: ' + entry.source);
   entry.sourceIdentity = current;
 }
 
@@ -159,7 +189,7 @@ async function saveCatalog(options, session, result) {
   const filename = path.join(session.root, catalogName(options));
   const temporary = filename + '.stage-' + crypto.randomBytes(6).toString('hex');
   try {
-    const contents = JSON.stringify({ version: CATALOG_VERSION, checksum: hash(serialized), data });
+    const contents = catalogHeader(hash(serialized)) + serialized + '}';
     if (Buffer.byteLength(contents) > 48 * 1024 * 1024) return skip('catalog exceeds the memory budget');
     await fsp.writeFile(temporary, contents, { flag: 'wx' });
     await fsp.rename(temporary, filename);
@@ -191,12 +221,17 @@ async function loadCatalog(options) {
     }
     const invalidations = await fsp.readdir(path.join(root, 'invalidations')).catch(error => error.code === 'ENOENT' ? [] : Promise.reject(error));
     if (invalidations.some(name => /^[a-f0-9]{64}\.json$/.test(name))) throw new Error('pending asset invalidation');
+    const started = performance.now(), timings = {};
+    let phaseStarted = started;
+    const finishPhase = name => {
+      const now = performance.now();
+      timings[name] = Number((now - phaseStarted).toFixed(1));
+      phaseStarted = now;
+    };
     const filename = path.join(root, catalogName(options));
     if ((await fsp.stat(filename)).size > 48 * 1024 * 1024) throw new Error('catalog exceeds the memory budget');
-    const record = JSON.parse(await fsp.readFile(filename, 'utf8'));
-    const data = record.data;
-    if (record.version !== CATALOG_VERSION) throw new Error('catalog format version changed');
-    if (record.checksum !== hash(JSON.stringify(data))) throw new Error('catalog checksum mismatch');
+    const data = readCatalogData(await fsp.readFile(filename, 'utf8'));
+    finishPhase('readAndChecksum');
     const expected = signature(options);
     if (!data.signature || typeof data.signature !== 'object') throw new Error('missing catalog signature');
     const changed = [...new Set([...Object.keys(data.signature), ...Object.keys(expected)])]
@@ -253,14 +288,17 @@ async function loadCatalog(options) {
     if (packed === null || packed.damagedPacks?.length || data.packedImages !== (packed.size > 0)) throw new Error('packed image catalog changed');
     const releaseLease = await adoptInstalledLease(native.assets, root, data.keys);
     const relocated = JSON.stringify(data.sourceRoots) !== JSON.stringify(options.sourceRoots || []);
+    const verifiedSources = new Map();
+    const rebind = (entry, hash) => rebindSource(native.assets, entry, hash, verifiedSources, filesystemTypes);
     for (const entry of relocated ? data.derived : []) {
-      await rebindSource(options, entry, entry.sourceHash);
+      await rebind(entry, entry.sourceHash);
       const settings = { source: 'data/System.json', sourceIdentity: entry.settingsIdentity };
-      await rebindSource(options, settings, entry.settingsHash);
+      await rebind(settings, entry.settingsHash);
       entry.settingsIdentity = settings.sourceIdentity;
     }
     const derived = installationReport(await native.assets.installDerivedCatalog(data.derived, false, true), 'derived catalog');
     if (derived.rejected.length || derived.accepted.length !== data.derived.length) throw new Error('derived catalog rejected');
+    finishPhase('discoveryAndDerived');
     let needsPort = false;
     try {
       for (const [file, expected] of Object.entries(data.processorHashes))
@@ -318,34 +356,62 @@ async function loadCatalog(options) {
       for (const dependency of failure.dependencies) {
         if (!dependency || !['source', 'file', 'identity', 'hash'].every(key => typeof dependency[key] === 'string') ||
             !/^[a-f0-9]{64}$/.test(dependency.hash)) throw new Error('invalid ordinary failure dependency');
-        const file = native.assets.sourcePath ? native.assets.sourcePath(dependency.source) : path.join(gameRoot, dependency.source);
-        if (file !== dependency.file)
-          throw new Error('previously unprocessable source changed: ' + failure.source);
+        const resolve = () => native.assets.sourcePath
+          ? native.assets.sourcePath(dependency.source) : path.join(gameRoot, dependency.source);
+        const file = resolve();
+        const changed = () => new Error('previously unprocessable source changed: ' + failure.source +
+          ' (dependency: ' + dependency.source + ')');
+        if (!file) throw changed();
         const stat = await fsp.stat(file, { bigint: true });
-        if (!fileIdentityMatches(dependency.identity, stat, file, filesystemTypes)) {
+        if (file !== dependency.file || !fileIdentityMatches(dependency.identity, stat, file, filesystemTypes)) {
           const current = fileIdentity(stat);
-          if (await hashFile(file) !== dependency.hash || fileIdentity(await fsp.stat(file, { bigint: true })) !== current)
-            throw new Error('previously unprocessable source changed: ' + failure.source);
+          if (await hashFile(file) !== dependency.hash || fileIdentity(await fsp.stat(file, { bigint: true })) !== current ||
+              resolve() !== file) throw changed();
+          dependency.file = file;
+          dependency.identity = current;
         }
       }
     }
-    for (const entry of relocated ? [...data.entries, ...data.storage] : []) await rebindSource(options, entry, entry.backingHash);
+    finishPhase('dependencies');
+    for (const entry of relocated ? [...data.entries, ...data.storage] : []) await rebind(entry, entry.backingHash);
+    finishPhase('imageRebind');
     const images = installationReport(await native.assets.installPreparedCatalog(data.entries, false, true), 'image catalog');
     if (images.rejected.length || images.accepted.length !== data.entries.length) throw new Error('image catalog rejected');
+    finishPhase('preparedImageInstall');
+    if (images.timings) timings.preparedImageNative = images.timings;
     if (native.assets.installImageStorage) {
       const storage = installationReport(await native.assets.installImageStorage(data.storage, true), 'image storage');
       if (storage.rejected.length || storage.accepted.length !== data.storage.length) throw new Error('storage catalog rejected');
     }
-    if (native.media?.installAudioViews) {
-      const audio = installationReport(native.media.installAudioViews(data.audio, true), 'audio views');
+    finishPhase('imageStorageInstall');
+    const installAudioCatalog = native.media?.installAudioViewCatalog || native.media?.installAudioViews;
+    if (installAudioCatalog) {
+      const audio = installationReport(installAudioCatalog.call(native.media, data.audio, true), 'audio views');
       if (audio.rejected.length || audio.accepted.length !== data.audio.length) throw new Error('audio catalog rejected');
+      if (audio.timings) timings.audioViewNative = audio.timings;
     }
+    finishPhase('audioViewInstall');
     if (options.maps && !needsMaps) {
-      for (const entry of relocated ? data.tiles : []) for (const source of entry.descriptor.sources) await rebindSource(options, source, source.backingHash || source.sourceHash);
+      const bindings = new Map();
+      for (const entry of relocated ? data.tiles : []) for (const source of entry.descriptor.sources) {
+        const expectedHash = source.backingHash || source.sourceHash;
+        const key = JSON.stringify([source.source, source.sourceIdentity, expectedHash]);
+        const binding = bindings.get(key);
+        if (binding) binding.sources.push(source);
+        else bindings.set(key, { expectedHash, sources: [source] });
+      }
+      for (const { expectedHash, sources } of bindings.values()) {
+        await rebind(sources[0], expectedHash);
+        for (const source of sources.slice(1)) source.sourceIdentity = sources[0].sourceIdentity;
+      }
+      finishPhase('tileRebind');
       const tiles = installationReport(await native.assets.installTileSetCatalog(data.tiles, false, true), 'tile catalog');
       if (tiles.rejected.length || tiles.accepted.length !== data.tiles.length) throw new Error('tile catalog rejected');
       native.assets.preparedMapIndex = data.mapIndex;
+      finishPhase('tileInstall');
     }
+    info('[pmjs] startup catalog timing duration_ms=' + (performance.now() - started).toFixed(1) +
+      ' phases=' + JSON.stringify(timings));
     const lease = releaseLease;
     const imageFailures = data.ordinaryFailures.filter(item => !item.id || item.id.startsWith('image:'));
     return { needsPreparation: needsMaps || needsPort, needsMaps, needsPort,

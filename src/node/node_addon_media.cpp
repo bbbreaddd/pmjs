@@ -315,7 +315,7 @@ std::optional<std::string> audioViewPath(const std::string& input) {
   return key.starts_with("audio/") ? std::optional{key} : std::nullopt;
 }
 
-napi_value installAudioViews(napi_env env, napi_callback_info info) try {
+napi_value installAudioViewsImpl(napi_env env, napi_callback_info info, bool catalog) try {
   const auto args = arguments(env, info, 2);
   const bool detailed = args.size() > 1 && asBoolean(env, args[1]);
   PreparationInstallReport report;
@@ -324,6 +324,7 @@ napi_value installAudioViews(napi_env env, napi_callback_info info) try {
   check(env, napi_get_array_length(env, args.at(0), &count), "audio views must be an array");
   if (count > 100000) throw std::runtime_error("too many audio views");
   std::unordered_map<std::string, AudioView> views;
+  std::chrono::duration<double, std::milli> sourceResolution{}, headerValidation{};
   for (std::uint32_t i = 0; i < count; ++i) {
     napi_value entry;
     check(env, napi_get_element(env, args[0], i, &entry), "invalid audio view");
@@ -340,19 +341,36 @@ napi_value installAudioViews(napi_env env, napi_callback_info info) try {
       throw std::runtime_error("invalid audio encryption key");
     };
     for (std::size_t j = 0; j < key.size(); ++j) key[j] = static_cast<std::uint8_t>(digit(hex[j * 2]) * 16 + digit(hex[j * 2 + 1]));
-    const auto file = value.vfs.resolve(*source);
-    if (!file) { report.rejected.emplace_back(*source, "missing source"); continue; }
-    try { EncryptedAudioFile checked(*file, key); }
-    catch (const std::exception& error) { report.rejected.emplace_back(*source, error.what()); continue; }
+    if (!catalog) {
+      const auto resolutionStarted = Clock::now();
+      const auto file = value.vfs.resolve(*source);
+      sourceResolution += Clock::now() - resolutionStarted;
+      if (!file) { report.rejected.emplace_back(*source, "missing source"); continue; }
+      const auto validationStarted = Clock::now();
+      try { EncryptedAudioFile checked(*file, key); }
+      catch (const std::exception& error) { report.rejected.emplace_back(*source, error.what()); continue; }
+      headerValidation += Clock::now() - validationStarted;
+    }
     if (!views.emplace(*logical, AudioView{*source, key}).second)
       throw std::runtime_error("duplicate audio view");
     report.accepted.push_back(*source);
   }
   value.audioViews = std::move(views);
-  return detailed ? report.result(env) : number(env, value.audioViews.size());
+  if (!detailed) return number(env, value.audioViews.size());
+  auto result = report.result(env);
+  napi_value timings;
+  check(env, napi_create_object(env, &timings), "cannot create audio view timings");
+  check(env, napi_set_named_property(env, timings, "entries", number(env, count)), "cannot set audio entry count");
+  check(env, napi_set_named_property(env, timings, "sourceResolutionMs", number(env, sourceResolution.count())), "cannot set source resolution time");
+  check(env, napi_set_named_property(env, timings, "headerValidationMs", number(env, headerValidation.count())), "cannot set header validation time");
+  check(env, napi_set_named_property(env, result, "timings", timings), "cannot set audio view timings");
+  return result;
 } catch (const std::exception& error) {
   napi_throw_error(env, nullptr, error.what()); return nullptr;
 }
+
+napi_value installAudioViews(napi_env env, napi_callback_info info) { return installAudioViewsImpl(env, info, false); }
+napi_value installAudioViewCatalog(napi_env env, napi_callback_info info) { return installAudioViewsImpl(env, info, true); }
 
 napi_value loadAudioView(napi_env env, napi_callback_info info) try {
   const auto args = arguments(env, info, 2);
@@ -765,6 +783,7 @@ void registerMediaBindings(napi_env env, napi_value exports) {
   napi_value media = moduleObject(env);
   method(env, media, "loadAudio", loadAudio);
   method(env, media, "installAudioViews", installAudioViews);
+  method(env, media, "installAudioViewCatalog", installAudioViewCatalog);
   method(env, media, "loadAudioView", loadAudioView);
   method(env, media, "audioStats", audioStats);
   method(env, media, "loadAudioBytes", loadAudioBytes);

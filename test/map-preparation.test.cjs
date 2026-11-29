@@ -864,14 +864,20 @@ for (const encrypted of [false, true]) test('catalog rebinds relocated tile sour
     backing = Buffer.concat([Buffer.from('5250474d560000000003010000000000', 'hex'), tileBytes]);
     fs.unlinkSync(originalResolve('img/tilesets/B.png'));
   }
-  let mounted;
+  const sharedTile = originalResolve('img/tilesets/C.png');
+  fs.writeFileSync(path.join(f.gameRoot, 'data/Map002.json'), JSON.stringify({ ...f.map, events: [null] }));
+  let mounted, drift = false;
   native.assets.sourcePath = source => {
     const file = mounted && path.join(mounted, source);
     return file && fs.existsSync(file) ? file : originalResolve(source);
   };
   native.assets.sourceIdentity = source => {
     const file = native.assets.sourcePath(source);
-    return file ? crypto.createHash('sha256').update(file).update(fs.readFileSync(file)).digest('hex') : null;
+    if (!file) return null;
+    const stat = fs.statSync(file, { bigint: true });
+    return [file, stat.dev, stat.ino + (drift && file === sharedTile ? 1n : 0n), stat.size,
+      stat.mtimeNs / 1000000000n, stat.mtimeNs % 1000000000n,
+      stat.ctimeNs / 1000000000n, stat.ctimeNs % 1000000000n].join(':');
   };
   native.fs.readBytes = source => {
     const file = native.assets.sourcePath(source); return file ? fs.readFileSync(file) : null;
@@ -888,8 +894,12 @@ for (const encrypted of [false, true]) test('catalog rebinds relocated tile sour
     return install(entries);
   };
   native.assets.installTileSetCatalog = entries => {
-    for (const entry of entries) for (const source of entry.descriptor.sources)
-      assert.equal(source.sourceIdentity, native.assets.sourceIdentity(source.source));
+    for (const entry of entries) for (const source of entry.descriptor.sources) {
+      if (drift && source.source === 'img/tilesets/C.png') {
+        const current = native.assets.sourceIdentity(source.source);
+        assert.notEqual(source.sourceIdentity, current, 'native first-use checksum must remain enabled');
+      } else assert.equal(source.sourceIdentity, native.assets.sourceIdentity(source.source));
+    }
     return install(entries);
   };
   const publish = (name, script = '// plugin') => {
@@ -908,8 +918,18 @@ for (const encrypted of [false, true]) test('catalog rebinds relocated tile sour
   assert.equal(first.catalogSaved, true);
   const jobs = f.jobs;
   const options = publish('random-two');
+  t.mock.method(fs, 'statfsSync', () => ({ type: 0x65735546 }));
+  const reads = t.mock.method(fs, 'createReadStream');
+  const identities = t.mock.method(native.assets, 'sourceIdentity');
+  drift = true;
   const warm = await loadCatalog(options);
+  drift = false;
+  assert.equal(reads.mock.calls.filter(call => call.arguments[0] === path.join(mounted, tile)).length, 1);
+  assert.equal(reads.mock.calls.filter(call => call.arguments[0] === sharedTile).length, 0);
   assert.ok(warm);
+  assert.equal(warm.maps.entries.length, 2);
+  assert.equal(identities.mock.calls.filter(call => call.arguments[0] === 'img/tilesets/C.png').length,
+    3, 'one source identity capture during catalog rebinding plus two fixture installation checks');
   assert.equal(warm.needsPreparation, false);
   assert.equal(f.jobs, jobs);
   const changedOptions = publish('random-three', '// changed plugin');
@@ -919,7 +939,7 @@ for (const encrypted of [false, true]) test('catalog rebinds relocated tile sour
   const repaired = await prepareGameAssets({ ...changedOptions, reuse: changed });
   assert.equal(repaired.catalogSaved, true);
   assert.equal(repaired.images.catalogHit, true, 'map invalidation preserves image preparation');
-  assert.equal(repaired.maps.compilationHits, 1, 'plugin invalidation preserves compiled map demand');
+  assert.equal(repaired.maps.compilationHits, 2, 'plugin invalidation preserves compiled map demand');
   assert.equal(f.jobs, jobs, 'plugin changes with unchanged demand reuse encoded tiles');
   const after = await loadCatalog(changedOptions);
   assert.equal(after.needsPreparation, false);

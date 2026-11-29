@@ -19,12 +19,16 @@ function fileIdentityMatches(expected, stat, file, filesystemTypes = new Map()) 
   const before = expected.split(':');
   const after = actual.split(':');
   if (before.length !== 6 || before.some((value, index) => index !== 1 && value !== after[index])) return false;
-  if (!filesystemTypes.has(stat.dev)) {
+  return isFuseFilesystem(stat.dev, file, filesystemTypes);
+}
+
+function isFuseFilesystem(device, file, filesystemTypes) {
+  if (!filesystemTypes.has(device)) {
     let type;
     try { type = fs.statfsSync(file).type; } catch (_) { type = null; }
-    filesystemTypes.set(stat.dev, type);
+    filesystemTypes.set(device, type);
   }
-  return filesystemTypes.get(stat.dev) === FUSE_SUPER_MAGIC;
+  return filesystemTypes.get(device) === FUSE_SUPER_MAGIC;
 }
 
 async function writeJson(file, value, flush = true) {
@@ -273,4 +277,4 @@ async function preparationFiles(session, verifyHashes = false) {
 
 }
 
-module.exports = { preparationFiles, writeJson, fileIdentity, fileIdentityMatches };
+module.exports = { preparationFiles, writeJson, fileIdentity, fileIdentityMatches, isFuseFilesystem };

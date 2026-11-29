@@ -3,6 +3,7 @@
 #include "node_addon_internal.hpp"
 #include "assets/asset_processor.hpp"
 #include <cmath>
+#include <chrono>
 #include <span>
 
 namespace pmjs::addon {
@@ -760,15 +761,21 @@ napi_value installPreparedAssetsImpl(napi_env env, napi_callback_info info, bool
   if (count > 100000) throw std::runtime_error("too many prepared image entries");
   value.images.clearPreparedIndex();
   std::uint32_t installed = 0;
+  using Clock = std::chrono::steady_clock;
+  std::chrono::duration<double, std::milli> sourceResolution{}, conversion{}, validation{};
   std::uint32_t missingSource = 0, changedSource = 0, missingPage = 0, invalidEntry = 0;
   for (std::uint32_t i = 0; i < count; ++i) {
     std::string identifier = std::to_string(i);
     try {
+      const auto conversionStarted = Clock::now();
       const auto before = installed;
       napi_value entry; check(env, napi_get_element(env, args[0], i, &entry), "invalid prepared entry");
       const auto sourceName = asString(env, property(env, entry, "source"));
       identifier = sourceName;
+      const auto resolutionStarted = Clock::now();
       const auto path = value.vfs.resolve(sourceName);
+      const auto resolutionElapsed = Clock::now() - resolutionStarted;
+      sourceResolution += resolutionElapsed;
       if (!path) { ++missingSource; report.rejected.emplace_back(identifier, "missing source"); continue; }
       const auto directory = std::filesystem::path(asString(env, property(env, entry, "directory")));
       if (!directory.is_absolute()) throw std::runtime_error("prepared directory must be absolute");
@@ -870,7 +877,12 @@ napi_value installPreparedAssetsImpl(napi_env env, napi_callback_info info, bool
       std::vector<std::filesystem::path> pagePaths;
       pagePaths.reserve(descriptor.pages.size());
       for (const auto& page : descriptor.pages) pagePaths.push_back(directory / page.path);
-      if (value.images.installPrepared(*path, directory, std::move(descriptor), identity, catalog ? &identities : nullptr, capture ? &captured : nullptr, backingHash, hashedPages ? &pageHashes : nullptr, textureHash)) {
+      const auto validationStarted = Clock::now();
+      conversion += validationStarted - conversionStarted - resolutionElapsed;
+      const auto accepted = value.images.installPrepared(*path, directory, std::move(descriptor), identity,
+        catalog ? &identities : nullptr, capture ? &captured : nullptr, backingHash, hashedPages ? &pageHashes : nullptr, textureHash);
+      validation += Clock::now() - validationStarted;
+      if (accepted) {
         ++installed;
         if (capture) {
           napi_value list; check(env, napi_create_array_with_length(env, captured.size(), &list), "cannot create identities");
@@ -897,7 +909,15 @@ napi_value installPreparedAssetsImpl(napi_env env, napi_callback_info info, bool
     Log(LogLevel::Warning) << "[pmjs] prepared install failures missing_source=" << missingSource
       << " changed_source=" << changedSource << " missing_page=" << missingPage
       << " invalid_entry=" << invalidEntry << '\n';
-  return detailed ? report.result(env) : number(env, installed);
+  if (!detailed) return number(env, installed);
+  auto result = report.result(env);
+  napi_value timings;
+  check(env, napi_create_object(env, &timings), "cannot create image installation timings");
+  check(env, napi_set_named_property(env, timings, "sourceResolutionMs", number(env, sourceResolution.count())), "cannot set source resolution time");
+  check(env, napi_set_named_property(env, timings, "conversionMs", number(env, conversion.count())), "cannot set conversion time");
+  check(env, napi_set_named_property(env, timings, "validationMs", number(env, validation.count())), "cannot set validation time");
+  check(env, napi_set_named_property(env, result, "timings", timings), "cannot set image installation timings");
+  return result;
 } catch (const std::exception& error) {
   napi_throw_error(env, nullptr, error.what()); return nullptr;
 }
