@@ -30,6 +30,7 @@
 #include <cstring>
 #include <memory>
 #include <list>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -40,17 +41,57 @@ struct GlyphMetrics {
   SkScalar width;
   SkRect bounds;
 };
-struct Face {
+struct SharedFace {
   sk_sp<SkTypeface> typeface;
   hb_face_t* face = nullptr;
   hb_font_t* shapingParent = nullptr;
-  pmjs_skia65_style metricStyle{};
-  std::unordered_map<uint16_t, GlyphMetrics> metrics;
-  ~Face() {
+  ~SharedFace() {
     if (shapingParent) hb_font_destroy(shapingParent);
     if (face) hb_face_destroy(face);
   }
 };
+struct Face {
+  std::shared_ptr<SharedFace> shared;
+  pmjs_skia65_style metricStyle{};
+  std::unordered_map<uint16_t, GlyphMetrics> metrics;
+  SkTypeface* typeface() const { return shared->typeface.get(); }
+  hb_face_t* hbFace() const { return shared->face; }
+  hb_font_t* shapingParent() const { return shared->shapingParent; }
+};
+std::mutex sharedFaceMutex;
+std::unordered_map<std::string, std::weak_ptr<SharedFace>> sharedFaces;
+
+std::shared_ptr<SharedFace> openSharedFace(const char* filename) {
+  if (!filename || !*filename) return nullptr;
+  const std::string key(filename);
+  std::lock_guard<std::mutex> lock(sharedFaceMutex);
+  if (auto it = sharedFaces.find(key); it != sharedFaces.end()) {
+    if (auto existing = it->second.lock()) return existing;
+  }
+  static sk_sp<SkFontMgr> manager = SkFontMgr_New_Custom_Empty();
+  auto typeface = manager->makeFromFile(filename);
+  if (!typeface) return nullptr;
+  auto shared = std::make_shared<SharedFace>();
+  shared->typeface = std::move(typeface);
+  shared->face = hb_face_create_for_tables(
+    [](hb_face_t*, hb_tag_t tag, void* userData) -> hb_blob_t* {
+      auto* tf = static_cast<SkTypeface*>(userData);
+      const size_t size = tf->getTableSize(tag);
+      if (!size) return nullptr;
+      auto* buffer = static_cast<char*>(malloc(size));
+      if (!buffer) return nullptr;
+      if (tf->getTableData(tag, 0, size, buffer) != size) {
+        free(buffer);
+        return nullptr;
+      }
+      return hb_blob_create(buffer, static_cast<unsigned int>(size), HB_MEMORY_MODE_WRITABLE, buffer, free);
+    },
+    shared->typeface.get(), nullptr);
+  shared->shapingParent = hb_font_create(shared->face);
+  hb_ot_font_set_funcs(shared->shapingParent);
+  sharedFaces[key] = shared;
+  return shared;
+}
 struct Run {
   sk_sp<SkTextBlob> blob;
   pmjs_skia65_metrics metrics{};
@@ -76,16 +117,6 @@ struct pmjs_skia65_font {
 };
 
 namespace {
-hb_blob_t* table(hb_face_t*, hb_tag_t tag, void* data) {
-  auto* typeface = static_cast<SkTypeface*>(data);
-  const size_t size = typeface->getTableSize(tag);
-  if (!size) return hb_blob_get_empty();
-  auto* bytes = new char[size];
-  typeface->getTableData(tag, 0, size, bytes);
-  return hb_blob_create(bytes, size, HB_MEMORY_MODE_WRITABLE, bytes,
-    [](void* value) { delete[] static_cast<char*>(value); });
-}
-
 bool sameFontStyle(const pmjs_skia65_style& a, const pmjs_skia65_style& b) {
   return a.size == b.size && a.bold == b.bold && a.italic == b.italic &&
     a.hinting == b.hinting && a.auto_hint == b.auto_hint;
@@ -109,7 +140,7 @@ GlyphMetrics glyphMetrics(MetricContext& context, uint16_t id) {
 
 SkPaint fontPaint(Face& font, const pmjs_skia65_style& style) {
   SkPaint paint;
-  paint.setTypeface(font.typeface);
+  paint.setTypeface(font.shared->typeface);
   paint.setTextEncoding(SkPaint::kGlyphID_TextEncoding);
   paint.setTextSize(style.size);
   paint.setAntiAlias(true);
@@ -196,7 +227,7 @@ Run layout(pmjs_skia65_font* font, const std::string& text, const pmjs_skia65_st
     }
     paints.push_back(fontPaint(face, style));
     contexts.push_back({&paints.back(), &face, 128 / font->faces.size()});
-    auto* shapedFont = hb_font_create_sub_font(face.shapingParent);
+    auto* shapedFont = hb_font_create_sub_font(face.shapingParent());
     hb_font_set_funcs(shapedFont, funcs.get(), &contexts.back(), nullptr);
     const int scale = static_cast<int>(style.size * 65536.0f);
     hb_font_set_scale(shapedFont, scale, scale);
@@ -747,17 +778,12 @@ const char* pmjs_skia65_identity() {
 
 pmjs_skia65_font* pmjs_skia65_font_open_many(const char* const* filenames, size_t count) try {
   if (!filenames || !count || count > 64) return nullptr;
-  auto manager = SkFontMgr_New_Custom_Empty();
   auto font = std::make_unique<pmjs_skia65_font>();
   for (size_t i = 0; i < count; ++i) {
-    if (!filenames[i]) continue;
-    auto typeface = manager->makeFromFile(filenames[i]);
-    if (!typeface) continue;
+    auto shared = openSharedFace(filenames[i]);
+    if (!shared) continue;
     auto face = std::make_unique<Face>();
-    face->typeface = std::move(typeface);
-    face->face = hb_face_create_for_tables(table, face->typeface.get(), nullptr);
-    face->shapingParent = hb_font_create(face->face);
-    hb_ot_font_set_funcs(face->shapingParent);
+    face->shared = std::move(shared);
     font->faces.push_back(std::move(face));
   }
   return font->faces.empty() ? nullptr : font.release();
