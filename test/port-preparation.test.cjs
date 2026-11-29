@@ -79,6 +79,21 @@ async function run(f, descriptors, extra = {}) {
   return result;
 }
 
+test('a processor decline is discarded if the source changes during generation', async () => {
+  const f = fixture();
+  f.writeSources('active-input', 'declined-input');
+  fs.writeFileSync(f.processor, PROCESSOR_TEXT.replace('generate() { return null; }',
+    `generate() {
+      require('node:fs').appendFileSync(${JSON.stringify(f.source(DECLINED_SOURCE))}, 'changed');
+      return null;
+    }`));
+  const descriptors = buildPortPreparation({ gameRoot: f.game, bundleRoot: f.bundle, processors: [f.processor] });
+  const result = await run(f, descriptors);
+  assert.equal(result.outcomeCounts['ordinary-failure'], 1);
+  assert.ok(f.warnings.some(message => message.includes('port input changed while preparing')));
+  assert.ok(!Object.values(result.records).some(record => record.source === DECLINED_SOURCE));
+});
+
 test('bundling declares self-contained processors without generating game data', () => {
   const f = fixture(); f.writeSources('active-input', 'declined-input');
   const records = buildPortPreparation({ gameRoot: f.game, bundleRoot: f.bundle, processors: [f.processor] });

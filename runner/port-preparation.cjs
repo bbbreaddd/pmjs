@@ -328,30 +328,34 @@ async function prepareForRun({ gameRoot, bundleRoot, descriptors, adapters = [],
           if (packaged?.file) {
             try {
               const candidate = fileInside(bundleRoot, packaged.file);
-              if (await files.hash(candidate, 'package') !== packaged.sha256) throw new Error('packaged output checksum mismatch');
-              {
-                const bytes = await readBounded(candidate, MAX_OUTPUT_BYTES + 1024 * 1024);
-                if (!decompressArtifact || decompressArtifact(bytes)) { encoded = bytes; outcome = 'reused-package'; }
-              }
+              const bytes = await readBounded(candidate, MAX_OUTPUT_BYTES + 1024 * 1024);
+              if (hash(bytes) !== packaged.sha256) throw new Error('packaged output checksum mismatch');
+              if (!decompressArtifact || decompressArtifact(bytes)) { encoded = bytes; outcome = 'reused-package'; }
             } catch (error) { logger.warn(`[pmjs] port preparation ${id}: packaged output unavailable: ${error.message}`); }
           }
+          let declined = false;
           if (!encoded) {
             const bytes = await readBounded(input, MAX_INPUT_BYTES);
+            if (hash(bytes) !== inputHash) throw new Error('port input changed while reading');
             const value = entry.generate ? entry.generate(bytes) : processor.generate(bytes, { id: entry.id, source: entry.source });
-            if (value === null) {
-              const record = { id, key, source: entry.source, sourceHash: inputHash, processor: identity, dependencies, outcome: 'ordinary-choice', descriptor: null, outputs: {} };
-              session.data.results[path.relative(session.root, directory).split(path.sep).join('/')] = record;
-              session.markDirty();
-              session.touch(directory); session.outcome('port:' + id, 'ordinary-choice');
-              continue;
+            declined = value === null;
+            if (!declined) {
+              if (!Buffer.isBuffer(value) && !(value instanceof Uint8Array) || !value.length || value.length > MAX_OUTPUT_BYTES)
+                throw new Error('invalid port preparation output');
+              encoded = compressArtifact ? Buffer.from(compressArtifact(value)) : Buffer.from(value);
             }
-            if (!Buffer.isBuffer(value) && !(value instanceof Uint8Array) || !value.length || value.length > MAX_OUTPUT_BYTES)
-              throw new Error('invalid port preparation output');
-            encoded = compressArtifact ? Buffer.from(compressArtifact(value)) : Buffer.from(value);
           }
           for (const dependency of discoveryInputs)
             if (await files.hash(sourcePath(dependency.source), 'port-discovery') !== dependency.hash) throw new Error('port discovery input changed while preparing');
-          if (await files.hash(input, 'port-input') !== inputHash) throw new Error('port input changed while preparing');
+          if (sourcePath(entry.source) !== input || await files.hash(input, 'port-input') !== inputHash)
+            throw new Error('port input changed while preparing');
+          if (declined) {
+            const record = { id, key, source: entry.source, sourceHash: inputHash, processor: identity, dependencies, outcome: 'ordinary-choice', descriptor: null, outputs: {} };
+            session.data.results[path.relative(session.root, directory).split(path.sep).join('/')] = record;
+            session.markDirty();
+            session.touch(directory); session.outcome('port:' + id, 'ordinary-choice');
+            continue;
+          }
           await fs.promises.mkdir(path.dirname(directory), { recursive: true });
           const stage = await fs.promises.mkdtemp(path.join(path.dirname(directory), '.stage-'));
           try {
