@@ -12,6 +12,7 @@ function NativeImage() {
   this._pmjsCanvasOwner = null;
   this._loadGeneration = 0;
   this._pmjsPreparedTileSet = PMJS.images.preparedTileSet || "";
+  this._pmjsPreparedTileSource = PMJS.images.preparedTileSource;
   this._pmjsLoadFailed = false;
   this._pmjsLoadError = null;
   if (!Object.prototype.hasOwnProperty.call(PMJS.images, 'pendingLoads')) {
@@ -65,7 +66,8 @@ function loadSource(url, encryption) {
           var blob = typeof globalThis.pmjsResolveObjectURL === 'function'
             ? globalThis.pmjsResolveObjectURL(source) : null;
           if (!blob) throw new Error('object URL is unavailable');
-          return PMJS.images.loadBlob(blob, PMJS.images.shouldRetainPixels(source), current);
+          return PMJS.images.loadBlob(blob, PMJS.images.shouldRetainPixels(source), current,
+            image._pmjsPreparedTileSource, preparedTileSet);
         }
         var path = decodeResourceUrlPath(source)
           .replace(/^file:\/\/\/game\//, '')

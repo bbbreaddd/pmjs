@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const { temporaryDirectory } = require('./helpers/temp.cjs');
 const path = require('node:path');
 const { png } = require('./helpers/png.cjs');
+const { loadPmjsRuntime } = require('./helpers/runtime-context.cjs');
 const native = require(path.resolve(process.argv[2]));
 const root = temporaryDirectory('pmjs-tiles-');
 const pixels = Buffer.alloc(512*512*4);
@@ -117,7 +118,8 @@ async function main() {
   assert.equal(descriptor.version,1);
   assert.ok(descriptor.pages.every(page=>page.width<=2048&&page.height<=2048));
   const set = {identity:'set-a',directory,descriptor:structuredClone(descriptor)};
-  Object.assign(set.descriptor.sources[0],{source:'source.png',snapshot:path.join(root,'snapshot.png'),sourceIdentity:native.assets.sourceIdentity('source.png')});
+  Object.assign(set.descriptor.sources[0],{source:'source.png',snapshot:path.join(root,'snapshot.png'),sourceIdentity:native.assets.sourceIdentity('source.png'),
+    sourceHash:crypto.createHash('sha256').update(fs.readFileSync(path.join(root,'snapshot.png'))).digest('hex')});
   assert.equal(native.assets.installTileSets([Object.freeze({ ...set })]),1);
   assert.equal(native.assets.installTileSets([set], true),1);
   assert.equal(native.assets.installTileSetCatalog([set]),1);
@@ -131,6 +133,27 @@ async function main() {
   }
   const [view, shared] = await Promise.all([native.images.loadAsync('source.png',false,'set-a'),native.images.loadAsync('source.png',false,'set-a')]);
   assert.equal(view.handle,shared.handle);
+  const { PMJS } = loadPmjsRuntime({ PMJS: { tasks: { stopped: false } }, NativeHost: native },
+    ['js/pmjs-web/images.js']);
+  const loadTilesetBlob = bytes => PMJS.images.loadBlob(new Blob([bytes]), false, () => true, 'source.png', 'set-a');
+  const matching = await loadTilesetBlob(fs.readFileSync(path.join(root, 'source.png')));
+  try {
+    assert.equal(matching.handle, view.handle, 'matching blob bytes reuse the compact view');
+    const entry = native.images.memory(100).largest.find(image => image.handle === matching.handle);
+    assert.equal(entry.fullTextureResident, false);
+  } finally { native.images.release(matching.handle); }
+  const modifiedBytes = png(512, 512, Buffer.alloc(pixels.length, 255));
+  const modified = await loadTilesetBlob(modifiedBytes);
+  try {
+    assert.notEqual(modified.handle, view.handle, 'different blob content must use its own pixels');
+    const entry = native.images.memory(100).largest.find(image => image.handle === modified.handle);
+    assert.equal(entry.sceneryBacking, false);
+    const expected = native.images.loadBytes(modifiedBytes);
+    try {
+      assert.deepEqual(frame(modified, rectangles[0], [1, 0, 0, 1, 5, 6], true),
+        frame(expected, rectangles[0], [1, 0, 0, 1, 5, 6], true));
+    } finally { native.images.release(expected.handle); }
+  } finally { native.images.release(modified.handle); }
   const original = native.images.load('source.png');
   assert.notEqual(view.handle,original.handle);
   const cachedView = native.images.acquireCached('source.png', 'set-a');
@@ -205,8 +228,8 @@ async function main() {
   native.images.release(original.handle);native.canvas.release(snapshot.handle);native.canvas.release(ordinarySlot.handle);
   native.beginFrame();
   assert.equal(native.images.memory().warmFileCount,0,'zero-budget tile eviction retained warm file ownership');
-  assert.equal(native.images.memory().tileHits,diagnostics ? 2 : 0,
-    'shared loading and cache-only acquisition each reuse the prepared representation');
+  assert.equal(native.images.memory().tileHits,diagnostics ? 3 : 0,
+    'shared loading, matching blob bytes and cache-only acquisition reuse the prepared representation');
   // Invalid pages leave existing owners intact and load the captured ordinary source.
   const corruptDirectory=path.join(root,'corrupt-set');fs.mkdirSync(corruptDirectory);
   const corruptDescriptor=await native.assets.processTiles([{file:path.join(root,'snapshot.png'),rectangles}],corruptDirectory);

@@ -79,11 +79,16 @@
   }
   function parserImage(receiver, args, identity) {
     if (identity) stats.selected++;
+    var entry = identity ? NativeHost.assets.preparedMapIndex[$gameMap.mapId()] : undefined;
+    var source = entry?.resolvedSources?.[parserSource(args[0])];
     return scope(identity, function() {
       var bitmap = parserLoader.apply(receiver, args);
-      if (bitmap && identity) bitmap._pmjsPreparedTileSet = identity;
+      if (bitmap && identity) {
+        bitmap._pmjsPreparedTileSet = identity;
+        bitmap._pmjsPreparedTileSource = source;
+      }
       return bitmap;
-    });
+    }, source);
   }
   function loadParserTilesets(filenames, bitmaps) {
     if (!filenames.length) return;
@@ -98,10 +103,15 @@
       bitmaps[index] = parserImage(ImageManager, [filename, 0], identities[index]);
     });
   }
-  function scope(identity, callback) {
+  function scope(identity, callback, source) {
     var previous = PMJS.images.preparedTileSet;
+    var previousSource = PMJS.images.preparedTileSource;
     PMJS.images.preparedTileSet = identity;
-    try { return callback(); } finally { PMJS.images.preparedTileSet = previous; }
+    PMJS.images.preparedTileSource = source;
+    try { return callback(); } finally {
+      PMJS.images.preparedTileSet = previous;
+      PMJS.images.preparedTileSource = previousSource;
+    }
   }
   PMJS.maps = { selected: selected, scope: scope, stats: stats, loadParserTilesets:loadParserTilesets };
   methods.wrap({ key: 'ImageManager.loadTileset', id: 'pmjs.map-image-context',
@@ -159,7 +169,8 @@
     wrap: function(original) {
       return function() {
         var self = this, args = arguments, identity = this._pmjsPreparedTileSet || PMJS.images.preparedTileSet || '';
-        return scope(identity, function() { return original.apply(self, args); });
+        var source = this._pmjsPreparedTileSet ? this._pmjsPreparedTileSource : PMJS.images.preparedTileSource;
+        return scope(identity, function() { return original.apply(self, args); }, source);
       };
     }
   });

@@ -137,6 +137,9 @@ struct AsyncImageMemoryLoad {
   napi_async_work work = nullptr;
   napi_deferred deferred = nullptr;
   std::vector<std::uint8_t> bytes;
+  std::unique_ptr<pmjs::ImageFileSource> source;
+  std::shared_ptr<pmjs::ImageStore::PreparedLoad> prepared;
+  bool preparedValidated = false;
   bool retainCpuPixels = false;
   std::optional<pmjs::ImagePixels> pixels;
 };
@@ -144,7 +147,16 @@ struct AsyncImageMemoryLoad {
 void executeImageMemoryLoad(napi_env, void* opaque) noexcept {
   auto* load = static_cast<AsyncImageMemoryLoad*>(opaque);
   try {
-    load->pixels = pmjs::ImageStore::decodeMemory(load->bytes.data(), load->bytes.size());
+    if (auto owner = load->owner.lock(); owner && load->prepared) {
+      load->preparedValidated = owner->images.validatePreparedTileBytes(
+        *load->prepared, load->bytes, load->retainCpuPixels);
+    }
+  } catch (...) {
+    load->preparedValidated = false;
+  }
+  try {
+    if (!load->preparedValidated)
+      load->pixels = pmjs::ImageStore::decodeMemory(load->bytes.data(), load->bytes.size());
     std::vector<std::uint8_t>().swap(load->bytes);
   } catch (...) {
     load->pixels = std::nullopt;
@@ -171,13 +183,19 @@ void completeImageMemoryLoad(napi_env env, napi_status status, void* opaque) noe
   const auto owner = load->owner.lock();
   pmjs::ImageHandle installedHandle = 0;
   try {
-    if (status != napi_ok || !load->pixels || !owner || owner != state)
+    if (status != napi_ok || (!load->preparedValidated && !load->pixels) || !owner || owner != state)
       throw std::runtime_error("cannot decode image bytes");
-    auto installed = owner->images.installDecodedMemory(
-      std::move(*load->pixels), load->retainCpuPixels);
-    if (!installed) throw std::runtime_error("cannot install image bytes");
-    installedHandle = installed->handle;
-    const auto result = imageInfo(env, installed->handle, installed->width, installed->height);
+    auto installed = load->preparedValidated ? owner->images.installPreparedLoad(
+      *load->source, std::move(load->prepared), load->retainCpuPixels) :
+      owner->images.installDecodedMemory(std::move(*load->pixels), load->retainCpuPixels);
+    if (!installed && !load->preparedValidated) throw std::runtime_error("cannot install image bytes");
+    napi_value result;
+    if (installed) {
+      installedHandle = installed->handle;
+      result = imageInfo(env, installed->handle, installed->width, installed->height);
+    } else {
+      check(env, napi_get_null(env, &result), "cannot report unavailable tile backing");
+    }
     check(env, napi_resolve_deferred(env, load->deferred, result), "cannot resolve image bytes");
     installedHandle = 0;
   } catch (const std::exception& error) {
@@ -190,13 +208,21 @@ void completeImageMemoryLoad(napi_env env, napi_status status, void* opaque) noe
 }
 
 napi_value loadImageBytesAsync(napi_env env, napi_callback_info info) try {
-  auto args = arguments(env, info, 2);
+  auto args = arguments(env, info, 4);
   auto load = std::make_unique<AsyncImageMemoryLoad>();
-  host(env);
+  auto& value = host(env);
   load->owner = state;
   load->env = env;
   load->bytes = encodedImageBytes(env, args.at(0));
   load->retainCpuPixels = args.size() > 1 && asBoolean(env, args.at(1));
+  if (args.size() > 3) {
+    const auto path = value.vfs.resolve(asString(env, args[2]));
+    const auto tileSet = asString(env, args[3]);
+    if (path && !tileSet.empty()) {
+      load->source = pmjs::ImageStore::openFile(*path);
+      if (load->source) load->prepared = value.images.capturePrepared(*load->source, tileSet);
+    }
+  }
   napi_value promise;
   check(env, napi_create_promise(env, &load->deferred, &promise),
         "cannot create image byte promise");

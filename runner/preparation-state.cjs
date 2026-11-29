@@ -4,10 +4,16 @@ const fs = require('node:fs');
 const fsp = fs.promises;
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { Writable } = require('node:stream');
+const { pipeline } = require('node:stream/promises');
+const { createGzip, gunzip } = require('node:zlib');
+const { promisify } = require('node:util');
 const { performance } = require('node:perf_hooks');
 const { acquireLock, adoptInstalledLease, retainLeases } = require('./preparation-lifetime.cjs');
 const { preparationFiles, writeJson } = require('./preparation-files.cjs');
 const maximumStateBytes = 48 * 1024 * 1024;
+const maximumDecodedStateBytes = 64 * 1024 * 1024;
+const decompress = promisify(gunzip);
 const checksumText = value => crypto.createHash('sha256').update(value).digest('hex');
 const checksum = value => checksumText(JSON.stringify(value));
 function installationReport(value, operation) {
@@ -31,21 +37,41 @@ function validState(record) {
 async function readState(filename) {
   if ((await fsp.stat(filename)).size > maximumStateBytes)
     throw new Error('cached preparation state exceeds the memory budget');
-  return JSON.parse(await fsp.readFile(filename, 'utf8'));
+  const bytes = await fsp.readFile(filename);
+  const decoded = bytes[0] === 0x1f && bytes[1] === 0x8b
+    ? await decompress(bytes, { maxOutputLength: maximumDecodedStateBytes })
+    : bytes;
+  return JSON.parse(decoded.toString('utf8'));
+}
+
+function* stateChunks(current, serializedData) {
+  yield `{"version":1,"checksum":${JSON.stringify(current)},"data":`;
+  for (let offset = 0; offset < serializedData.length;) {
+    let end = Math.min(offset + 64 * 1024, serializedData.length);
+    const last = serializedData.charCodeAt(end - 1);
+    if (last >= 0xd800 && last <= 0xdbff) --end;
+    yield serializedData.slice(offset, end);
+    offset = end;
+  }
+  yield '}\n';
 }
 
 async function writeState(handle, current, serializedData) {
-  await handle.writeFile(`{"version":1,"checksum":${JSON.stringify(current)},"data":`);
-  const buffer = Buffer.allocUnsafe(256 * 1024);
-  for (let offset = 0; offset < serializedData.length;) {
-    let end = Math.min(offset + buffer.length / 4, serializedData.length);
-    const last = serializedData.charCodeAt(end - 1);
-    if (last >= 0xd800 && last <= 0xdbff) --end;
-    const length = buffer.write(serializedData.slice(offset, end));
-    await handle.writeFile(buffer.subarray(0, length));
-    offset = end;
+  const size = Buffer.byteLength(serializedData) + 128;
+  if (size > maximumDecodedStateBytes) throw new Error('preparation state exceeds the memory budget');
+  const chunks = stateChunks(current, serializedData);
+  if (size <= maximumStateBytes) {
+    for (const chunk of chunks) await handle.writeFile(chunk);
+    return;
   }
-  await handle.writeFile('}\n');
+  let written = 0;
+  await pipeline(chunks, createGzip({ level: 1 }), new Writable({
+    write(chunk, encoding, done) {
+      written += chunk.length;
+      if (written > maximumStateBytes) return done(new Error('compressed preparation state exceeds the storage budget'));
+      handle.writeFile(chunk).then(() => done(), done);
+    },
+  }));
 }
 
 async function inventory(gameRoot, native, cacheRoot, sourceRoots = []) {
@@ -176,7 +202,7 @@ async function openPreparation({ gameRoot, cacheRoot, native, verifyHashes = fal
         const serializationStarted = performance.now();
         const serializedData = JSON.stringify(data);
         ++checkpointSerialization.calls;
-        if (Buffer.byteLength(serializedData) + 128 > maximumStateBytes) {
+        if (Buffer.byteLength(serializedData) + 128 > maximumDecodedStateBytes) {
           if (!session.persistenceWarning) logger.warn('[pmjs] preparation state exceeds the storage budget; keeping the previous checkpoint');
           session.persistenceWarning = true;
           checkpointSerialization.durationMs += performance.now() - serializationStarted;
@@ -478,4 +504,4 @@ function createInvalidators(root, native, logger) {
   };
 }
 
-module.exports = { openPreparation, inventory, invalidateResults, invalidateCatalog, createInvalidators, installationReport };
+module.exports = { readState, validState, openPreparation, inventory, invalidateResults, invalidateCatalog, createInvalidators, installationReport };

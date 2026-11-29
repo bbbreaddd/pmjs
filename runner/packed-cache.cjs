@@ -197,10 +197,9 @@ async function packCache(root, assets, { maximumBytes = maximumPackBytes, verify
       throw new Error('preparation cache has live readers');
     assets.installPackedFiles?.([]);
     const previous = await readPackedIndex(root).catch(() => ({ entries: new Map(), packs: [], invalid: true }));
-    const statePath = path.join(root, 'preparation-state.json');
-    if ((await fsp.stat(statePath)).size > 48 * 1024 * 1024) throw new Error('preparation state exceeds limit');
-    const state = JSON.parse(await fsp.readFile(statePath, 'utf8'));
-    if (state.version !== 1 || state.checksum !== hash(JSON.stringify(state.data))) throw new Error('invalid preparation state');
+    const { readState, validState } = require('./preparation-state.cjs');
+    const state = await readState(path.join(root, 'preparation-state.json'));
+    if (!validState(state)) throw new Error('invalid preparation state');
     const pending = new Map();
     for (const [directory, record] of Object.entries(state.data.results))
       for (const [name, expected] of Object.entries(record.outputs || {})) {

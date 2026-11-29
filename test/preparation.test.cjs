@@ -380,6 +380,42 @@ test('large state checkpoints use bounded write buffers and preserve Unicode at 
   assert.ok(largestWrite <= 256 * 1024, 'checkpoint writes must not allocate a full-state byte buffer');
 });
 
+test('checkpoints above the plain JSON limit are compressed and allow a warm catalog hit', async () => {
+  const f = fixture();
+  const { assets } = f.options.native;
+  const installPrepared = assets.installPrepared;
+  assets.installPrepared = (entries, capture) => {
+    if (capture) for (const entry of entries) entry.pageIdentities = ['page-id'];
+    return installPrepared(entries);
+  };
+  assets.installPreparedCatalog = installPrepared;
+  assets.installDerivedCatalog = () => ({ accepted: [], rejected: [] });
+  const options = { ...f.options, fastStartup: true };
+  const first = await openPreparation(options);
+  const text = 'x'.repeat(48 * 1024 * 1024) + '😺';
+  try {
+    first.data.indices.large = text;
+    first.markDirty();
+    assert.equal(await first.checkpoint(), true);
+    assert.equal(first.persistenceWarning, undefined);
+    const bytes = fs.readFileSync(path.join(first.root, 'preparation-state.json'));
+    assert.deepEqual([...bytes.subarray(0, 2)], [0x1f, 0x8b]);
+    assert.ok(bytes.length < 1024 * 1024);
+  } finally {
+    await first.close();
+  }
+  const reopened = await openPreparation(options);
+  try { assert.ok(reopened.data.indices.large === text); }
+  finally { await reopened.close(); }
+
+  const prepared = await f.run({ fastStartup: true });
+  assert.equal(prepared.catalogSaved, true);
+  const warm = await loadCatalog(options);
+  assert.equal(warm?.images.catalogHit, true);
+  warm.releaseCacheLease();
+  assert.equal(f.jobs.length, 1);
+});
+
 test('checkpoints above the read budget keep the last valid state', async t => {
   const f = fixture(), session = await openPreparation({ ...f.options });
   t.after(() => session.close());
@@ -387,7 +423,7 @@ test('checkpoints above the read budget keep the last valid state', async t => {
   assert.equal(await session.checkpoint(), true);
   const filename = path.join(session.root, 'preparation-state.json');
   const previous = fs.readFileSync(filename);
-  session.data.failures.large = 'x'.repeat(48 * 1024 * 1024);
+  session.data.failures.large = 'x'.repeat(64 * 1024 * 1024);
   session.markDirty();
   assert.equal(await session.checkpoint(), false);
   assert.deepEqual(fs.readFileSync(filename), previous);

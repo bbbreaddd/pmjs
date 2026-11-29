@@ -703,6 +703,7 @@ async function prepareMapsPhase({ gameRoot, cacheRoot, native, width = 816, heig
         entries.push({ identity: key, directory, descriptor, outputs: manifest.outputs });
         result.index[mapId] = { identity: key, renderer: demand.renderer, contractHash: demand.contractHash,
           sources: inputs.map(input => input.source),
+          resolvedSources: Object.fromEntries(inputs.map(input => [input.source, input.resolvedSource || input.source])),
           tileWidth: demand.tileWidth, tileHeight: demand.tileHeight };
         row.selected = true; ++result.selected;
         session.outcome('map:' + filename, outcome);

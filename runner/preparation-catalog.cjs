@@ -13,7 +13,7 @@ const { COMPILER_VERSION } = require('./map-demand.cjs');
 const { fileIdentity, fileIdentityMatches, isFuseFilesystem } = require('./preparation-files.cjs');
 
 // Bump when catalog contents or preparation decisions change incompatibly.
-const CATALOG_VERSION = 8;
+const CATALOG_VERSION = 9;
 
 const hash = value => crypto.createHash('sha256').update(value).digest('hex');
 const catalogHeader = checksum => `{"version":${CATALOG_VERSION},"checksum":"${checksum}","data":`;

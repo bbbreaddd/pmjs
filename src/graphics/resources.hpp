@@ -268,6 +268,8 @@ class ImageStore {
   std::shared_ptr<PreparedLoad> capturePrepared(const ImageFileSource& source,
       const std::string& tileSet = {}) const;
   bool validatePrepared(PreparedLoad& load, bool retainCpuPixels = false);
+  bool validatePreparedTileBytes(PreparedLoad& load, std::span<const std::uint8_t> bytes,
+                                 bool retainCpuPixels);
   std::shared_ptr<ImageFileSource> capturePreparedFallback(const PreparedLoad& load);
   std::optional<ImagePixels> decodePreparedFallback(const PreparedLoad& load) const;
   std::optional<ImageInfo> installPreparedLoad(const ImageFileSource& source,
@@ -517,6 +519,7 @@ class ImageStore {
 
   std::shared_ptr<TileLoad> captureTileLoad(const ImageFileSource& source, const std::string& identity) const;
   bool validateTileLoad(TileLoad& load, bool retainCpu);
+  static bool tileBytesMatch(const TileLoad& load, std::span<const std::uint8_t> bytes);
   std::optional<ImagePixels> decodeTileFallback(const TileLoad& load) const;
   enum class TileIdentityState { exact, inodeOnly, verified, changed };
   TileIdentityState tileIdentityState(const std::string& expected,

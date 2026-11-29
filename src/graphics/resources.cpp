@@ -2487,6 +2487,11 @@ std::optional<ImagePixels> ImageStore::decodePreparedFallback(const PreparedLoad
   return load.original ? decodeFile(*load.original) : std::nullopt;
 }
 
+bool ImageStore::validatePreparedTileBytes(PreparedLoad& load,
+    std::span<const std::uint8_t> bytes, bool retainCpu) {
+  return load.tiles && tileBytesMatch(*load.tiles, bytes) && validatePrepared(load, retainCpu);
+}
+
 bool ImageStore::validatePrepared(PreparedLoad& load, bool retainCpu) {
   if (load.tiles) { load.validated = validateTileLoad(*load.tiles, retainCpu); return load.validated; }
   auto& backing = *load.backing;

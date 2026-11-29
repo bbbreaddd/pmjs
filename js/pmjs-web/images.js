@@ -23,7 +23,12 @@
       if (!load.current() || PMJS.tasks.stopped) return null;
       return load.blob.arrayBuffer().then(function(buffer) {
         if (!load.current() || PMJS.tasks.stopped) return null;
-        return NativeHost.images.loadBytesAsync(buffer, load.retainPixels);
+        if (!load.source) return NativeHost.images.loadBytesAsync(buffer, load.retainPixels);
+        return NativeHost.images.loadBytesAsync(buffer, load.retainPixels, load.source, load.tileSet)
+          .then(function(image) {
+            if (image || !load.current() || PMJS.tasks.stopped) return image;
+            return NativeHost.images.loadBytesAsync(buffer, load.retainPixels);
+          });
       });
     }).then(load.resolve, load.reject).finally(function() {
       activeBlobLoads--;
@@ -34,14 +39,14 @@
 
   globalThis.PMJS = globalThis.PMJS || {};
   PMJS.images = {
-    loadBlob: function(blob, retainPixels, current) {
+    loadBlob: function(blob, retainPixels, current, source, tileSet) {
       return new Promise(function(resolve, reject) {
         if (blob.size > blobByteBudget) {
           reject(new Error('encoded image exceeds the 64 MiB limit'));
           return;
         }
         blobLoads.push({ blob: blob, retainPixels: retainPixels, current: current,
-          resolve: resolve, reject: reject });
+          source: source, tileSet: tileSet, resolve: resolve, reject: reject });
         drainBlobLoads();
       });
     },

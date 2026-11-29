@@ -138,10 +138,27 @@ test('empty parser batches do not validate or disturb an existing bitmap array',
  f.PMJS.maps.loadParserTilesets([],bitmaps);assert.deepEqual(bitmaps,[sentinel]);assert.equal(f.loads.length,0);
 });
 test('nested parser batches restore the outer image selection after unused-source loads',()=>{
- let f;f=fixture({onParserLoad(name){if(name==='Used.png'){
-  f.PMJS.maps.loadParserTilesets(['Unused.png'],[]);assert.equal(f.PMJS.images.preparedTileSet,'set-a');
- }return {};}});
- f.index[1].sources=['img/tilesets/Used.png'];f.PMJS.images.preparedTileSet='caller';
- f.PMJS.maps.loadParserTilesets(['Used.png'],[]);
- assert.deepEqual(f.loads.map(x=>x.context),['set-a','']);assert.equal(f.PMJS.images.preparedTileSet,'caller');
+ const resolved = 'img/tilesets/Used.rpgmvp';
+ let f;
+ f = fixture({onParserLoad(name) {
+  if (name === 'Used.png') {
+   assert.equal(f.PMJS.images.preparedTileSource, resolved);
+   f.PMJS.maps.loadParserTilesets(['Unused.png'], []);
+   assert.equal(f.PMJS.images.preparedTileSet, 'set-a');
+   assert.equal(f.PMJS.images.preparedTileSource, resolved);
+  } else {
+   assert.equal(f.PMJS.images.preparedTileSource, undefined);
+  }
+  return {};
+ }});
+ f.index[1].sources = ['img/tilesets/Used.png'];
+ f.index[1].resolvedSources = {'img/tilesets/Used.png': resolved};
+ f.PMJS.images.preparedTileSet = 'caller';
+ f.PMJS.images.preparedTileSource = 'caller.png';
+ const bitmaps = [];
+ f.PMJS.maps.loadParserTilesets(['Used.png'], bitmaps);
+ assert.equal(bitmaps[0]._pmjsPreparedTileSource, resolved);
+ assert.deepEqual(f.loads.map(x => x.context), ['set-a', '']);
+ assert.equal(f.PMJS.images.preparedTileSet, 'caller');
+ assert.equal(f.PMJS.images.preparedTileSource, 'caller.png');
 });

@@ -419,6 +419,10 @@ std::optional<ImagePixels> ImageStore::decodeTileSnapshot(
   return pixels;
 }
 
+bool ImageStore::tileBytesMatch(const TileLoad& load, std::span<const std::uint8_t> bytes) {
+  return contentHashMatches(bytes, load.prototype->descriptor.sources[load.source].sourceHash);
+}
+
 bool ImageStore::validateTileLoad(TileLoad& load, bool retainCpu) {
   const auto& prototype = *load.prototype;
   std::lock_guard lock(load.decoded->mutex);
