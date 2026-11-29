@@ -184,6 +184,30 @@ test('test-mode startup preserves loader flags and avoids duplicate test argumen
   }
 });
 
+for (const [mode, args] of [['no overlay', []], ['no mods', ['--no-mods']], ['safe mode', []]]) {
+  test('OneLoader activates preparation during ' + mode + ' startup without publishing', async () => {
+    const script = mode === 'safe mode'
+      ? 'Promise.reject(new Error("mod conflict")).catch(() => _start_game());'
+      : '_start_game();';
+    const f = guestFixture(script, '', args);
+    const events = [];
+    f.native.runtime.oneLoader.publish = () => assert.fail('unexpected overlay publication');
+    f.native.runtime.prepareInitialAssets = async () => { await Promise.resolve(); events.push('prepared'); };
+    f.scope.pmjsMvInitializePlugins = () => events.push('plugins');
+    await f.start();
+    assert.deepEqual(events, ['prepared', 'plugins']);
+  });
+}
+
+test('OneLoader startup rejects when preparation is cancelled or fails', async () => {
+  for (const reason of ['asset preparation cancelled', 'preparation screen failed']) {
+    const f = guestFixture('_start_game();');
+    f.native.runtime.prepareInitialAssets = async () => { throw new Error(reason); };
+    f.scope.pmjsMvInitializePlugins = () => assert.fail('plugins initialized after preparation failed');
+    await assert.rejects(f.start(), { message: reason });
+  }
+});
+
 test('encrypted startup obtains the shared game key and preserves loader flags', async () => {
   const key = 'a'.repeat(32), explicit = '--' + 'b'.repeat(32);
   for (const args of [[], ['--no-mods'], ['--trace-vfs', explicit]]) {
@@ -584,23 +608,34 @@ test('runner defers preparation until OneLoader publishes the startup overlay an
     let preparations = 0;
     f.options.preparedGameRoots = f.prepare();
     const lifecycle = createPreparationLifecycle(f.options, f.native, null, {
-      defer: true, onPrepared: () => { ++preparations; }
+      onPrepared: () => { ++preparations; }
     });
+    assert.equal(lifecycle.deferred, true);
     f.native.runtime.refreshAssets = lifecycle.refresh;
     const randomName = crypto.randomBytes(32).toString('hex');
     const entries = [
       { path: 'js/plugins/' + randomName + '.js', bytes: Buffer.from('plugin') },
       { path: 'img/pictures/a.png', bytes: replacement }
     ];
-    await f.native.runtime.oneLoader.publish(entries, { ['js/plugins/' + randomName + '.js']: '@assistant/0' });
-    assert.equal(preparations, 0, 'publishing the initial overlay does not start a separate pass');
-    await lifecycle.prepare();
+    const aliases = { ['js/plugins/' + randomName + '.js']: '@assistant/0' };
+    const early = await f.native.runtime.oneLoader.publish(entries.slice(0, 1), aliases);
+    assert.deepEqual(f.options.preparedGameRoots, [early]);
+    const effective = await f.native.runtime.oneLoader.publish(entries, aliases);
+    assert.deepEqual(f.options.preparedGameRoots, [effective]);
+    assert.equal(preparations, 0, 'early publications leave preparation deferred');
+    const activation = lifecycle.activateInitial();
+    assert.equal(lifecycle.activateInitial(), activation);
+    await activation;
+    assert.equal(lifecycle.activateInitial(), activation);
     assert.equal(preparations, 1);
     if (launch > 0) assert.equal(f.native.assets.preparationStats.catalogHit, true);
+    await f.native.runtime.oneLoader.publish(entries, aliases);
+    assert.equal(preparations, 1, 'repeating the same publication leaves prepared assets installed');
     await f.native.runtime.oneLoader.publish([
       ...entries.slice(0, 1).map(entry => ({ ...entry, bytes: Buffer.from('unrelated plugin edit') })), entries[1]
     ]);
     assert.equal(f.native.assets.preparationStats.catalogHit, true);
+    assert.equal(preparations, 2, 'a changed late publication refreshes preparation');
   }
   assert.equal(generated, 1, 'only the replacement texture requires startup preparation');
   for (let index = 0; index < 5; index++)
@@ -608,4 +643,19 @@ test('runner defers preparation until OneLoader publishes the startup overlay an
   const beforeDisable = generated;
   await f.native.runtime.oneLoader.publish([{ path: 'js/plugins/disabled.js', bytes: Buffer.from('plugin') }]);
   assert.equal(generated, beforeDisable + 1, 'disabling the replacement prepares the original texture for the first time');
+
+  for (const failure of [false, true]) {
+    const options = { ...f.options, assetPreparation: { ...f.options.assetPreparation,
+      cacheRoot: path.join(f.options.assetPreparation.cacheRoot, failure ? 'failure' : 'cancelled') } };
+    if (failure) {
+      f.native.runtime.preparationProgress = () => { throw new Error('preparation screen failed'); };
+    } else {
+      f.native.assets.tryAcquirePreparationLock = () => null;
+      f.native.pollEvents = () => false;
+    }
+    const lifecycle = createPreparationLifecycle(options, f.native, null);
+    const activation = lifecycle.activateInitial();
+    await assert.rejects(activation, failure ? /preparation screen failed/ : /asset preparation cancelled/);
+    assert.equal(lifecycle.activateInitial(), activation);
+  }
 });

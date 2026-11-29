@@ -141,20 +141,17 @@ function gameInputs(native, files, virtualFiles, verifyHashes = false) {
 }
 async function engineContract(game, mz) {
   const engine = game.read('js/'+(mz ? 'rmmz_core.js' : 'rpg_core.js'));
-  const source = engine.bytes.toString('utf8'), dependencies = [engine.dependency];
+  const compilerDependencies = [engine.dependency];
+  for (const logical of game.dependencies || []) compilerDependencies.push(await game.dependency(logical));
+  const pluginDependencies = [];
   const manifest = game.exists('js/plugins.js') ? game.read('js/plugins.js') : null;
-  if (manifest) dependencies.push(manifest.dependency);
-  const plugins = manifest ? parsePluginManifest(manifest.bytes.toString('utf8')).plugins : [];
-  const pluginIdentities = [];
-  for (const plugin of plugins) {
-    if (!plugin.status) continue;
-    const dependency = await game.dependency('js/plugins/'+plugin.name+'.js');
-    dependencies.push(dependency);
-    pluginIdentities.push({ name: plugin.name, parameters: plugin.parameters, hash: dependency.hash });
+  if (manifest) {
+    pluginDependencies.push(manifest.dependency);
+    for (const plugin of parsePluginManifest(manifest.bytes.toString('utf8')).plugins)
+      if (plugin.status) pluginDependencies.push(await game.dependency('js/plugins/'+plugin.name+'.js'));
   }
-  for (const logical of game.dependencies || []) dependencies.push(await game.dependency(logical));
-  return { Tilemap: engineTilemap(source, mz), dependencies,
-    identity: { engine: engine.dependency.hash, plugins: pluginIdentities } };
+  return { Tilemap: engineTilemap(engine.bytes.toString('utf8'), mz), engineHash: engine.dependency.hash,
+    compilerDependencies, pluginDependencies };
 }
 async function resolveTiled(game, map) {
   const dependencies = [];
@@ -275,7 +272,9 @@ async function prepareMapsPhase({ gameRoot, cacheRoot, native, width = 816, heig
     const encryptionKey = system.hasEncryptedImages && typeof system.encryptionKey === 'string' &&
       /^[a-f0-9]{32}$/i.test(system.encryptionKey) ? Buffer.from(system.encryptionKey, 'hex') : null;
     const contract = await engineContract(game, mz);
-    const sharedDependencies = [...contract.dependencies, systemInput.dependency, sheetsInput.dependency];
+    const compilerDependencies = [...contract.compilerDependencies, systemInput.dependency, sheetsInput.dependency];
+    const compilerHashes = compilerDependencies.map(input => input.hash);
+    const sharedDependencies = [...compilerDependencies, ...contract.pluginDependencies];
     session.mapDependencies = sharedDependencies;
     const checkedDependencies = new Map();
     async function validateDependencies(dependencies) {
@@ -406,7 +405,7 @@ async function prepareMapsPhase({ gameRoot, cacheRoot, native, width = 816, heig
         const tiled = game.exists(tiledFile), cachedInputs = repair ? mapInputs[filename] : previousInputs[filename];
         let demand, compile, visualContract, cachedEntryKey, cachedEntrySources;
         const compilationKey = inputs => identity({ compiler: COMPILER_VERSION, processor: native.assets.tilePreparationVersion,
-          compilation: true, dependencies: [...sharedDependencies,...inputs].map(input=>input.hash), width, height });
+          compilation: true, dependencies: [...compilerHashes, ...inputs.map(input => input.hash)], width, height });
         if (!recompileMapInputs.has(filename) && cachedInputs && cachedInputs.tiled === tiled) {
           dependencies = await unchangedDependencies(cachedInputs).catch(() => null);
           if (dependencies) {
@@ -528,7 +527,7 @@ async function prepareMapsPhase({ gameRoot, cacheRoot, native, width = 816, heig
           key = cachedEntryKey;
         } else {
           key = identity({ compiler: COMPILER_VERSION, processor: native.assets.tilePreparationVersion,
-            demand, dependencies: dependencies.map(dependency => dependency.hash), engine: contract.identity.engine, width, height,
+            demand, dependencies: dependencies.map(dependency => dependency.hash), engine: contract.engineHash, width, height,
             sources: inputs.map(({ source, sourceHash }) => ({ source, sourceHash })) });
         }
         mapInputs[filename] = { ...mapInputs[filename], entryKey: key, entrySources };

@@ -46,8 +46,9 @@ test('map preparation retains truthy plugin status semantics without executing t
     async dependency(logical) { return dependency(logical); }
   };
   const result = await engineContract(game, false);
-  assert.deepEqual(result.identity.plugins.map(plugin => plugin.name), ['Truthy', 'Boolean']);
-  assert.deepEqual(result.identity.plugins[0].parameters, { mode: 'kept' });
+  assert.deepEqual(result.pluginDependencies.map(input => input.logical),
+    ['js/plugins.js', 'js/plugins/Truthy.js', 'js/plugins/Boolean.js']);
+  assert.deepEqual(result.compilerDependencies.map(input => input.logical), ['js/rpg_core.js']);
 });
 
 test('full visual planes, every tile-event page, table halves and all animation phases are demanded',()=>{
@@ -122,10 +123,12 @@ test('enabled plugin dependencies are stream-hashed without loading plugin sourc
   assert.equal(first.generated, 1);
   assert.ok(!reads.includes('js/plugins/LargePlugin.js'));
   fs.writeFileSync(pluginSource, 'window.pluginValue = 2;');
+  reads.length = 0;
   const second = await prepareMaps(f);
-  assert.equal(second.compilationHits, 0, 'plugin content changes revalidate map demand');
+  assert.equal(second.compilationHits, 1, 'plugin content is independent of compiled map demand');
   assert.equal(second.generated, 0, 'identical demand reuses encoded tile artifacts');
   assert.ok(!reads.includes('js/plugins/LargePlugin.js'));
+  assert.ok(!reads.includes('data/Map001.json'), 'a plugin edit does not reread an unchanged map');
 });
 
 test('prepared game-file resolution takes precedence over declared map aliases', async t => {
@@ -151,7 +154,7 @@ test('map and plugin overrides are selected and their actual files invalidate pr
   assert.equal((await prepareMaps(f)).selected, 1);
   fs.writeFileSync(plugin, 'window.example = 2;');
   const pluginChanged = await prepareMaps(f);
-  assert.equal(pluginChanged.compilationHits, 0, 'changed plugin dependencies revalidate map demand');
+  assert.equal(pluginChanged.compilationHits, 1, 'overridden plugins do not change compiled map demand');
   assert.equal(pluginChanged.generated, 0, 'unchanged demand reuses generated tile outputs');
   fs.unlinkSync(plugin);
   assert.match((await prepareMaps(f)).error, /missing game input js\/plugins\/Example.js/);
@@ -905,6 +908,7 @@ test('catalog map dependencies normalize randomized plugins and rebind relocated
   const repaired = await prepareGameAssets({ ...changedOptions, reuse: changed });
   assert.equal(repaired.catalogSaved, true);
   assert.equal(repaired.images.catalogHit, true, 'map invalidation preserves image preparation');
+  assert.equal(repaired.maps.compilationHits, 1, 'plugin invalidation preserves compiled map demand');
   assert.equal(f.jobs, jobs, 'plugin changes with unchanged demand reuse encoded tiles');
   const after = await loadCatalog(changedOptions);
   assert.equal(after.needsPreparation, false);

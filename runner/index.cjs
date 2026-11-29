@@ -4,7 +4,7 @@ const hostProcess = process;
 const hostCollectGarbage = globalThis.gc;
 const { createSubprocesses } = require('./subprocess.cjs');
 const { installPromiseRejectionBridge } = require('./promise-rejections.cjs');
-const { reader: portArtifactReader } = require('./port-preparation.cjs');
+const { reader: portArtifactReader, discoverBundledProcessors } = require('./port-preparation.cjs');
 
 const { prepareGameAssets, summarizePreparation, clearPreparedResources } = require('./preparation.cjs');
 const { prepareGameFiles } = require('./game-preparation.cjs');
@@ -444,37 +444,46 @@ async function prepareStartupAssets(options, native, settings) {
 }
 
 function createPreparationLifecycle(options, native, settings, {
-  defer = false, onPrepared = () => {}, onInvalid = () => {}
+  onPrepared = () => {}, onInvalid = () => {}
 } = {}) {
   delete options.initialPreparationIdentity;
-  const enabled = options.assetPreparation.enabled || options.portDescriptors?.length || options.preparationAdapters?.length;
-  const activate = startup => {
+  const hasPortProcessors = Boolean(options.portDescriptors?.length || options.preparationAdapters?.length ||
+    discoverBundledProcessors(options.bundleRoot).length);
+  const enabled = options.assetPreparation.enabled || hasPortProcessors;
+  const deferred = Boolean(enabled && native.runtime?.oneLoader && !hasPortProcessors);
+  let initialPreparation;
+  async function prepare() {
+    if (!enabled) { clearPreparedResources(native); return null; }
+    const startup = await prepareStartupAssets(options, native, settings);
     native.assets.preparationStats = startup.preparation;
     native.assets.portArtifact = portArtifactReader(options.portArtifacts || {},
       native.assets.decompressPortArtifact, { hashes: options.portArtifactHashes || {}, onInvalid });
     onPrepared(startup);
-  };
+    return startup;
+  }
   const lifecycle = {
-    enabled,
+    deferred,
     refreshing: false,
-    async prepare() {
-      defer = false;
-      if (!enabled) { clearPreparedResources(native); return null; }
-      const startup = await prepareStartupAssets(options, native, settings);
-      activate(startup);
-      return startup;
+    activateInitial() {
+      return initialPreparation ??= prepare().then(startup => {
+        if (deferred && (startup?.cancelled || startup?.preparation.cancelled))
+          throw new Error('asset preparation cancelled');
+        return startup;
+      });
     },
+    // Overlay publishers serialize mounting and refresh as one operation.
     async refresh(roots, { preparationIdentity, preparationAliases } = {}) {
+      if (deferred && initialPreparation) await initialPreparation;
       options.preparedGameRoots = roots;
       options.preparationIdentity = preparationIdentity;
       options.preparationAliases = preparationAliases;
-      if (defer) return;
+      if (deferred && !initialPreparation) return;
       lifecycle.refreshing = true;
       try {
         clearPreparedResources(native);
         options.portArtifacts = {};
         options.portArtifactHashes = {};
-        const startup = await lifecycle.prepare();
+        const startup = await prepare();
         if (startup?.cancelled || startup?.preparation.cancelled) throw new Error('asset preparation cancelled');
       } catch (error) {
         clearPreparedResources(native);
@@ -595,35 +604,32 @@ async function runSession(input, diagnostics, setNative) {
       fonts: options.preparationFonts, storage: native.storage, width: options.width, height: options.height });
     native.fs = createGameFilesystem(native.fs, path.join(options.saveRoot, 'game-files'));
     options.preparedGameRoots = prepareGameFiles(options, native);
-    const deferPreparation = Boolean(native.runtime.oneLoader);
     const preparationLifecycle = createPreparationLifecycle(options, native, settings, {
-      defer: deferPreparation,
       onPrepared(startup) {
         invalidatePreparation = startup.invalidate;
         invalidatePreparationCatalog = startup.invalidateCatalog;
       },
       onInvalid: id => recordPreparationInvalidation(id, 'prepared artifact')
     });
-    diagnostics.stage('asset-preparation');
-    let startup;
-    if (deferPreparation && preparationLifecycle.enabled) {
-      native.runtime.prepareInitialAssets = async () => {
-        delete native.runtime.prepareInitialAssets;
+    if (preparationLifecycle.deferred) {
+      let activation;
+      native.runtime.prepareInitialAssets = () => activation ??= (async () => {
         preparationLifecycle.refreshing = true;
         diagnostics.stage('asset-preparation');
         try {
-          const prepared = await preparationLifecycle.prepare();
-          if (prepared?.cancelled || prepared?.preparation.cancelled) throw new Error('asset preparation cancelled');
+          await preparationLifecycle.activateInitial();
           await memoryReclaimer.atBoundary('startup');
         } finally {
           preparationLifecycle.refreshing = false;
           diagnostics.stage('playing');
         }
-      };
-    } else if (preparationLifecycle.enabled) startup = await preparationLifecycle.prepare();
-    else clearPreparedResources(native);
-    if (startup?.cancelled || startup?.preparation.cancelled) { native.runtime.quit(); return; }
-    if (startup) await memoryReclaimer.atBoundary('startup');
+      })();
+    } else {
+      diagnostics.stage('asset-preparation');
+      const startup = await preparationLifecycle.activateInitial();
+      if (startup?.cancelled || startup?.preparation.cancelled) { native.runtime.quit(); return; }
+      if (startup) await memoryReclaimer.atBoundary('startup');
+    }
     native.runtime.refreshAssets = preparationLifecycle.refresh;
     native.assets.mapPreparationEnabled = options.assetPreparation.maps;
     console.log(`[pmjs] map preparation=${options.assetPreparation.maps ? "on" : "off"}`);

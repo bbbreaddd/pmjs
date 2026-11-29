@@ -309,14 +309,15 @@ test('runner refresh activates new artifact mappings and verification covers the
     sourcePath: source => f.source(source),
     installPreparedCatalog: () => ({ accepted: [], rejected: [] }),
     installDerivedCatalog: () => ({ accepted: [], rejected: [] }) };
-  const native = { assets, pollEvents: () => true, runtime: { memory: { snapshot: () => null } },
+  const native = { assets, pollEvents: () => true, runtime: { oneLoader: {}, memory: { snapshot: () => null } },
     storage: { readText: key => storage.get(key), remove: key => storage.delete(key) } };
   const options = { gameRoot: f.game, saveRoot: path.join(f.root, 'save'), bundleRoot: f.bundle,
     portDescriptors: descriptors, width: 64, height: 64,
     assetPreparation: { enabled: false, maps: false, cacheRoot: f.cache(), pageCodec: 'png', workspaceBytes: 1024 * 1024 } };
   t.mock.method(console, 'log', () => {});
   const lifecycle = createPreparationLifecycle(options, native, null);
-  await lifecycle.prepare();
+  assert.equal(lifecycle.deferred, false);
+  await lifecycle.activateInitial();
   const oldReader = assets.portArtifact;
   assert.equal(oldReader(PROCESSOR_ID + '/active').toString(), 'fixture-processed:A');
   assert.equal(storage.get(marker), 'requested-repair');
@@ -335,11 +336,43 @@ test('runner refresh activates new artifact mappings and verification covers the
   assert.equal(assets.portArtifact(PROCESSOR_ID + '/active'), null, 'failed refresh exposes ordinary fallback');
 });
 
+test('bundled and adapter processors retain eager preparation with OneLoader', () => {
+  const { createPreparationLifecycle } = require('../runner/index.cjs');
+  const f = fixture();
+  const native = { runtime: { oneLoader: {} } };
+  buildPortPreparation({ bundleRoot: f.bundle, processors: [f.processor] });
+  assert.equal(createPreparationLifecycle({ assetPreparation: { enabled: true },
+    bundleRoot: f.bundle }, native, null).deferred, false);
+  assert.equal(createPreparationLifecycle({ assetPreparation: { enabled: true },
+    preparationAdapters: [f.processor] }, native, null).deferred, false);
+  assert.equal(createPreparationLifecycle({ assetPreparation: { enabled: true } },
+    { runtime: {} }, null).deferred, false);
+});
+
+test('bundled processors run at startup with image preparation disabled', async t => {
+  const { createPreparationLifecycle } = require('../runner/index.cjs');
+  const f = fixture(); f.writeSources('A', 'declined');
+  buildPortPreparation({ bundleRoot: f.bundle, processors: [f.processor] });
+  const assets = { ...preparationLocks(),
+    sourcePath: source => f.source(source),
+    processImage: () => assert.fail('image preparation is disabled') };
+  const native = { assets, pollEvents: () => true, runtime: { oneLoader: {}, memory: { snapshot: () => null } },
+    storage: { readText: () => null } };
+  const options = { gameRoot: f.game, saveRoot: path.join(f.root, 'save'), bundleRoot: f.bundle,
+    assetPreparation: { enabled: false, maps: false, cacheRoot: f.cache(), pageCodec: 'png' } };
+  t.mock.method(console, 'log', () => {});
+  const lifecycle = createPreparationLifecycle(options, native, null);
+  assert.equal(lifecycle.deferred, false);
+  await lifecycle.activateInitial();
+  assert.equal(assets.portArtifact(PROCESSOR_ID + '/active').toString(), 'fixture-processed:A');
+});
+
 test('disabled runner preparation remains disabled during overlay refresh', async () => {
   const { createPreparationLifecycle } = require('../runner/index.cjs');
-  const native = { assets: { installPrepared: entries => assert.deepEqual(entries, []) } };
+  const native = { runtime: { oneLoader: {} }, assets: { installPrepared: entries => assert.deepEqual(entries, []) } };
   const lifecycle = createPreparationLifecycle({ assetPreparation: { enabled: false } }, native, null);
-  assert.equal(await lifecycle.prepare(), null);
+  assert.equal(lifecycle.deferred, false);
+  assert.equal(await lifecycle.activateInitial(), null);
   await lifecycle.refresh(['/unused']);
   assert.equal(native.assets.portArtifact('unused'), null);
 });
