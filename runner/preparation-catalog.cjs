@@ -10,7 +10,7 @@ const { createInvalidators, installationReport } = require('./preparation-state.
 const { discoverAdapterProcessors, discoverBundledProcessors, loadProcessor, selectedOutputs } = require('./port-preparation.cjs');
 const { CACHE_VERSION, PROCESSOR_IDENTITY } = require('./asset-preparation.cjs');
 const { COMPILER_VERSION } = require('./map-demand.cjs');
-const { fileIdentity } = require('./preparation-files.cjs');
+const { fileIdentity, fileIdentityMatches } = require('./preparation-files.cjs');
 
 // Bump when catalog contents or preparation decisions change incompatibly.
 const CATALOG_VERSION = 8;
@@ -235,9 +235,11 @@ async function loadCatalog(options) {
         !data.mapIndex || typeof data.mapIndex !== 'object' || !data.artifactHashes ||
         !Array.isArray(data.discoveredProcessors) || !data.processorHashes ||
         JSON.stringify(data.discoveredProcessors) !== JSON.stringify(processorDiscovery(options))) throw new Error('catalog metadata or processor discovery changed');
+    const filesystemTypes = new Map();
     for (const dependency of data.directories) {
       const stat = await fsp.stat(dependency.directory, { bigint: true }).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
-      if ((stat ? fileIdentity(stat) : null) !== dependency.identity) throw new Error('asset discovery directory changed');
+      if (stat ? !fileIdentityMatches(dependency.identity, stat, dependency.directory, filesystemTypes) : dependency.identity !== null)
+        throw new Error('asset discovery directory changed: ' + dependency.directory);
     }
     if (options.images !== false) {
       const settingsFile = native.assets.sourcePath?.('data/System.json') || path.join(gameRoot, 'data/System.json');
@@ -267,8 +269,9 @@ async function loadCatalog(options) {
         if (!dependency || typeof dependency.source !== 'string' || !/^[a-f0-9]{64}$/.test(dependency.hash || ''))
           throw new Error('invalid port source dependency');
         const file = native.assets.sourcePath?.(dependency.source) || path.join(gameRoot, dependency.source);
-        const current = fileIdentity(await fsp.stat(file, { bigint: true }));
-        if (file !== dependency.file || current !== dependency.identity) {
+        const stat = await fsp.stat(file, { bigint: true });
+        if (file !== dependency.file || !fileIdentityMatches(dependency.identity, stat, file, filesystemTypes)) {
+          const current = fileIdentity(stat);
           if (await hashFile(file) !== dependency.hash || fileIdentity(await fsp.stat(file, { bigint: true })) !== current)
             throw new Error('port source changed: ' + dependency.source);
         }
@@ -297,10 +300,13 @@ async function loadCatalog(options) {
       try {
         const source = dependencySource(options, dependency.source);
         const file = native.assets.sourcePath(source);
-        const current = fileIdentity(await fsp.stat(file, { bigint: true }));
-        if ((source.toLowerCase() === 'js/plugins.js' || file !== dependency.file || current !== dependency.identity) &&
-            (await dependencyHash(options, source, file) !== dependency.hash ||
-              fileIdentity(await fsp.stat(file, { bigint: true })) !== current || native.assets.sourcePath(source) !== file)) needsMaps = true;
+        const stat = await fsp.stat(file, { bigint: true });
+        if (source.toLowerCase() === 'js/plugins.js' || file !== dependency.file ||
+            !fileIdentityMatches(dependency.identity, stat, file, filesystemTypes)) {
+          const current = fileIdentity(stat);
+          if (await dependencyHash(options, source, file) !== dependency.hash ||
+              fileIdentity(await fsp.stat(file, { bigint: true })) !== current || native.assets.sourcePath(source) !== file) needsMaps = true;
+        }
       } catch { needsMaps = true; }
     }
     if ((needsMaps || needsPort) && !options.allowPartial) return null;
@@ -315,8 +321,9 @@ async function loadCatalog(options) {
         const file = native.assets.sourcePath ? native.assets.sourcePath(dependency.source) : path.join(gameRoot, dependency.source);
         if (file !== dependency.file)
           throw new Error('previously unprocessable source changed: ' + failure.source);
-        const current = fileIdentity(await fsp.stat(file, { bigint: true }));
-        if (current !== dependency.identity) {
+        const stat = await fsp.stat(file, { bigint: true });
+        if (!fileIdentityMatches(dependency.identity, stat, file, filesystemTypes)) {
+          const current = fileIdentity(stat);
           if (await hashFile(file) !== dependency.hash || fileIdentity(await fsp.stat(file, { bigint: true })) !== current)
             throw new Error('previously unprocessable source changed: ' + failure.source);
         }

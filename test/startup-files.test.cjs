@@ -32,6 +32,32 @@ test('startup receipts reuse unchanged bytes and rehash edits, replacements, upg
   assert.equal(repaired.hash(file), third); assert.equal(repaired.stats.hashedBytes, 5);
 });
 
+test('startup receipts reuse inode-only FUSE changes and still honor verification', t => {
+  const root = temporaryDirectory('startup-fuse-'), file = path.join(root, 'input');
+  const receipt = path.join(root, 'receipt.json');
+  fs.writeFileSync(file, 'input');
+  const cold = startupFiles(receipt, 1);
+  const expected = cold.hash(file);
+  cold.save();
+  const stat = fs.statSync, fstat = fs.fstatSync;
+  const remap = info => Object.assign(info, { ino: info.ino + 1n });
+  t.mock.method(fs, 'statSync', (name, options) => {
+    const info = stat(name, options);
+    return name === file && options?.bigint ? remap(info) : info;
+  });
+  t.mock.method(fs, 'fstatSync', (fd, options) => remap(fstat(fd, options)));
+  const filesystem = t.mock.method(fs, 'statfsSync', () => ({ type: 0x65735546 }));
+  for (const [verify, expectedReads] of [[false, 0], [true, 1]]) {
+    const warm = startupFiles(receipt, 1, verify);
+    assert.equal(warm.hash(file), expected);
+    assert.equal(warm.stats.hashedFiles, expectedReads);
+  }
+  filesystem.mock.mockImplementation(() => ({ type: 0xef53 }));
+  const nonFuse = startupFiles(receipt, 1);
+  assert.equal(nonFuse.hash(file), expected);
+  assert.equal(nonFuse.stats.hashedFiles, 1);
+});
+
 test('runtime identity notices added and removed files while warm content reads remain zero', () => {
   const root = temporaryDirectory('runtime-identity-');
   for (const directory of ['js', 'profiles', 'tools', 'runner']) fs.mkdirSync(path.join(root, directory));

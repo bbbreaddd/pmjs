@@ -13,10 +13,11 @@ const digest = value => crypto.createHash('sha256').update(value).digest('hex');
 const fileIdentity = stat => [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs, stat.birthtimeNs].join(':');
 
 function fileIdentityMatches(expected, stat, file, filesystemTypes = new Map()) {
-  if (expected === fileIdentity(stat)) return true;
+  const actual = fileIdentity(stat);
+  if (expected === actual) return true;
   if (!/^\d+(?::\d+){5}$/.test(expected || '')) return false;
   const before = expected.split(':');
-  const after = fileIdentity(stat).split(':');
+  const after = actual.split(':');
   if (before.length !== 6 || before.some((value, index) => index !== 1 && value !== after[index])) return false;
   if (!filesystemTypes.has(stat.dev)) {
     let type;

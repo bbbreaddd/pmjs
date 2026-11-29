@@ -3,9 +3,9 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { fileIdentity: identity, fileIdentityMatches } = require('./preparation-files.cjs');
 
 const digest = value => crypto.createHash('sha256').update(value).digest('hex');
-const identity = stat => [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs, stat.birthtimeNs].join(':');
 
 // Receipts are local metadata-based verification, not a signed installation seal.
 function startupFiles(file, generation, verify = false) {
@@ -17,16 +17,17 @@ function startupFiles(file, generation, verify = false) {
       previous = saved.files; savedChecksum = saved.checksum;
     }
   } catch { /* First launch, upgrade or damaged receipt requires content hashing. */ }
-  const files = {};
+  const files = {}, filesystemTypes = new Map();
   const stats = { hashedFiles: 0, hashedBytes: 0, reusedFiles: 0 };
   function hash(name) {
     name = path.resolve(name);
     const before = fs.statSync(name, { bigint: true });
     if (!before.isFile()) throw new Error('startup input is not a regular file: ' + name);
-    const signature = identity(before), cached = files[name] || previous[name];
-    if (!verify && cached?.identity === signature && /^[a-f0-9]{64}$/.test(cached.hash)) {
+    const cached = files[name] || previous[name];
+    if (!verify && /^[a-f0-9]{64}$/.test(cached?.hash || '') && fileIdentityMatches(cached.identity, before, name, filesystemTypes)) {
       files[name] = cached; ++stats.reusedFiles; return cached.hash;
     }
+    const signature = identity(before);
     const descriptor = fs.openSync(name, 'r');
     let checksum;
     try {

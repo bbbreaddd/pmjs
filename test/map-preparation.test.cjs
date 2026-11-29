@@ -926,7 +926,7 @@ for (const encrypted of [false, true]) test('catalog rebinds relocated tile sour
   after.releaseCacheLease();
 });
 
-test('native tile repair appends only rejected maps and retains a usable partial catalog', async () => {
+test('native tile repair appends only rejected maps and retains a usable partial catalog', async t => {
   const { loadCatalog } = require('../runner/preparation-catalog.cjs');
   const f = fixture();
   fs.writeFileSync(path.join(f.gameRoot, 'data/Map002.json'), JSON.stringify({ ...f.map, events: [null] }));
@@ -960,8 +960,16 @@ test('native tile repair appends only rejected maps and retains a usable partial
   assert.deepEqual(Object.keys(result.maps.index), ['1']);
   assert.equal(result.catalogSaved, true);
   result.releaseCacheLease();
+  const originalStat = fs.promises.stat;
+  t.mock.method(fs.promises, 'stat', async (file, options) => {
+    const stat = await originalStat(file, options);
+    return options?.bigint && file.startsWith(f.gameRoot) ? { ...stat, ino: stat.ino + 1n } : stat;
+  });
+  t.mock.method(fs, 'statfsSync', () => ({ type: 0x65735546 }));
+  const reads = t.mock.method(fs, 'createReadStream');
   const warm = await loadCatalog(options);
   assert.equal(warm.maps.entries.length, 1);
+  assert.equal(reads.mock.callCount(), 0, 'FUSE inode changes do not rehash map or fallback dependencies');
   assert.equal(warm.maps.ordinaryFailures[0].source, 'Map002.json');
   assert.equal(warm.maps.ordinaryFailures[0].kind, 'installation');
   warm.releaseCacheLease();

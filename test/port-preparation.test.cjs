@@ -262,16 +262,27 @@ test('source paths and processor helpers cannot escape their declared roots', ()
   assert.throws(() => loadProcessor(f.processor), /invalid/);
 });
 
-test('warm catalogs validate generated and declined port sources before exposing artifacts', async () => {
+test('warm catalogs validate generated and declined port sources before exposing artifacts', async t => {
   const f = fixture(); f.writeSources('A', 'declined');
   const assets = { ...preparationLocks(), installPreparedCatalog: entries => ({ accepted: entries.map(entry => entry.source), rejected: [] }),
     installDerivedCatalog: () => ({ accepted: [], rejected: [] }) };
   const options = { gameRoot: f.game, cacheRoot: f.cache(), native: { assets }, images: false,
     maps: false, adapters: [f.processor], logger: f.logger, fastStartup: true };
   const cold = await prepareGameAssets(options); cold.releaseCacheLease();
-  assert.ok(await loadCatalog(options));
+  const stat = fs.promises.stat;
+  const statProbe = t.mock.method(fs.promises, 'stat', async (file, options) => {
+    const value = await stat(file, options);
+    return options?.bigint && file === f.source(ACTIVE_SOURCE) ? { ...value, ino: value.ino + 1n } : value;
+  });
+  t.mock.method(fs, 'statfsSync', () => ({ type: 0x65735546 }));
+  const reads = t.mock.method(fs, 'createReadStream');
+  const warm = await loadCatalog(options);
+  assert.ok(warm);
+  warm.releaseCacheLease();
+  assert.equal(reads.mock.callCount(), 0, 'FUSE inode changes do not rehash port dependencies');
   fs.writeFileSync(f.source(ACTIVE_SOURCE), 'B');
   assert.equal(await loadCatalog(options), null);
+  statProbe.mock.restore();
   const repaired = await prepareGameAssets(options); repaired.releaseCacheLease();
   assert.equal(reader(repaired.portArtifacts)(PROCESSOR_ID + '/active').toString(), 'fixture-processed:B');
   fs.writeFileSync(f.source(DECLINED_SOURCE), 'changed decline');

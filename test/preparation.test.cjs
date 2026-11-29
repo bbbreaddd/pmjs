@@ -980,7 +980,7 @@ test('catalog image eligibility follows sideview plugin metadata without invalid
   assert.equal(f.jobs.at(-1), 'img/sv_actors/hero.png');
 });
 
-test('warm catalogs discover newly added images in existing and newly created directories', async () => {
+test('warm catalogs discover newly added images in existing and newly created directories', async t => {
   const f = fixture(), assets = f.options.native.assets;
   assets.installPrepared = (entries, capture) => {
     for (const entry of entries) if (capture) entry.pageIdentities = ['page-id'];
@@ -990,7 +990,20 @@ test('warm catalogs discover newly added images in existing and newly created di
   assets.installDerivedCatalog = () => ({ accepted: [], rejected: [] });
   const options = { ...f.options, fastStartup: true };
   const first = await prepareGameAssets(options); first.releaseCacheLease();
-  fs.writeFileSync(path.join(f.gameRoot, 'img/pictures/new.png'), PNG);
+  const pictures = path.join(f.gameRoot, 'img/pictures');
+  const originalStat = fs.promises.stat;
+  t.mock.method(fs.promises, 'stat', async (file, options) => {
+    const value = await originalStat(file, options);
+    return file === pictures && options?.bigint ? { ...value, ino: value.ino + 1n } : value;
+  });
+  const filesystem = t.mock.method(fs, 'statfsSync', () => ({ type: 0x65735546 }));
+  const warm = await loadCatalog(options);
+  assert.equal(warm?.images.catalogHit, true, 'FUSE inode drift preserves the catalog');
+  warm.releaseCacheLease();
+  filesystem.mock.mockImplementation(() => ({ type: 0xef53 }));
+  assert.equal(await loadCatalog(options), null, 'inode drift on a non-FUSE filesystem invalidates the catalog');
+  filesystem.mock.mockImplementation(() => ({ type: 0x65735546 }));
+  fs.writeFileSync(path.join(pictures, 'new.png'), PNG);
   assert.equal(await loadCatalog(options), null);
   const second = await prepareGameAssets(options); second.releaseCacheLease();
   assert.equal(second.images.generated, 1);
