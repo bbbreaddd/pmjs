@@ -806,6 +806,39 @@ test('an interrupted state publication keeps the previous committed state and li
   assert.equal((await f.run()).validation.hashedFiles, 0);
 });
 
+test('preparation reclaims abandoned metadata stages without touching neighboring files', async () => {
+  const f = fixture(), first = await f.run();
+  const staged = [
+    'preparation-state.json.stage-0123456789ab',
+    'startup-catalog.json.stage-0123456789ab',
+    'startup-catalog-' + 'a'.repeat(64) + '.json.stage-0123456789ab',
+    'invalidations/' + 'b'.repeat(64) + '.json.stage-0123456789ab',
+  ];
+  fs.mkdirSync(path.join(first.root, 'invalidations'), { recursive: true });
+  const neighbor = path.join(first.root, 'startup-catalog.json.stage-not-a-runtime-file');
+  for (const file of [...staged.map(name => path.join(first.root, name)), neighbor])
+    fs.writeFileSync(file, 'interrupted write');
+
+  const recovered = await f.run();
+  assert.equal(recovered.images.hits, 1);
+  assert.ok(staged.every(name => !fs.existsSync(path.join(first.root, name))));
+  assert.ok(fs.existsSync(neighbor));
+});
+
+test('catalog cleanup failure preserves installed resources', async t => {
+  const f = fixture(), first = await f.run();
+  const catalog = path.join(first.root, 'startup-catalog.json');
+  const remove = fs.promises.rm;
+  t.mock.method(fs.promises, 'rm', async (file, options) => {
+    if (file === catalog) throw new Error('fixture catalog removal failure');
+    return remove(file, options);
+  });
+  const result = await f.run();
+  assert.equal(result.images.installed, 1);
+  assert.equal(result.images.error, undefined);
+  assert.ok(f.warnings.some(message => message.includes('preparation cleanup deferred: fixture catalog removal failure')));
+});
+
 test('runtime recipes override packaged defaults and invalid choices affect only their asset', async () => {
   const f = fixture(), seen = [], processImage = f.options.native.assets.processImage;
   f.options.native.assets.processImage = (...args) => { seen.push(args[2]); return processImage(...args); };

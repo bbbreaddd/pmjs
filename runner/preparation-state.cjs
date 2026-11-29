@@ -155,7 +155,12 @@ async function openPreparation({ gameRoot, cacheRoot, native, verifyHashes = fal
     () => onProgress({ phase: 'wait', completed: 0, total: 0 }), native.assets);
   if (!releaseLock) return null;
   try {
-
+    try {
+      for (const entry of await fsp.readdir(root, { withFileTypes: true })) {
+        if (entry.isFile() && /^(?:preparation-state|startup-catalog(?:-[a-f0-9]{64})?)\.json\.stage-[a-f0-9]{12}$/.test(entry.name))
+          await fsp.rm(path.join(root, entry.name), { force: true });
+      }
+    } catch (error) { logger.warn('[pmjs] preparation staging cleanup deferred: ' + error.message); }
     await applyPendingInvalidations({ root, native, logger });
     const filename = path.join(root, 'preparation-state.json');
     let saved = {}, verifiedChecksum = null;
@@ -352,8 +357,8 @@ async function openPreparation({ gameRoot, cacheRoot, native, verifyHashes = fal
           session.releaseLease = await adoptInstalledLease(native.assets, root, retained);
         }
         if (!committed) return;
-        await fsp.rm(path.join(root, preparationIdentity ? 'startup-catalog-' + preparationIdentity + '.json' : 'startup-catalog.json'), { force: true });
         try {
+          await fsp.rm(path.join(root, preparationIdentity ? 'startup-catalog-' + preparationIdentity + '.json' : 'startup-catalog.json'), { force: true });
           if (session.packedFiles === null && session.phaseStates.get('images') === 'completed')
             await fsp.rename(path.join(root, 'packed-images.json'), path.join(root, 'packed-images.invalid.json'));
           else if (session.phaseStates.get('images') === 'completed')
@@ -425,10 +430,16 @@ async function invalidateCatalog({ root, native, logger = console }) {
 async function applyPendingInvalidations({ root, native, logger = console }) {
   try {
     const directory = path.join(root, 'invalidations');
-    const names = await fsp.readdir(directory).catch(error => {
+    const entries = await fsp.readdir(directory, { withFileTypes: true }).catch(error => {
       if (error.code === 'ENOENT') return []; throw error;
     });
-    const markers = names.filter(name => /^[a-f0-9]{64}\.json$/.test(name)).map(name => path.join(directory, name));
+    try {
+      for (const entry of entries) {
+        if (entry.isFile() && /^[a-f0-9]{64}\.json\.stage-[a-f0-9]{12}$/.test(entry.name))
+          await fsp.rm(path.join(directory, entry.name), { force: true });
+      }
+    } catch (error) { logger.warn('[pmjs] invalidation staging cleanup deferred: ' + error.message); }
+    const markers = entries.filter(entry => /^[a-f0-9]{64}\.json$/.test(entry.name)).map(entry => path.join(directory, entry.name));
     if (!markers.length) return;
     for (const name of await fsp.readdir(root))
       if (/^startup-catalog(?:-[a-f0-9]{64})?\.json$/.test(name)) await fsp.rm(path.join(root, name), { force: true });
