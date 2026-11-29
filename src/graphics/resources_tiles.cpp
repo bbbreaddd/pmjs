@@ -222,39 +222,51 @@ std::string ImageStore::effectiveTileSet(const ImageFileSource& source, const st
 }
 bool ImageStore::installTileSet(PreparedTileSet descriptor,
     const std::vector<std::string>* pageIdentities, const std::vector<std::string>* snapshotIdentities,
-    std::vector<std::string>* capturedPages, std::vector<std::string>* capturedSnapshots) {
+    std::vector<std::string>* capturedPages, std::vector<std::string>* capturedSnapshots,
+    std::string* rejectionReason) {
+  auto reject = [&](const char* reason) {
+    if (rejectionReason) *rejectionReason = reason;
+    return false;
+  };
   if (pageIdentities && (!snapshotIdentities || pageIdentities->size() != descriptor.pages.size() ||
-      snapshotIdentities->size() != descriptor.sources.size())) return false;
+      snapshotIdentities->size() != descriptor.sources.size())) return reject("identity-count-mismatch");
   if (descriptor.version != 1 || descriptor.halo < 1 || descriptor.halo > 32 || descriptor.identity.empty() ||
       descriptor.identity.size() > 256 || descriptor.pages.empty() || descriptor.pages.size() > 4096 ||
-      descriptor.sources.empty() || descriptor.sources.size() > 512 || !descriptor.directory.is_absolute()) return false;
+      descriptor.sources.empty() || descriptor.sources.size() > 512 || !descriptor.directory.is_absolute())
+    return reject("invalid-descriptor");
   auto catalog = std::make_shared<TileCatalog>();
   for (const auto& page : descriptor.pages) {
     if (page.width <= 0 || page.height <= 0 || page.width > 2048 || page.height > 2048 ||
-        page.path.empty() || page.path.is_absolute() || page.path.has_parent_path()) return false;
+        page.path.empty() || page.path.is_absolute() || page.path.has_parent_path())
+      return reject("invalid-page");
     auto file = pageIdentities ? nullptr : openFile(descriptor.directory/page.path);
     const auto identity = pageIdentities ? pageIdentities->at(catalog->pageIdentities.size()) : file ? file->key() : "";
-    if (identity.empty()) return false;
+    if (identity.empty()) return reject("missing-page");
     catalog->pageIdentities.push_back(identity);
   }
   std::unordered_set<std::string> sources;
   for (const auto& source : descriptor.sources) {
     if (!checkedImageExtent(source.width, source.height, 8192, 128U*1024U*1024U) ||
-        source.regions.size() > 65536 || !source.snapshot.is_absolute()) return false;
+        source.regions.size() > 65536 || !source.snapshot.is_absolute()) return reject("invalid-source");
     auto original = pageIdentities ? nullptr : openFile(source.path);
     auto snapshot = pageIdentities ? nullptr : openFile(source.snapshot);
-    if ((!pageIdentities && (!original || !snapshot || original->key() != source.identity)) ||
-        source.identity.empty() || !sources.insert(source.identity).second) return false;
+    if (!pageIdentities) {
+      if (!original) return reject("missing-source");
+      if (!snapshot) return reject("missing-snapshot");
+      if (original->key() != source.identity) return reject("source-identity-mismatch");
+    }
+    if (source.identity.empty() || !sources.insert(source.identity).second)
+      return reject("duplicate-source-identity");
     for (const auto& region : source.regions) {
       if (!inside(region.rect, source.width, source.height) || region.page < 0 ||
-          static_cast<std::size_t>(region.page) >= descriptor.pages.size()) return false;
+          static_cast<std::size_t>(region.page) >= descriptor.pages.size()) return reject("invalid-region");
       const auto& page = descriptor.pages[region.page];
       if (!inside(region.atlas, page.width, page.height) || region.atlas[0] < descriptor.halo || region.atlas[1] < descriptor.halo ||
           region.atlas[0]+region.atlas[2]+descriptor.halo > page.width || region.atlas[1]+region.atlas[3]+descriptor.halo > page.height ||
-          region.atlas[2] != region.rect[2] || region.atlas[3] != region.rect[3]) return false;
+          region.atlas[2] != region.rect[2] || region.atlas[3] != region.rect[3]) return reject("invalid-region-atlas");
     }
     const auto snapshotIdentity = pageIdentities ? snapshotIdentities->at(catalog->snapshotIdentities.size()) : snapshot->key();
-    if (snapshotIdentity.empty()) return false;
+    if (snapshotIdentity.empty()) return reject("empty-snapshot-identity");
     catalog->snapshotIdentities.push_back(snapshotIdentity);
   }
   if (capturedPages) *capturedPages = catalog->pageIdentities;

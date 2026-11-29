@@ -831,13 +831,13 @@ napi_value processTiles(napi_env env, napi_callback_info info) { return startTil
 napi_value replayTiles(napi_env env, napi_callback_info info) { return startTileWork(env, info, true); }
 
 napi_value installTileSetsImpl(napi_env env, napi_callback_info info, bool catalog) try {
-  const auto args = arguments(env, info, 3);
+  const auto args = arguments(env, info, 4);
   const bool capture = !catalog && args.size() > 1 && asBoolean(env, args[1]);
   const bool detailed = args.size() > 2 && asBoolean(env, args[2]);
   PreparationInstallReport report;
   auto& value = host(env);
   const auto count = arrayLength(env, args.at(0), 65536);
-  value.images.clearTileSetIndex();
+  if (catalog || args.size() < 4 || !asBoolean(env, args[3])) value.images.clearTileSetIndex();
   std::uint32_t installed = 0;
   for (std::uint32_t i = 0; i < count; ++i) {
     std::string identifier = std::to_string(i);
@@ -891,7 +891,8 @@ napi_value installTileSetsImpl(napi_env env, napi_callback_info info, bool catal
         }
       }
       std::vector<std::string> capturedPages, capturedSnapshots;
-      if (value.images.installTileSet(std::move(setValue), catalog ? &pages : nullptr, catalog ? &snapshots : nullptr, capture ? &capturedPages : nullptr, capture ? &capturedSnapshots : nullptr)) {
+      std::string rejectionReason;
+      if (value.images.installTileSet(std::move(setValue), catalog ? &pages : nullptr, catalog ? &snapshots : nullptr, capture ? &capturedPages : nullptr, capture ? &capturedSnapshots : nullptr, &rejectionReason)) {
         ++installed;
         report.accepted.push_back(identifier);
         if (capture) {
@@ -902,7 +903,7 @@ napi_value installTileSetsImpl(napi_env env, napi_callback_info info, bool catal
             set(env, entry, name, list);
           }
         }
-      } else report.rejected.emplace_back(identifier, "tile sources, pages or descriptor rejected");
+      } else report.rejected.emplace_back(identifier, rejectionReason.empty() ? "tile sources, pages or descriptor rejected" : rejectionReason);
     } catch (const std::exception& error) { report.reject(env, identifier, error.what()); }
   }
   return detailed ? report.result(env) : number(env, installed);

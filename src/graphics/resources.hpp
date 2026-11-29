@@ -233,7 +233,8 @@ class ImageStore {
   bool installTileSet(PreparedTileSet descriptor,
       const std::vector<std::string>* pageIdentities = nullptr,
       const std::vector<std::string>* snapshotIdentities = nullptr,
-      std::vector<std::string>* capturedPages = nullptr, std::vector<std::string>* capturedSnapshots = nullptr);
+      std::vector<std::string>* capturedPages = nullptr, std::vector<std::string>* capturedSnapshots = nullptr,
+      std::string* rejectionReason = nullptr);
   void clearTileSetIndex();
   std::optional<ImageInfo> createTileSlot(ImageHandle handle, int width, int height);
   bool hasTileBacking(ImageHandle handle) const;
