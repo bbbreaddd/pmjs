@@ -309,7 +309,7 @@ async function openPreparation({ gameRoot, cacheRoot, native, verifyHashes = fal
         pending.delete(inside(root, from));
         touched.add(relative);
       },
-      async finish() {
+      async finish(publishCatalog) {
         const retainedConfigurations = new Set();
         if (preparationIdentity) {
           const configurations = data.indices.preparations || [];
@@ -329,11 +329,6 @@ async function openPreparation({ gameRoot, cacheRoot, native, verifyHashes = fal
           for (const configuration of data.indices.preparations)
             for (const key of [...configuration.results, ...(configuration.previousResults || [])]) retainedConfigurations.add(key);
           stateDirty = true;
-          const identities = new Set(data.indices.preparations.map(item => item.identity));
-          for (const name of await fsp.readdir(root)) {
-            const match = /^startup-catalog-([a-f0-9]{64})\.json$/.exec(name);
-            if (match && !identities.has(match[1])) await fsp.rm(path.join(root, name), { force: true });
-          }
         }
         for (const key of Object.keys(data.results)) {
           const phase = key.startsWith('maps/') ? 'maps' : key.startsWith('port/') ? 'port' : 'images';
@@ -370,12 +365,23 @@ async function openPreparation({ gameRoot, cacheRoot, native, verifyHashes = fal
           session.releaseLease = await adoptInstalledLease(native.assets, root, retained);
         }
         if (!committed) return;
+        finalizedState = true;
         try {
-          await fsp.rm(path.join(root, preparationIdentity ? 'startup-catalog-' + preparationIdentity + '.json' : 'startup-catalog.json'), { force: true });
           if (session.packedFiles === null && session.phaseStates.get('images') === 'completed')
             await fsp.rename(path.join(root, 'packed-images.json'), path.join(root, 'packed-images.invalid.json'));
           else if (session.phaseStates.get('images') === 'completed')
             await require('./packed-cache.cjs').repairPackedCache(root, session.packedFiles);
+          const catalog = path.join(root, preparationIdentity ? 'startup-catalog-' + preparationIdentity + '.json' : 'startup-catalog.json');
+          if (publishCatalog) {
+            if (!await publishCatalog() && fs.existsSync(catalog)) return;
+          } else await fsp.rm(catalog, { force: true });
+          if (preparationIdentity) {
+            const identities = new Set(data.indices.preparations.map(item => item.identity));
+            for (const name of await fsp.readdir(root)) {
+              const match = /^startup-catalog-([a-f0-9]{64})\.json$/.exec(name);
+              if (match && !identities.has(match[1])) await fsp.rm(path.join(root, name), { force: true });
+            }
+          }
           await retainLeases(root, retained);
           async function prune(directory, nested = false) {
             for (const entry of await fsp.readdir(directory, { withFileTypes: true }).catch(error => {
@@ -384,7 +390,9 @@ async function openPreparation({ gameRoot, cacheRoot, native, verifyHashes = fal
               const file = path.join(directory, entry.name);
               if (nested && entry.isDirectory()) { await prune(file); continue; }
               const key = entry.name.replace(/\.png$/, '');
-              if ((/^[a-f0-9]{64}(?:-[a-f0-9]{12})?$/.test(key) || entry.name.startsWith('.stage-')) && !retained.has(key))
+              const stage = entry.isDirectory() && /^\.stage-[a-zA-Z0-9]{6}$/.test(entry.name) ||
+                entry.isFile() && /^(?:\.stage-[a-f0-9]{12}\.png|[a-f0-9]{64}\.png\.stage-[a-f0-9]{12})$/.test(entry.name);
+              if (stage || /^[a-f0-9]{64}(?:-[a-f0-9]{12})?$/.test(key) && !retained.has(key))
                 await fsp.rm(file, { recursive: true, force: true });
             }
           }
@@ -392,7 +400,6 @@ async function openPreparation({ gameRoot, cacheRoot, native, verifyHashes = fal
           await prune(path.join(root, 'port'), true);
           await reclaimLegacyOutputs(cacheRoot, native.assets, logger);
         } catch (error) { logger.warn('[pmjs] preparation cleanup deferred: ' + error.message); }
-        finalizedState = true;
       },
       async close() {
         try { if (!finalizedState) await session.checkpoint(); }

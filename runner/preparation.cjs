@@ -143,15 +143,17 @@ async function prepareGameAssets(options) {
     result.cancelled = shouldCancel() || result.images?.cancelled || result.maps?.cancelled || false;
     if (!result.cancelled) {
       try {
-        await session.finish();
-        result.portArtifactHashes = Object.fromEntries(Object.entries(session.data.results)
+        const artifactHashes = () => Object.fromEntries(Object.entries(session.data.results)
           .filter(([key, record]) => record?.id && record.outputs?.['data.pma1'] &&
             result.portArtifacts.get(record.id) === path.join(session.root, key, 'data.pma1'))
           .map(([, record]) => [record.id, record.outputs['data.pma1']]));
-        if (options.fastStartup) {
+        await session.finish(options.fastStartup ? async () => {
+          result.portArtifactHashes = artifactHashes();
           try { result.catalogSaved = await require('./preparation-catalog.cjs').saveCatalog(options, session, result); }
           catch (error) { logger.warn('[pmjs] cannot save startup catalog: ' + error.message); }
-        }
+          return result.catalogSaved;
+        } : null);
+        result.portArtifactHashes ??= artifactHashes();
       }
       catch (error) {
         if (offline) throw error;

@@ -834,8 +834,11 @@ test('preparation reclaims abandoned metadata stages without touching neighborin
     'startup-catalog.json.stage-0123456789ab',
     'startup-catalog-' + 'a'.repeat(64) + '.json.stage-0123456789ab',
     'invalidations/' + 'b'.repeat(64) + '.json.stage-0123456789ab',
+    'maps/sources/.stage-0123456789ab.png',
+    'maps/sources/' + 'c'.repeat(64) + '.png.stage-0123456789ab',
   ];
   fs.mkdirSync(path.join(first.root, 'invalidations'), { recursive: true });
+  fs.mkdirSync(path.join(first.root, 'maps/sources'), { recursive: true });
   const neighbor = path.join(first.root, 'startup-catalog.json.stage-not-a-runtime-file');
   for (const file of [...staged.map(name => path.join(first.root, name)), neighbor])
     fs.writeFileSync(file, 'interrupted write');
@@ -844,6 +847,39 @@ test('preparation reclaims abandoned metadata stages without touching neighborin
   assert.equal(recovered.images.hits, 1);
   assert.ok(staged.every(name => !fs.existsSync(path.join(first.root, name))));
   assert.ok(fs.existsSync(neighbor));
+});
+
+test('a failed catalog replacement leaves the last published catalog usable', async t => {
+  const f = fixture(), assets = f.options.native.assets;
+  const install = assets.installPrepared;
+  assets.installPrepared = (entries, capture) => {
+    if (capture) for (const entry of entries) entry.pageIdentities = ['page-id'];
+    return install(entries);
+  };
+  assets.installPreparedCatalog = install;
+  assets.installDerivedCatalog = () => ({ accepted: [], rejected: [] });
+  const options = { ...f.options, fastStartup: true };
+  const first = await f.run({ fastStartup: true });
+  assert.equal(first.catalogSaved, true);
+  const catalog = path.join(first.root, 'startup-catalog.json');
+  const committed = fs.readFileSync(catalog);
+  const rename = fs.promises.rename;
+  t.mock.method(fs.promises, 'rename', async (from, to) => {
+    if (to === catalog) throw new Error('fixture catalog publication failure');
+    return rename(from, to);
+  });
+  const source = path.join(f.gameRoot, 'img/pictures/a.png');
+  fs.appendFileSync(source, 'changed');
+  const second = await f.run({ fastStartup: true });
+  assert.notEqual(second.catalogSaved, true);
+  assert.equal(second.images.installed, 1);
+  assert.notEqual(second.images.entries[0].directory, first.images.entries[0].directory);
+  assert.ok(fs.existsSync(first.images.entries[0].directory));
+  assert.deepEqual(fs.readFileSync(catalog), committed);
+  fs.writeFileSync(source, PNG);
+  const warm = await loadCatalog(options);
+  assert.ok(warm?.images.catalogHit);
+  warm.releaseCacheLease();
 });
 
 test('catalog cleanup failure preserves installed resources', async t => {
