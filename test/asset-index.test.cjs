@@ -30,18 +30,27 @@ test('generated map indexes omit local source metadata without changing cached d
   const descriptor = Object.freeze({ version: 1, halo: 1,
     pages: [{ path: 'tiles-0.png', width: 50, height: 50 }], sources: Object.freeze([source]) });
   const preparation = require('../runner/preparation.cjs');
-  let failure = false;
-  t.mock.method(preparation, 'prepareGameAssets', async () => failure ? { images: { failedFiles: 1 } } : ({ maps: {
-    selected: 1, index: { 1: { identity: 'map-1' } }, entries: [{ identity: 'map-1', directory: root,
-      descriptor, outputs: [{ path: 'tiles-0.png', hash: checksum }] }] } }));
+  let failedFiles = 1;
+  t.mock.method(preparation, 'prepareGameAssets', async ({ logger }) => {
+    const corruptImage = 'img/characters/corrupt.png';
+    logger.warn(`[pmjs] asset preparation fallback ${corruptImage}: invalid PNG`);
+    return { images: { failedFiles, ordinaryFailures: [{ source: corruptImage }],
+      decisions: [], entries: [], decryptedEntries: [] },
+    maps: {
+      selected: 1, index: { 1: { identity: 'map-1' } }, entries: [{ identity: 'map-1', directory: root,
+        descriptor, outputs: [{ path: 'tiles-0.png', hash: checksum }] }],
+    } };
+  });
   const modulePath = require.resolve('../runner/asset-index.cjs');
   const originalModule = require.cache[modulePath];
   delete require.cache[modulePath];
   t.after(() => { require.cache[modulePath] = originalModule; });
   const { generateAssetIndex } = require(modulePath);
-  await generateAssetIndex({ root, gameRoot, output, includeAssets: true,
+  const report = await generateAssetIndex({ root, gameRoot, output, includeAssets: true,
     options: { width: 816, height: 624, assetPreparation: { enabled: true, maps: true, recipes: [], pageCodec: 'png' } } });
   const index = JSON.parse(fs.readFileSync(path.join(output, 'asset-index.json')));
+  assert.deepEqual(index.images, []);
+  assert.match(report.warnings[0], /corrupt\.png: invalid PNG/);
   const { snapshot, sourceIdentity, ...portableSource } = source;
   assert.deepEqual(index.maps.entries[0].descriptor, { ...descriptor, sources: [portableSource] });
   assert.equal(descriptor.sources[0].snapshot, snapshot);
@@ -49,7 +58,7 @@ test('generated map indexes omit local source metadata without changing cached d
   assert.deepEqual(index.maps.entries[0].outputs,
     [{ path: 'assets/maps/map-1/tiles-0.png', hash: checksum }]);
   assert.equal(fs.readFileSync(path.join(output, index.maps.entries[0].outputs[0].path), 'utf8'), 'prepared page');
-  failure = true;
+  failedFiles = 2;
   await assert.rejects(generateAssetIndex({ root, gameRoot, output, includeAssets: false,
     options: { width: 816, height: 624, assetPreparation: { enabled: true, maps: true } } }), /asset index incomplete/);
 });
@@ -301,6 +310,11 @@ test('offline asset lookup follows native VFS case folding and rejects path coll
     path.join(root, 'Img', 'Characters', 'Hero.png'));
   assert.equal(offline.assets.sourcePath('IMG//characters/./Hero.png'),
     path.join(root, 'Img', 'Characters', 'Hero.png'));
+  assert.deepEqual(offline.assets.inspectPreparationSource('IMG/characters/Hero.png'), {
+    file: offline.assets.sourcePath('img/characters/hero.png'),
+    identity: offline.assets.sourceIdentity('img/characters/hero.png'),
+  });
+  assert.equal(offline.assets.inspectPreparationSource('../Hero.png'), null);
   assert.deepEqual(offline.fs.readDirectory('IMG/characters'), ['Hero.png']);
   assert.equal(offline.assets.sourcePath('../Hero.png'), null);
   assert.equal(offline.fs.exists('directoryalias'), true);

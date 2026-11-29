@@ -119,20 +119,22 @@ function offlineFilesystem(gameRoot, derived) {
       directories.get(key) || null : null;
   };
   const exists = logical => resolve(logical) !== null || directory(logical) !== null;
+  const inspectPreparationSource = logical => {
+    const file = resolve(logical);
+    if (!file) return null;
+    const stat = fs.statSync(file);
+    return { file, identity: [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(':') };
+  };
   const assets = {
     sourcePath: resolve,
+    inspectPreparationSource,
     addDerived: (logical, file) => {
       const key = normalize(logical);
       if (!key) throw new Error('invalid derived logical path');
       if (derivedFiles.has(key)) throw new Error('case-insensitive derived path collision: ' + logical);
       derivedFiles.set(key, { logical, file });
     },
-    sourceIdentity: logical => {
-      const source = resolve(logical);
-      if (!source) return null;
-      const stat = fs.statSync(source);
-      return [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(':');
-    }
+    sourceIdentity: logical => inspectPreparationSource(logical)?.identity ?? null
   };
   const game = {
     exists,
@@ -305,8 +307,9 @@ async function generateAssetIndex({ root, gameRoot, options, output, includeAsse
     const images = prepared.images || { total: 0, prepared: 0, decisions: [], entries: [], decryptedEntries: [] };
     let maps = prepared.maps || null;
     if (prepared.cancelled) throw new Error('asset preparation cancelled');
-    if (images.error || images.failedFiles > 0)
-      throw new Error('asset index incomplete: ' + (images.error || `${images.failedFiles} asset preparation failures`));
+    const unclassifiedFailures = (images.failedFiles || 0) - (images.ordinaryFailures?.length || 0);
+    if (images.error || unclassifiedFailures > 0)
+      throw new Error('asset index incomplete: ' + (images.error || `${unclassifiedFailures} asset preparation failures`));
     if (maps?.error) throw new Error('map index unavailable: ' + maps.error);
     for (const desc of portDescriptors) {
       desc.outputs = [];
