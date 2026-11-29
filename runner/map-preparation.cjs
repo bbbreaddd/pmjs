@@ -394,22 +394,24 @@ async function prepareMapsPhase({ gameRoot, cacheRoot, native, width = 816, heig
           })).sort((a, b) => a.rank - b.rank || a.originalIndex - b.originalIndex).map(item => item.filename);
         })()
       : data;
-    for (let index = 0; index < orderedData.length; ++index) {
-      if (shouldCancel()) { result.cancelled = true; break; }
-      const filename = orderedData[index], mapId = Number(filename.match(/\d+/)[0]);
+    const installationDependencies = new Map();
+    async function prepareMap(filename, index, repair = false) {
+      if (shouldCancel()) { result.cancelled = true; return; }
+      const mapId = Number(filename.match(/\d+/)[0]);
       report('compile', filename, index, orderedData.length);
       let declined = false;
       let stage, dependencies, row = { mapId, filename, selected: false };
       try {
         const tiledFile = 'maps/Map'+mapId+'.json';
-        const tiled = game.exists(tiledFile), cachedInputs = previousInputs[filename];
+        const tiled = game.exists(tiledFile), cachedInputs = repair ? mapInputs[filename] : previousInputs[filename];
         let demand, compile, visualContract, cachedEntryKey, cachedEntrySources;
         const compilationKey = inputs => identity({ compiler: COMPILER_VERSION, processor: native.assets.tilePreparationVersion,
           compilation: true, dependencies: [...sharedDependencies,...inputs].map(input=>input.hash), width, height });
         if (!recompileMapInputs.has(filename) && cachedInputs && cachedInputs.tiled === tiled) {
           dependencies = await unchangedDependencies(cachedInputs).catch(() => null);
           if (dependencies) {
-            const cached = previousCompilations[compilationKey(dependencies)];
+            const key = compilationKey(dependencies);
+            const cached = repair ? compilations[key] : previousCompilations[key];
             if (cached && HASH.test(cachedInputs.contractHash)) {
               demand = { ...cached, contractHash: cachedInputs.contractHash };
               if (HASH.test(cachedInputs.entryKey || '') && Array.isArray(cachedInputs.entrySources)) {
@@ -462,7 +464,7 @@ async function prepareMapsPhase({ gameRoot, cacheRoot, native, width = 816, heig
           files.writeManifest(stage, { filename, compiler: COMPILER_VERSION, key: refusalKey,
             descriptor: null, descriptorHash: identity(null), outputs: [], reason: error.message });
           await validateDependencies([...sharedDependencies, ...dependencies]);
-          if (shouldCancel()) { result.cancelled=true; break; }
+          if (shouldCancel()) { result.cancelled=true; return; }
           await fsp.rm(refusalDirectory,{recursive:true,force:true});
           await fsp.rename(stage,refusalDirectory); files.publishManifest(stage, refusalDirectory); stage=null; ++result.generated;
           throw error;
@@ -621,7 +623,7 @@ async function prepareMapsPhase({ gameRoot, cacheRoot, native, width = 816, heig
           // Publish the complete result only after its outputs validate.
           files.writeManifest(stage, manifest);
           if (!await validateEntry(stage, key,files)) throw new Error('tile output validation failed');
-          if (shouldCancel()) { result.cancelled = true; break; }
+          if (shouldCancel()) { result.cancelled = true; return; }
           await validateDependencies([...sharedDependencies, ...dependencies]);
           await fsp.rename(stage, directory); files.publishManifest(stage, directory); stage = null; ++result.generated;
         }
@@ -647,6 +649,8 @@ async function prepareMapsPhase({ gameRoot, cacheRoot, native, width = 816, heig
         descriptor.sources.forEach((source, i) => Object.assign(source, {
           source: inputs[i].resolvedSource || inputs[i].source, snapshot: inputs[i].snapshot,
           sourceHash: inputs[i].snapshotHash || inputs[i].sourceHash, sourceIdentity: inputs[i].sourceIdentity }));
+        installationDependencies.set(filename, [...dependencies,
+          ...inputs.map(input => sourceDependencies.get(input.source))]);
         entries.push({ identity: key, directory, descriptor, outputs: manifest.outputs });
         result.index[mapId] = { identity: key, renderer: demand.renderer, contractHash: demand.contractHash,
           sources: inputs.map(input => input.source),
@@ -677,22 +681,81 @@ async function prepareMapsPhase({ gameRoot, cacheRoot, native, width = 816, heig
         if (stage) await fsp.rm(stage, { recursive: true, force: true });
         result.maps.push(row);
       }
-      report('validate', filename, index+1, data.length);
+      report('validate', filename, Math.min(index + 1, data.length), data.length);
+    }
+    for (const [index, filename] of orderedData.entries()) {
+      await prepareMap(filename, index);
+      if (result.cancelled) break;
     }
     if (!result.cancelled) {
-      result.maps.sort((a, b) => a.mapId - b.mapId);
       await validateDependencies(sharedDependencies);
       report('validate', '', data.length, data.length);
       await files.save();
-      for (const entry of entries) for (const source of entry.descriptor.sources)
-        source.sourceIdentity = sourceDependencies.get(source.source).sourceIdentity;
       if (!offline) {
-        report('install', '', data.length, data.length);
-        result.activation = installationReport(native.assets.installTileSets(entries, true, true), 'tile sets');
-        result.installed = result.activation.accepted.length;
-        for (const [mapId, prepared] of Object.entries(result.index))
-          if (!result.activation.accepted.includes(prepared.identity)) delete result.index[mapId];
-      } else result.installed = entries.length;
+        const activate = (batch, append = false) => {
+          for (const entry of batch) for (const source of entry.descriptor.sources)
+            source.sourceIdentity = sourceDependencies.get(source.source).sourceIdentity;
+          report('install', '', data.length, data.length);
+          return installationReport(native.assets.installTileSets(batch, true, true, append), 'tile sets');
+        };
+        const removeRejected = (batch, rejected) => {
+          const reasons = new Map(rejected.map(item => [item.id, item.reason]));
+          for (const entry of batch) if (reasons.has(entry.identity)) {
+            session.discard(entry.directory);
+            session.repairSources.add(entry.identity);
+            for (const source of entry.descriptor.sources) {
+              const dependency = sourceDependencies.get(source.source);
+              snapshots.delete(dependency.hash);
+            }
+          }
+          return result.maps.filter(row => reasons.has(result.index[row.mapId]?.identity)).map(row => {
+            const reason = reasons.get(result.index[row.mapId].identity);
+            delete result.index[row.mapId];
+            row.selected = false;
+            row.reason = reason;
+            --result.selected;
+            return { row, reason };
+          });
+        };
+        const initial = activate(entries);
+        const repairs = removeRejected(entries, initial.rejected);
+        const accepted = new Set(initial.accepted);
+        const installed = entries.filter(entry => accepted.has(entry.identity));
+        entries.length = 0;
+        if (repairs.length && !shouldCancel()) {
+          const repairRows = new Set(repairs.map(item => item.row));
+          result.maps = result.maps.filter(row => !repairRows.has(row));
+          for (const { row, reason } of repairs) {
+            logger.warn('[pmjs] map preparation repair ' + row.filename + ': ' + reason);
+            await prepareMap(row.filename, data.length, true);
+            if (result.cancelled) break;
+          }
+          if (!result.cancelled && entries.length) {
+            await validateDependencies(sharedDependencies);
+            const retry = activate(entries, true);
+            const retryAccepted = new Set(retry.accepted);
+            installed.push(...entries.filter(entry => retryAccepted.has(entry.identity)));
+            for (const { row, reason } of removeRejected(entries, retry.rejected)) {
+              ++result.refused;
+              session.outcome('map:' + row.filename, 'ordinary-failure', reason);
+              const dependencies = installationDependencies.get(row.filename).map(dep => ({
+                source: dep.logical, file: dep.file, hash: dep.hash,
+                identity: files.receipts[dep.file]?.hash === dep.hash ? files.receipts[dep.file].identity : undefined
+              }));
+              if (dependencies.every(dep => typeof dep.identity === 'string'))
+                result.ordinaryFailures.push({ source: row.filename, reason, dependencies, kind: 'installation' });
+              logger.warn('[pmjs] map preparation ordinary ' + row.filename + ': ' + reason);
+            }
+            result.activation = { accepted: [...initial.accepted, ...retry.accepted], rejected: retry.rejected };
+          } else result.activation = { accepted: initial.accepted, rejected: [] };
+        } else result.activation = initial;
+        entries.splice(0, entries.length, ...installed);
+      } else {
+        for (const entry of entries) for (const source of entry.descriptor.sources)
+          source.sourceIdentity = sourceDependencies.get(source.source).sourceIdentity;
+      }
+      result.installed = entries.length;
+      result.maps.sort((a, b) => a.mapId - b.mapId);
       if (shouldCancel()) { result.cancelled = true; throw new Error('map preparation cancelled'); }
       if (!offline) native.assets.preparedMapIndex = result.index;
       result.entries = entries;
@@ -704,7 +767,7 @@ async function prepareMapsPhase({ gameRoot, cacheRoot, native, width = 816, heig
       }
       const reusablePreviousIndex = previousIndex === session.data.indices.maps &&
         previousCompilationsValid && previousInputsValid;
-      const nextIndex = { compiler: COMPILER_VERSION, keys: retainedKeys, snapshots: [...snapshots.keys()],
+      const nextIndex = { compiler: COMPILER_VERSION, keys: retainedKeys, snapshots: [...snapshotHashes.values()],
         compilations, compilationsHash: identity(compilations), mapInputs, mapInputsHash: identity(mapInputs),
         recompileMapInputs: [...recompileMapInputs] };
       result.compilations = compilations;

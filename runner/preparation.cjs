@@ -83,7 +83,7 @@ async function prepareGameAssets(options) {
     try {
       for (let attempt = 0; attempt < 2; ++attempt) {
         value = await run(progress => onProgress(withOverall(name, progress)));
-        const rejected = value?.activation?.rejected || [];
+        const rejected = name === 'images' ? value?.activation?.rejected || [] : [];
         for (const item of rejected) {
           logger.warn(`[pmjs] preparation ${name}/${item.id}: ${item.reason}; using original if repair fails`);
           session.repairSources.add(item.id);
@@ -93,7 +93,7 @@ async function prepareGameAssets(options) {
               if (record.source) session.repairSources.add(record.source);
               if (!record.failed) { record.failed = true; session.markDirty(); }
               ++session.invalidated;
-              if (attempt === 1) session.outcome(name === 'maps' ? 'map:' + record.filename : 'image:' + record.source, 'ordinary-failure', item.reason);
+              if (attempt === 1) session.outcome('image:' + record.source, 'ordinary-failure', item.reason);
             }
           }
         await session.checkpoint();

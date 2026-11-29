@@ -126,10 +126,14 @@ function compileTiledMap(map) {
     }
   }
   layers(map.layers);
+  const idsByTileset = new Map();
   // Animation frames may themselves contain animation metadata. Close demand
   // transitively without inventing another clock or changing authored durations.
   for (const gid of ids) {
     const set = tileset(gid); if (!set) throw new Error('unknown Tiled GID '+gid);
+    let tileIds = idsByTileset.get(set);
+    if (!tileIds) idsByTileset.set(set, tileIds = []);
+    tileIds.push(gid);
     const definitions = set.tiles || [];
     const tile = Array.isArray(definitions) ? definitions.find(tile => tile.id === gid-set.firstgid) : definitions[gid-set.firstgid];
     for (const frame of tile && tile.animation || []) ids.add(set.firstgid+frame.tileid);
@@ -146,7 +150,7 @@ function compileTiledMap(map) {
     const source = sourcePath(set);
     if (preservedImages.has(source)) continue;
     const rectangles = demands.get(source) || new Map();
-    for (const gid of [...ids].sort((a, b) => a-b)) if (tileset(gid) === set) {
+    for (const gid of (idsByTileset.get(set) || []).sort((a, b) => a-b)) {
       const id = gid-set.firstgid;
       const x = (set.margin || 0)+(id%set.columns)*(set.tilewidth+(set.spacing || 0));
       const y = (set.margin || 0)+Math.floor(id/set.columns)*(set.tileheight+(set.spacing || 0));

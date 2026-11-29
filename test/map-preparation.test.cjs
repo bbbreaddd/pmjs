@@ -910,3 +910,46 @@ test('catalog map dependencies normalize randomized plugins and rebind relocated
   assert.equal(after.needsPreparation, false);
   after.releaseCacheLease();
 });
+
+test('native tile repair appends only rejected maps and retains a usable partial catalog', async () => {
+  const { loadCatalog } = require('../runner/preparation-catalog.cjs');
+  const f = fixture();
+  fs.writeFileSync(path.join(f.gameRoot, 'data/Map002.json'), JSON.stringify({ ...f.map, events: [null] }));
+  const assets = f.native.assets;
+  assets.installPreparedCatalog = assets.installDerivedCatalog = () => ({ accepted: [], rejected: [] });
+  let rejected, installed = [];
+  const batches = [];
+  assets.installTileSets = (entries, capture, detailed, append) => {
+    if (!append) installed = [];
+    batches.push(entries.map(entry => entry.identity));
+    rejected ||= entries.at(-1)?.identity;
+    const accepted = entries.filter(entry => entry.identity !== rejected);
+    for (const entry of accepted) {
+      entry.pageIdentities = ['page'];
+      entry.snapshotIdentities = ['snapshot'];
+    }
+    installed.push(...accepted.map(entry => entry.identity));
+    return { accepted: accepted.map(entry => entry.identity),
+      rejected: entries.filter(entry => entry.identity === rejected).map(entry => ({ id: entry.identity, reason: 'fixture rejection' })) };
+  };
+  assets.installTileSetCatalog = entries => {
+    assert.deepEqual(entries.map(entry => entry.identity), installed);
+    return { accepted: installed, rejected: [] };
+  };
+  const options = { ...f, images: false, maps: true, fastStartup: true };
+  const result = await prepareGameAssets(options);
+  assert.deepEqual(batches.map(batch => batch.length), [2, 1]);
+  assert.deepEqual(batches[1], [rejected]);
+  assert.equal(f.jobs, 3);
+  assert.equal(result.maps.installed, 1);
+  assert.deepEqual(Object.keys(result.maps.index), ['1']);
+  assert.equal(result.catalogSaved, true);
+  result.releaseCacheLease();
+  const warm = await loadCatalog(options);
+  assert.equal(warm.maps.entries.length, 1);
+  assert.equal(warm.maps.ordinaryFailures[0].source, 'Map002.json');
+  assert.equal(warm.maps.ordinaryFailures[0].kind, 'installation');
+  warm.releaseCacheLease();
+  fs.appendFileSync(path.join(f.gameRoot, 'data/Map002.json'), ' ');
+  assert.equal(await loadCatalog(options), null);
+});
