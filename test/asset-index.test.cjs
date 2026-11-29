@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const crypto = require('node:crypto');
+const zlib = require('node:zlib');
 const test = require('node:test');
 const { temporaryDirectory } = require('./helpers/temp.cjs');
 const { readAssetIndex, loadAssetIndex, offlineFilesystem, assetIndexArtifacts } = require('../runner/asset-index.cjs');
@@ -296,6 +297,23 @@ test('PMTX texturePlan and filteredTilePlan respect processor and pageCodec comp
   assert.equal(procChanged.images[0].descriptor.texturePlan, undefined);
   assert.equal(procChanged.images[0].descriptor.filteredTilePlan, undefined);
   assert.equal(procChanged.images[1].descriptor.texturePlan, undefined);
+});
+
+test('portable Brotli tile plans restore native replay data and discard invalid plans', () => {
+  const f = fixture();
+  f.index.schema = 3;
+  const raw = Buffer.from([0, 0, 0, 0, 1, 0, 0, 0]);
+  const plan = { width: 16, height: 16, rgbaCount: 1, rCount: 0, rgCount: 0,
+    encoding: 'brotli', data: zlib.brotliCompressSync(raw).toString('base64') };
+  const descriptor = { width: 16, height: 16, texturePlan: 'filteredTiles', filteredTilePlan: plan };
+  f.index.images = [{ source: 'img/pictures/tile.png', calculated: { descriptor, outputs: [] } }];
+  const restored = f.load().images[0].descriptor;
+  assert.equal(restored.texturePlan, 'filteredTiles');
+  assert.equal(restored.filteredTilePlan.encoding, undefined);
+  assert.deepEqual(zlib.inflateSync(Buffer.from(restored.filteredTilePlan.data, 'base64')), raw);
+
+  plan.data = zlib.brotliCompressSync(Buffer.alloc(raw.length + 1)).toString('base64');
+  assert.deepEqual(f.load().images[0].descriptor, { width: 16, height: 16 });
 });
 
 test('offline asset lookup follows native VFS case folding and rejects path collisions', () => {

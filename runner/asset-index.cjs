@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const zlib = require('node:zlib');
 const { astcSettings, validDescriptor, validStorageDecision } = require('./asset-preparation.cjs');
 const { validTileDescriptor } = require('./map-preparation.cjs');
 const { prepareGameAssets } = require('./preparation.cjs');
@@ -15,6 +16,48 @@ const { discoverBundledProcessors } = require('./port-preparation.cjs');
 const hash = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 const identity = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const matchesPrefix = (source, prefix) => source.toLowerCase().startsWith(prefix.toLowerCase());
+
+function tilePlanBytes(plan) {
+  const { width, height, rgbaCount, rCount, rgCount } = plan;
+  const counts = [rgbaCount, rCount, rgCount];
+  if (![width, height].every(n => Number.isSafeInteger(n) && n > 0 && n <= 16384) ||
+      !counts.every(n => Number.isSafeInteger(n) && n >= 0)) return 0;
+  const tiles = Math.ceil(width / 16) * Math.ceil(height / 16);
+  const representatives = rgbaCount + rCount + rgCount;
+  return representatives <= tiles ? (tiles + representatives) * 4 : 0;
+}
+
+function compressPortableTilePlan(descriptor) {
+  const plan = descriptor?.filteredTilePlan;
+  if (!plan) return descriptor;
+  const expected = tilePlanBytes(plan);
+  if (!expected) throw new Error('invalid generated filtered tile plan size');
+  const raw = zlib.inflateSync(Buffer.from(plan.data, 'base64'), { maxOutputLength: expected });
+  if (raw.length !== expected) throw new Error('invalid generated filtered tile plan length');
+  const data = zlib.brotliCompressSync(raw, {
+    params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 9 },
+  }).toString('base64');
+  if (data.length >= plan.data.length) return descriptor;
+  return { ...descriptor, filteredTilePlan: { ...plan, encoding: 'brotli', data } };
+}
+
+function restorePortableTilePlan(descriptor) {
+  const plan = descriptor?.filteredTilePlan;
+  if (!plan || plan.encoding === undefined) return descriptor;
+  const { encoding, ...legacyPlan } = plan;
+  const expected = tilePlanBytes(plan);
+  if (encoding === 'brotli' && expected && typeof plan.data === 'string') {
+    try {
+      const raw = zlib.brotliDecompressSync(Buffer.from(plan.data, 'base64'), { maxOutputLength: expected });
+      if (raw.length === expected) {
+        const data = zlib.deflateSync(raw, { level: 1 }).toString('base64');
+        return { ...descriptor, filteredTilePlan: { ...legacyPlan, data } };
+      }
+    } catch {}
+  }
+  const { texturePlan: _, filteredTilePlan: __, ...rest } = descriptor;
+  return rest;
+}
 
 function identicalFiles(left, right) {
   if (fs.statSync(left).size !== fs.statSync(right).size) return false;
@@ -384,7 +427,7 @@ async function generateAssetIndex({ root, gameRoot, options, output, includeAsse
         }
         descriptor = { ...descriptor, pages };
       }
-      return { ...decision, descriptor, ...(storage ? { storage } : {}), outputs };
+      return { ...decision, descriptor: compressPortableTilePlan(descriptor), ...(storage ? { storage } : {}), outputs };
     });
     classifier.save();
     for (const decision of images.decisions) if (imageWarnings.has(decision)) warnings.push(imageWarnings.get(decision));
@@ -502,6 +545,8 @@ function loadAssetIndex(file, native, options, contents) {
             const { texturePlan: _, filteredTilePlan: __, ...descriptorRest } = rest.descriptor;
             rest.descriptor = descriptorRest;
           }
+          if (imageNegativeCompatible && rest.descriptor?.filteredTilePlan?.encoding !== undefined)
+            rest.descriptor = restorePortableTilePlan(rest.descriptor);
           return [imageStorageCompatible && validStorageDecision(storage) ? { ...rest, storage } : rest];
         }) : [],
       negativeHints: !legacy && index.sections?.negativeHints === 1 &&
