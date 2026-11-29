@@ -11,13 +11,17 @@
       PMJS.optimizations.refuse(id, 'unrecognized follower membership');
       return;
     }
-    Game_Follower.prototype.actor = function() {
+    var actor = function() {
       if (this._memberIndex >= $gameParty._actors.length) {
         skipped++;
         return undefined;
       }
       return original.apply(this, arguments);
     };
-    PMJS.omoriFollowerActor = { diagnostics:function() { return { skipped:skipped }; } };
+    Game_Follower.prototype.actor = actor;
+    PMJS.omoriFollowerActor = {
+      diagnostics:function() { return { skipped:skipped }; },
+      matchesActorLookup:function(before, after) { return before === original && after === actor; }
+    };
   });
 })();

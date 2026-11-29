@@ -140,13 +140,13 @@
         }
         return field(value, '_addedHitboxUp') === undefined || known(value, ['isWithinHitboxes']);
       }
-      function followersReady(player) {
+      function followersReady(player, actorLookup) {
         var followers = field(player, '_followers'), data = field(followers, '_data');
         if (!known(player, ['followers', 'isCollided']) || !known(followers, ['isSomeoneCollided', 'visibleFollowers', 'isVisible']) ||
             typeof field(followers, '_visible') !== 'boolean' || !array(data)) return false;
         for (var i = 0; i < data.length; i++) {
           var follower = field(data, i);
-          if (!character(follower) || !known(follower, ['actor', 'isVisible']) ||
+          if (!character(follower) || method(follower, 'actor') !== actorLookup || !known(follower, ['isVisible']) ||
               !Number.isInteger(field(follower, '_memberIndex')) || field(follower, '_graphicsData') === unsafe) return false;
         }
         var party = globalThis.$gameParty, actors = globalThis.$gameActors, switches = globalThis.$gameSwitches;
@@ -168,6 +168,9 @@
       }
       function reject(reason) { PMJS.optimizations.reportFallback(id, reason); return false; }
       PMJS.mv.pathfinding.isPureSearch = function(mover, gameMap, limit) {
+        var followerPrototype = Game_Follower.prototype;
+        var actorLookup = method(followerPrototype, 'actor');
+        var followerOptimization = PMJS.omoriFollowerActor;
         if (!PMJS.optimizations.isEnabled(id) || !Number.isInteger(limit) || limit > 64 ||
             parseInt !== parse || Array.prototype.filter !== filter || Array.prototype.map !== mapArray ||
             Array.prototype.slice !== slice || Array.prototype.some !== some ||
@@ -176,7 +179,11 @@
             _TDS_.ExtraFollowers !== extra || _TDS_.OmoriBASE !== base || Yanfly.EvHbRs !== hitboxes || Yanfly.RR !== regions || Yanfly.MoveRoute !== routes ||
             method(Game_Character.prototype, 'pos') !== method(Game_CharacterBase.prototype, 'pos') ||
             method(Game_Character.prototype, 'isCollidedWithCharacters') !== method(Game_CharacterBase.prototype, 'isCollidedWithCharacters') ||
-            methods.some(function(row) { return method(row[0], row[1]) !== row[2]; })) return reject('query-method-changed');
+            methods.some(function(row) {
+              var current = method(row[0], row[1]);
+              return current !== row[2] && !(row[0] === followerPrototype && row[1] === 'actor' &&
+                followerOptimization && followerOptimization.matchesActorLookup(row[2], current));
+            })) return reject('query-method-changed');
         if (!known(mover, ['canPass', 'isThrough', 'isDebugThrough', 'isNormalPriority', 'isMapPassable',
             'isPlayer', 'isEvent', 'isEventRegionForbid', 'isPlayerRegionForbid', 'isEventRegionAllow',
             'isPlayerRegionAllow', 'getRegionId', 'reverseDir', 'isCollidedWithCharacters',
@@ -205,7 +212,7 @@
         if (!Number.isInteger(field(tileData, 'width')) || !Number.isInteger(field(tileData, 'height')) ||
             !Number.isInteger(level) || !Number.isInteger(field(gameMap, '_mapId'))) return reject('map-data');
         var events = field(gameMap, '_events'), vehicles = field(gameMap, '_vehicles');
-        if (!array(events) || !array(vehicles) || !character($gamePlayer) || !followersReady($gamePlayer)) return reject('party-or-collections');
+        if (!array(events) || !array(vehicles) || !character($gamePlayer) || !followersReady($gamePlayer, actorLookup)) return reject('party-or-collections');
         for (var i = 0; i < events.length; i++) {
           var event = field(events, i);
           if (event && (!character(event) || !known(event, ['isNormalPriority']) || !Number.isFinite(field(event, '_priorityType')))) return reject('event-fields');

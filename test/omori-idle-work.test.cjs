@@ -38,8 +38,12 @@ test('unused follower lookup wakes immediately when party membership grows',()=>
   const run=fixture('follower-actor',`var $gameParty={_actors:[1,2],allMembers:function(){return this._actors;},battleMembers:function(){return this.allMembers();}};
     function Game_Party(){};Game_Party.prototype.battleMembers=$gameParty.battleMembers;Game_Party.prototype.allMembers=$gameParty.allMembers;
     function Game_Follower(){};Game_Follower.prototype.actor=function(){return $gameParty.battleMembers()[this._memberIndex];};
+    var originalActor=Game_Follower.prototype.actor;
     var follower=new Game_Follower();follower._memberIndex=2;`);
   assert.equal(run('follower.actor()'),undefined);
+  assert.equal(run('PMJS.omoriFollowerActor.matchesActorLookup(originalActor, follower.actor)'),true);
   run('$gameParty._actors.push(3)');assert.equal(run('follower.actor()'),3);
   run('$gameParty._actors.splice(0,1)');assert.equal(run('follower.actor()'),undefined);
+  run('Game_Follower.prototype.actor=function(){return originalActor.call(this);};');
+  assert.equal(run('PMJS.omoriFollowerActor.matchesActorLookup(originalActor, follower.actor)'),false);
 });
