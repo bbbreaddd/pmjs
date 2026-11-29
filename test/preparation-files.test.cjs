@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const test = require('node:test');
 const { temporaryDirectory } = require('./helpers/temp.cjs');
-const { preparationFiles } = require('../runner/preparation-files.cjs');
+const { fileIdentity, preparationFiles } = require('../runner/preparation-files.cjs');
 const copyFiles = () => preparationFiles({ data: { files: {} }, checkpoint: async () => {} });
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 
@@ -18,7 +18,7 @@ test('verified writes hash streamed bytes once and retain an owned header', asyn
   const checked = await files.writeVerified(file, chunks(), { expectedSize: expected.length });
   assert.equal(checked.hash, hash(expected));
   assert.deepEqual(fs.readFileSync(file), expected);
-  assert.deepEqual(checked.header, Buffer.alloc(32, 73));
+  assert.deepEqual(checked.header, Buffer.alloc(64, 73));
   assert.equal((await files.inspect(file)).reused, true);
   assert.equal(files.stats.hashedBytes, expected.length);
   fs.appendFileSync(file, 'changed');
@@ -76,7 +76,7 @@ test('concurrent verification owns its read buffers and returned headers survive
   await files.inspect(sources[2].name);
   checked.forEach((result, index) => {
     assert.equal(result.hash, hash(sources[index].bytes));
-    assert.deepEqual(result.header, sources[index].bytes.subarray(0, 32));
+    assert.deepEqual(result.header, sources[index].bytes.subarray(0, 64));
     assert.ok(result.header.buffer.byteLength < sources[index].bytes.length);
   });
 });
@@ -106,12 +106,12 @@ test('synchronous verification retains an owned small header rather than the sou
   fs.writeFileSync(source, bytes);
   const files = await copyFiles(), checked = files.inspectSync(source, bytes);
   assert.equal(checked.hash, hash(bytes));
-  assert.equal(checked.header.length, 32);
+  assert.equal(checked.header.length, 64);
   assert.ok(checked.header.buffer.byteLength < bytes.byteLength, 'a header must not pin the full source allocation');
   bytes.fill(0);
   const reused = await files.inspect(source);
   assert.equal(reused.reused, true);
-  assert.deepEqual(reused.header, Buffer.alloc(32, 73), 'caller mutation must not change the verified header');
+  assert.deepEqual(reused.header, Buffer.alloc(64, 73), 'caller mutation must not change the verified header');
 });
 
 test('verified copies publish without rereading staged or published bytes and invalidate on edits', async () => {
@@ -263,4 +263,22 @@ for (const mode of ['async', 'sync']) test(mode + ' symlink receipts retain stri
   else await files.inspect(link);
   assert.equal(files.stats.hashedFiles, 1);
   assert.equal(files.stats.reusedFiles, 0);
+});
+
+test('old encrypted image receipts upgrade their header once without hashing the file again', async t => {
+  const root = temporaryDirectory('legacy-receipt-'), file = path.join(root, 'source');
+  const bytes = Buffer.from(Array.from({ length: 100 }, (_, index) => index));
+  fs.writeFileSync(file, bytes);
+  const identity = fileIdentity(fs.statSync(file, { bigint: true }));
+  const session = { data: { files: { [file]: { identity, hash: hash(bytes), header: bytes.subarray(0, 32).toString('base64') } } } };
+  const open = t.mock.method(fs.promises, 'open');
+  const first = await preparationFiles(session);
+  const upgraded = await first.inspect(file, 'source', 40);
+  assert.deepEqual(upgraded.header, bytes.subarray(0, 64));
+  assert.equal(upgraded.hash, hash(bytes));
+  assert.equal(first.stats.hashedFiles, 0);
+  assert.equal(open.mock.callCount(), 1);
+  const next = await preparationFiles(session);
+  assert.deepEqual((await next.inspect(file, 'source', 40)).header, upgraded.header);
+  assert.equal(open.mock.callCount(), 1);
 });

@@ -6,6 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 
 const HASH = /^[a-f0-9]{64}$/;
+const RECEIPT_HEADER_BYTES = 64;
 const FUSE_SUPER_MAGIC = 0x65735546;
 const digest = value => crypto.createHash('sha256').update(value).digest('hex');
 const fileIdentity = stat => [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs, stat.birthtimeNs].join(':');
@@ -71,7 +72,7 @@ async function preparationFiles(session, verifyHashes = false) {
     if (!stat.isFile()) throw new Error('preparation input is not a regular file');
     return { file: resolved, stat, gameRooted: true };
   }
-  async function inspect(file, category = 'other') {
+  async function inspect(file, category = 'other', minimumHeaderBytes = 0) {
     file = path.resolve(file);
     const packed = session.packedFiles?.get(file);
     if (packed) {
@@ -89,11 +90,22 @@ async function preparationFiles(session, verifyHashes = false) {
     const cached = previous[file];
     const retained = known.get(signature);
     const receipt = !verifyHashes && matchesReceipt(cached, signature, actual, before, !inspected.gameRooted) ? cached : null;
-    let header = retained?.header || (cached?.header ? Buffer.from(cached.header, "base64") : undefined);
+    let header = retained?.header || (receipt?.header ? Buffer.from(receipt.header, "base64") : undefined);
     let checksum = retained?.hash || receipt?.hash;
     const reused = !!checksum;
-    if (reused) ++stats.reusedFiles;
-    else {
+    if (reused) {
+      ++stats.reusedFiles;
+      if ((header?.length || 0) < Math.min(minimumHeaderBytes, Number(before.size))) {
+        header = Buffer.alloc(Math.min(RECEIPT_HEADER_BYTES, Number(before.size)));
+        const handle = await fsp.open(actual, 'r');
+        try {
+          const { bytesRead } = await handle.read(header, 0, header.length, 0);
+          if (bytesRead !== header.length || identity(await handle.stat({ bigint: true })) !== signature ||
+              identity((await inspectPath(file)).stat) !== signature)
+            throw new Error('preparation input changed while upgrading header');
+        } finally { await handle.close(); }
+      }
+    } else {
       const hasher = crypto.createHash('sha256');
       header = Buffer.alloc(0);
       const buffer = readBuffer || Buffer.allocUnsafe(256 * 1024);
@@ -106,7 +118,7 @@ async function preparationFiles(session, verifyHashes = false) {
           if (!bytesRead) break;
           const chunk = buffer.subarray(0, bytesRead);
           hasher.update(chunk);
-          if (header.length < 32) header = Buffer.concat([header, chunk.subarray(0, 32 - header.length)]);
+          if (header.length < RECEIPT_HEADER_BYTES) header = Buffer.concat([header, chunk.subarray(0, RECEIPT_HEADER_BYTES - header.length)]);
         }
       } finally {
         try { await handle?.close(); }
@@ -143,7 +155,7 @@ async function preparationFiles(session, verifyHashes = false) {
       ++stats.hashedFiles; stats.hashedBytes += bytes.length;
       stats.hashedBytesByCategory[category] = (stats.hashedBytesByCategory[category] || 0) + bytes.length;
     } else ++stats.reusedFiles;
-    const header = Buffer.from(bytes.subarray(0, 32));
+    const header = Buffer.from(bytes.subarray(0, RECEIPT_HEADER_BYTES));
     saveReceipt(file, { identity: receipt?.identity || signature, hash: checksum, header: header.toString('base64') });
     known.set(signature, { hash: checksum, header });
     return { hash: checksum, size: bytes.length, header };
@@ -163,7 +175,7 @@ async function preparationFiles(session, verifyHashes = false) {
         size += chunk.length;
         if (expectedSize !== undefined && size > expectedSize) throw new Error('output size differs');
         hasher.update(chunk);
-        if (header.length < 32) header = Buffer.concat([header, chunk.subarray(0, 32 - header.length)]);
+        if (header.length < RECEIPT_HEADER_BYTES) header = Buffer.concat([header, chunk.subarray(0, RECEIPT_HEADER_BYTES - header.length)]);
         await output.writeFile(chunk);
       }
       ++stats.hashedFiles; stats.hashedBytes += size;
@@ -177,7 +189,7 @@ async function preparationFiles(session, verifyHashes = false) {
           identity(written) !== identity(await fsp.lstat(target, { bigint: true })))
         throw new Error('output changed while writing');
       const signature = identity(written);
-      saveReceipt(path.resolve(target), { identity: signature, hash: checksum });
+      saveReceipt(path.resolve(target), { identity: signature, hash: checksum, header: header.toString("base64") });
       known.set(signature, { hash: checksum, header });
       return { hash: checksum, header, size };
     } catch (error) {

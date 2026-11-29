@@ -129,16 +129,8 @@ function pageHeaderMatches(header, page, size) {
   return header.length >= 24 && header.subarray(0, 8).equals(PNG) &&
     header.readUInt32BE(16) === page.width && header.readUInt32BE(20) === page.height;
 }
-async function readEncryptedMediaHeader(file, checkedHeader, key) {
-  let prefix = Buffer.from(checkedHeader || []);
-  if (prefix.length < 40) {
-    const handle = await fsp.open(file, 'r');
-    prefix = Buffer.alloc(40);
-    try {
-      const { bytesRead } = await handle.read(prefix, 0, 40, 0);
-      prefix = prefix.subarray(0, bytesRead);
-    } finally { await handle.close(); }
-  }
+function encryptedMediaHeader(checkedHeader, key) {
+  const prefix = checkedHeader || Buffer.alloc(0);
   if (prefix.length < 32 || !prefix.subarray(0, 16).equals(ENCRYPTED_HEADER))
     throw new Error('invalid encrypted asset header');
   const body = Buffer.from(prefix.subarray(16));
@@ -584,7 +576,7 @@ async function prepareAssetsPhase({ gameRoot, cacheRoot, recipes, native, onProg
           continue;
         }
         sourceIdentity = typeof native.assets.sourceIdentity === 'function' ? native.assets.sourceIdentity(source) : undefined;
-        const checkedSource = await files.inspect(file, 'source');
+        const checkedSource = await files.inspect(file, 'source', encrypted && extension === '.png' ? 40 : 0);
         sourceHash = checkedSource.hash;
         if (sourceIdentity !== undefined && native.assets.sourceIdentity(source) !== sourceIdentity) throw new Error('source changed while hashing');
         result.sourceBytes += checkedSource.size;
@@ -616,9 +608,11 @@ async function prepareAssetsPhase({ gameRoot, cacheRoot, recipes, native, onProg
         if (recipe) { recipe = { ...recipe, source: logicalSource, sourceHash }; validRecipes([recipe]); }
         let decryptedHeader;
         let validEncryptedPng = false;
+        let encryptedJpeg = false;
         if (encrypted && extension === '.png') {
-          decryptedHeader = await readEncryptedMediaHeader(file, checkedSource.header, settings.key);
-          validEncryptedPng = mediaHeader(decryptedHeader, '.png');
+          decryptedHeader = encryptedMediaHeader(checkedSource.header, settings.key);
+          validEncryptedPng = decryptedHeader.subarray(0, 8).equals(PNG);
+          encryptedJpeg = !validEncryptedPng && mediaHeader(decryptedHeader, '.png');
           if (!recipe && validEncryptedPng)
             recipe = await automaticRecipe(file, logicalSource, sourceHash, decryptedHeader, frames);
         } else if (!recipe && !encrypted) {
@@ -634,8 +628,8 @@ async function prepareAssetsPhase({ gameRoot, cacheRoot, recipes, native, onProg
           automaticRecipes: { version: automaticRecipes.version, frame: frames.get(logicalSource.toLowerCase()) },
           astcQuality: allowAstc ? imageAstc.quality : null,
           ...(encrypted ? { encryption: { version: 1, settingsHash: settings.hash }, characterLayout: 'mz-standard-v1',
-            ...(directEncryptedImage ? { encryptedView: 1 } : {}) } : {}) });
-        const findIndexed = () => !session.repairSources.has(source) && indexedImages.get(source)?.find(record => {
+            ...(directEncryptedImage ? { encryptedView: 1 } : {}), ...(encryptedJpeg ? { ordinaryJpeg: true } : {}) } : {}) });
+        const findIndexed = () => !encryptedJpeg && !session.repairSources.has(source) && indexedImages.get(source)?.find(record => {
           const constrained = record.workspaceConstrained === true || record.descriptor?.workspaceConstrained === true;
           const cachedWorkspaceBytes = record.resolvedSettings?.workspaceBytes;
           const resolvedSettings = { allowPalettes, allowAstc, astcQuality: allowAstc ? imageAstc.quality : null, pageCodec,
@@ -728,7 +722,7 @@ async function prepareAssetsPhase({ gameRoot, cacheRoot, recipes, native, onProg
                   throw new Error('explicit image recipe is not applicable to the current dimensions');
               }
             }
-            if (!copied && !indexedFallback && extension === '.png') {
+            if (!copied && !indexedFallback && extension === '.png' && !encryptedJpeg) {
               if (indexed) ++result.indexedLayoutAttempts;
               else ++result.unindexedProcessed;
               const processingStarted = performance.now();

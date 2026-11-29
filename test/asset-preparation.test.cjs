@@ -1677,7 +1677,8 @@ test('encrypted media keeps JPEG and MP3 content despite PNG and OGG filename ex
     const audio = Buffer.concat([signature, Buffer.alloc(32)]);
     fs.writeFileSync(path.join(f.gameRoot, f.encryptedImage), f.encrypt(image));
     fs.writeFileSync(path.join(f.gameRoot, f.encryptedAudio), f.encrypt(audio));
-    f.native.assets.processImage = async () => null;
+    f.native.assets.encryptedImagePreparation = true;
+    f.native.assets.processImage = async () => assert.fail('JPEG must bypass PNG preparation');
     const result = await prepareAssets(f);
     assert.equal(result.failedFiles, 0);
     assert.equal(result.decryptedEntries.length, 2);
