@@ -476,6 +476,17 @@ function ensureNativeRectTileLayer(layer) {
         }
         transferredPoints = staging;
       }
+      var composite = layer.parent;
+      if (handles.length === 16 && composite && composite.texPerChild === 16 &&
+          composite.children.length > 1 && composite.children[0] === layer) {
+        // The legacy shader sends sampler indices above three to its last atlas.
+        for (var index = 8; index < points.length; index += 9) {
+          var packedIndex = points[index];
+          if (!Number.isInteger(packedIndex) || packedIndex < 16 || packedIndex > 0x7fffffff) continue;
+          if (transferredPoints === points) transferredPoints = points.slice();
+          transferredPoints[index] = 12 + (packedIndex & 3);
+        }
+      }
       var nativeLayer = NativeHost.render.createTileLayer(transferredPoints, handles);
       pmjsAdoptNativeGeometry(layer, 'tile', nativeLayer);
       layer._pmjsNativePointSnapshot = usePersistentCache ? points.slice() : null;

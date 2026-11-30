@@ -8,7 +8,7 @@ function fixture() {
   sandbox.PMJS.pixi4.tilePointRevision = target => target === layer ? layer.version : -1;
   const builds = [];
   sandbox.NativeHost.render.createTileLayer = points => { builds.push(Array.from(points)); return builds.length; };
-  return { sandbox, layer, builds, draw: () => sandbox.ensureNativeRectTileLayer(layer) };
+  return { sandbox, layer, builds, makeTexture, draw: () => sandbox.ensureNativeRectTileLayer(layer) };
 }
 test('unchanged admitted revisions reuse geometry, changed revisions rebuild changed coordinates', () => {
   const { layer, draw, builds } = fixture();
@@ -30,4 +30,21 @@ test('binding replacement is checked independently of coordinate revisions', () 
   layer.textures[0] = { baseTexture: { source: { _nativeImage: { handle: 999, width: 32, height: 32 } } } };
   draw(); assert.equal(builds.length, 2);
   assert.ok(sandbox.PMJS.pixi4.tilePointRevision(layer, layer.pointsBuf) >= 0);
+});
+
+test('legacy composite overflow selects the last atlas without changing authored points', () => {
+  for (const bulk of [false, true]) {
+    const { sandbox, layer, builds, makeTexture, draw } = fixture();
+    const enabled = sandbox.PMJS.optimizations.isEnabled;
+    sandbox.PMJS.optimizations.isEnabled = name => name === 'tilemap.bulk-layer-transfer' ? bulk : enabled(name);
+    layer.textures = Array.from({ length: 16 }, () => makeTexture(32, 32));
+    layer.parent = { texPerChild: 16, children: [layer, {}] };
+    layer.pointsBuf = [0,0,0,0,16,16,0,0,15, 32,64,16,0,16,16,0,0,16, 0,0,32,0,16,16,0,0,19];
+    const authored = layer.pointsBuf.slice();
+    draw();
+    assert.deepEqual([builds[0][8], builds[0][17], builds[0][26]], [15, 12, 15]);
+    assert.deepEqual(layer.pointsBuf, authored);
+    draw();
+    assert.equal(builds.length, 1);
+  }
 });
