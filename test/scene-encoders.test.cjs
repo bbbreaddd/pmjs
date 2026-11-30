@@ -2637,3 +2637,15 @@ test('empty filtered containers retain their filter scope', () => {
   const packet = submitOnly(harness, root);
   assert.deepEqual(packet.metadata.filter((_, index) => index % 7 === 0), [0, 6, 0, 7]);
 });
+
+test('picture renderer sprites keep floating-point texture coordinates', () => {
+  const { sandbox, sprite, submitted } = makeHarness();
+  const root = new sandbox.PIXI.Container();
+  root.addChild(Object.assign(sprite(), { pluginName: 'sprite' }));
+  root.addChild(Object.assign(sprite(), { pluginName: 'sprite', _isPicture: true }));
+  root.addChild(Object.assign(sprite(), { pluginName: 'picture' }));
+  sandbox.renderNativeStage(root);
+  const packet = submitted.at(-1);
+  assert.deepEqual([1, 2, 3].map(index => packetNode(packet, index).flags & 131072),
+    [0, 131072, 131072]);
+});

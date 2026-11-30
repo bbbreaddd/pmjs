@@ -25,13 +25,16 @@ function nativeSceneTraversesChild(kind, node, child) {
   return kind !== 3 || child !== node._graphics;
 }
 
+function nativeUsesPictureRenderer(node) {
+  return node && (node.pluginName === 'picture' ||
+    node.pluginName === 'sprite' && node._isPicture);
+}
+
 function nativeSceneBlendMode(node) {
   var mode = Number(node && node.blendMode) || 0;
   if (mode >= 0 && mode <= 3) return mode;
 
-  var pictureRenderer = node && (node.pluginName === 'picture' ||
-    node.pluginName === 'sprite' && node._isPicture);
-  if (pictureRenderer && (mode === 4 || mode === 9)) return 0;
+  if (nativeUsesPictureRenderer(node) && (mode === 4 || mode === 9)) return 0;
   if (mode >= 4 && mode <= 17) return 0;
   if (mode === 18) return 1;
   if (mode === 19) return 3;
@@ -40,9 +43,7 @@ function nativeSceneBlendMode(node) {
 
 function nativeScenePictureBlend(node) {
   var mode = Number(node && node.blendMode) || 0;
-  var pictureRenderer = node && (node.pluginName === 'picture' ||
-    node.pluginName === 'sprite' && node._isPicture);
-  if (!pictureRenderer) return -1;
+  if (!nativeUsesPictureRenderer(node)) return -1;
   if (mode === 4) return 0;
   if (mode === 9) return 1;
   return -1;
@@ -572,6 +573,9 @@ function writeNativeSceneNode(node, parentIndex, forcedClip, forcedMask,
   nativeSceneValues[valueOffset + 7] = localX;
   nativeSceneValues[valueOffset + 8] = localY;
   if (kind === 1) {
+    if (!particleContext && nativeUsesPictureRenderer(node)) {
+      nativeSceneMetadata[nodeIndex * nativeSceneMetadataStride + 5] |= 131072;
+    }
     if (!particleContext && forcedAlpha === undefined) nativePackSpriteColor(node, nodeIndex, tint);
     if (!particleContext) nativeSpriteVertices(node, nodeIndex, nativeSceneEmission.presentation);
     if (texture && texture.__pmjsStandaloneBitmapRegion) nativeSceneMetadata[nodeIndex * nativeSceneMetadataStride + 5] |= 8192;
