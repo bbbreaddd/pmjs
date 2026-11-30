@@ -17,6 +17,7 @@
     "empty-picture-sprites.js",
     "picture-handoffs.js",
     "follower-actor.js",
-    "gamepad-tips.js"
+    "gamepad-tips.js",
+    "video-preload.js"
   ]
 }
