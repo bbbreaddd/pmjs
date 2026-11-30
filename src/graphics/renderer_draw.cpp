@@ -80,7 +80,7 @@ std::size_t coveredPrefix(const FramePacket& frame, ImageStore& images, int widt
       const auto& t = command.transform;
       auto p = command.spriteWorldVertices ? command.spriteVertices[corner] :
         std::array<float, 2>{t[0] * x + t[2] * y + t[4], t[1] * x + t[3] * y + t[5]};
-      if (command.roundPixels) { p[0] = std::floor(p[0]); p[1] = std::floor(p[1]); }
+      if (command.roundPixels) { p[0] = std::trunc(p[0]); p[1] = std::trunc(p[1]); }
       return p;
     };
     const auto p0 = point(0, 0, 0), p1 = point(command.destination[0], 0, 1);
@@ -846,8 +846,8 @@ void Renderer::renderScene() {
       float py = t[1] * x + t[3] * y + t[5];
       if (command.spriteWorldVertices) { px = command.spriteVertices[corner][0]; py = command.spriteVertices[corner][1]; }
       if (command.roundPixels) {
-        px = std::floor(px);
-        py = std::floor(py);
+        px = std::trunc(px);
+        py = std::trunc(py);
       }
       px = px * viewportMapping[0] + viewportMapping[2];
       py = py * viewportMapping[1] + viewportMapping[3];

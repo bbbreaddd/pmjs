@@ -34,6 +34,16 @@ try {
         [expected, expected, expected, 255], `${region ? 'region' : 'sprite'} sample ${byte}, opacity ${opacity}`);
     }
   }
+  native.render.setClearColor(0, 0, 0, 0);
+  native.beginFrame();
+  const clippedSprite = new Float32Array(schema.valueStride);
+  clippedSprite.set([1, 0, 0, 1, -0.75, 0, 1]);
+  clippedSprite.set([64, 0, 4, 1, 4, 1], 9);
+  native.scene.submit(schema.version,
+    new Uint32Array([1, 0xffffffff, image.handle, 0xffffff, 0, 8 | 256, 0]), clippedSprite, 1);
+  native.renderScene();
+  assert.deepEqual([...native.canvas.captureSceneRawPremultiplied().slice(0, 4)], [64, 64, 64, 255]);
+
   // Pixi 4 rectangle sprites round premultiplied RGB but truncate alpha.
   native.render.setClearColor(0, 0, 0, 0);
   for (const [tint, opacity, expected] of [
