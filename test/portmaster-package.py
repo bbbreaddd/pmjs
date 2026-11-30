@@ -806,7 +806,7 @@ sys.exit(int(os.environ.get('NODE_STATUS', '0')))
         gptokeyb.write_text('#!' + sys.executable + '\n' + '''import json, os, signal, sys
 from pathlib import Path
 Path(os.environ['GPT_CAPTURE']).write_text(json.dumps({
-    'argv': sys.argv[1:], 'wrapper': os.environ.get('HELPER_WRAPPER')
+    'argv': sys.argv[1:], 'wrapper': os.environ.get('HELPER_WRAPPER'), 'hotkey': os.environ.get('HOTKEY')
 }))
 if 'KILL_TARGET_FD' in os.environ:
     target = int(os.read(int(os.environ['KILL_TARGET_FD']), 32))
@@ -899,7 +899,7 @@ umount() { echo unmount >> "$EVENTS"; return 1; }
                     else:
                         image.unlink(missing_ok=True)
                     values = {} if mounting is None else {'PM_CAN_MOUNT': mounting}
-                    result = self.run_launcher(NODE_STATUS='7', **values)
+                    result = self.run_launcher(NODE_STATUS='7', FIRMWARE_HOTKEY='guide', **values)
                     self.assertEqual(result.returncode, 7, result.stderr)
                     events = self.events.read_text()
                     self.assertEqual(events.count('unmount\n'), 0 if mounting == 'N' else 2)
@@ -907,6 +907,10 @@ umount() { echo unmount >> "$EVENTS"; return 1; }
                     if not present:
                         self.assertIn('download:--quiet --no-check runtime_check pmjs_v1.squashfs', events)
                     self.assertTrue(self.capture.exists())
+                    self.assertEqual(json.loads(self.gpt_capture.read_text()), {
+                        'argv': ['-X', '/shared-runtime/share/pmjs/'],
+                        'wrapper': 'active', 'hotkey': 'guide',
+                    })
         for failure in ('download', 'mount', 'harbourmaster'):
             with self.subTest(failure=failure):
                 image.unlink(missing_ok=True)
@@ -916,6 +920,7 @@ umount() { echo unmount >> "$EVENTS"; return 1; }
                 result = self.run_launcher(expect_finish=False, **values)
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertFalse(self.capture.exists())
+                self.assertFalse(self.gpt_capture.exists())
                 events = self.events.read_text()
                 self.assertNotIn('platform:', events)
                 if failure == 'harbourmaster':

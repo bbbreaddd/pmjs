@@ -40,6 +40,7 @@ export SDL_GAMECONTROLLERCONFIG="$sdl_controllerconfig"
 
 @RUNTIME_SETUP@
 pm_platform_helper "$runtime_dir/bin/node"
+@RUNTIME_HOTKEY@
 
 XDG_CACHE_HOME="$GAMEDIR/.cache" \\
   "$runtime_dir/bin/pmjs" "$GAMEDIR" \\
@@ -80,10 +81,14 @@ def launcher_script(identifier, runtime_key=None):
         if not re.fullmatch(r'[a-z0-9][a-z0-9._-]*', runtime_key):
             raise ValueError('Invalid PortMaster runtime key')
         setup = SHARED_RUNTIME_SETUP.replace('@RUNTIME@', runtime_key).rstrip()
+    hotkey = '''export HOTKEY
+# Match the supervisor and worker by their port-specific path, since both run as node.
+$GPTOKEYB2 -X "/${runtime_dir##*/}/share/pmjs/" &''' if runtime_key is not None else ''
     cleanup = '''if [[ "$PM_CAN_MOUNT" != "N" ]]; then
   $ESUDO umount "$runtime_dir"
 fi''' if runtime_key is not None else ''
     return (PORTMASTER_LAUNCHER.replace('@RUNTIME_SETUP@', setup)
+            .replace('@RUNTIME_HOTKEY@\n', hotkey + '\n' if hotkey else '')
             .replace('@RUNTIME_CLEANUP@', cleanup).replace('@ID@', identifier))
 
 
@@ -276,22 +281,99 @@ def checked_bundle(bundle, runtime_info=None):
     return descriptor
 
 
+def stage_bundled_runtime(port, stage, info, strip, notices, extra_notices, *, has_submission):
+    runtime = port / 'runtime'
+    runtime.mkdir()
+
+    # Follow the installed dependency closure; firmware providers stay external.
+    pending = [stage / 'bin/node', stage / 'lib/pmjs_native.node']
+    copied = set()
+    while pending:
+        file = pending.pop()
+        if file in copied:
+            continue
+        copied.add(file)
+        target = runtime / file.relative_to(stage)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(file, target)
+        inspection = elf(target, stripping=True)
+        if inspection['needsStrip']:
+            if not strip:
+                try:
+                    strip = llvm_strip()[0]
+                except ValueError:
+                    strip = shutil.which('aarch64-linux-gnu-strip')
+            if not strip:
+                raise ValueError('Install llvm-strip or specify --strip; package binaries must be stripped')
+            strip_binary(target, strip, inspection['dynamic'])
+        pending.extend(stage / 'lib' / dependency for dependency in inspection['needed']
+                       if (stage / 'lib' / dependency).is_file())
+    static_audit(runtime, info)
+    shutil.copy2(stage / 'bin/pmjs', runtime / 'bin/pmjs')
+    shutil.copytree(stage / 'share/pmjs/runner', runtime / 'share/pmjs/runner')
+    shutil.copytree(stage / 'share/pmjs/js', runtime / 'share/pmjs/js')
+    shutil.copytree(stage / 'share/pmjs/profiles', runtime / 'share/pmjs/profiles')
+    shutil.copytree(stage / 'share/pmjs/patches', runtime / 'share/pmjs/patches')
+    tools = runtime / 'share/pmjs/tools'
+    tools.mkdir()
+    for tool_name in ('pmjs.mjs', 'build-js-runtime.mjs', 'build-js-composition.mjs', 'game-inspect.mjs', 'achievement-discovery.mjs',
+                      'game-bundle.mjs', 'package-self-test.cjs'):
+        shutil.copy2(stage / 'share/pmjs/tools' / tool_name, tools / tool_name)
+    if not has_submission:
+        # Standalone packages retain their historical combined notice file.
+        with (runtime / 'LICENSES.txt').open('w') as licenses:
+            for notice in notices:
+                licenses.write(f'===== {notice.relative_to(stage)} =====\n\n{notice.read_text().rstrip()}\n\n')
+            for notice in extra_notices:
+                licenses.write(f'===== {notice.name} =====\n\n{notice.read_text().rstrip()}\n\n')
+            if info.get('dependencySources'):
+                licenses.write('FFmpeg source and build materials: ' + info['dependencySources'].get('url', info['dependencySources']['filename']) + '\n')
+    if any(file.name.startswith('libav') for file in copied) and not info.get('dependencySources'):
+        raise ValueError('Bundled FFmpeg requires a source archive reference; specify --sources')
+    if has_submission:
+        for notice in notices:
+            target = runtime / notice.relative_to(stage)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(notice, target)
+        if info.get('dependencySources'):
+            (runtime / 'FFMPEG_SOURCES.txt').write_text(
+                'Matching dependency source and build materials: ' +
+                info['dependencySources'].get('url', info['dependencySources']['filename']) + '\n',
+                encoding='utf-8')
+    package_info = {key: value for key, value in info.items()
+                    if key not in ('files', 'compiledInputs', 'configuration', 'environment', 'loader')}
+    package_info['source'] = {key: value for key, value in info['source'].items()
+                              if key in ('commit', 'dirty', 'sourceDateEpoch')}
+    if 'node' in package_info:
+        package_info['node'] = {key: value for key, value in info['node'].items() if key != 'source'}
+    files = inventory(runtime)
+    if info['schema'] == 1:
+        package_info.pop('payloadSha256', None)
+        # Older diagnostic scripts require the original per-file inventory.
+        package_info['files'] = files
+    else:
+        package_info['payloadSha256'] = payload_digest(files)
+    write_json(runtime / 'build-info.json', package_info)
+
+
 def portmaster(stage, bundle, output, name=None, strip=None, extra_notices=(), sources=None, sources_url=None,
-               submission=None, release=False, layout="testing", compress_images=True):
+               submission=None, release=False, layout="testing", compress_images=True, runtime_key=None):
     if layout not in ("testing", "pr"):
         raise ValueError("Package layout must be testing or pr")
     if layout == "pr" and submission is None:
         raise ValueError("PR layout requires --submission")
     original_info = checked_runtime(stage)
     info = original_info
-    submission_details = read_submission(submission)
+    if runtime_key is not None and (submission is None or sources is not None or sources_url is not None):
+        raise ValueError('Shared runtime packaging requires --submission and omits runtime sources')
+    submission_details = read_submission(submission, runtime_key=runtime_key)
     if release and submission_details is None:
         raise ValueError('PortMaster release packaging requires --submission')
     if sources is not None or sources_url is not None:
         if sources is None:
             raise ValueError('--sources-url requires --sources')
         info = {**info, 'dependencySources': source_reference(sources, sources_url)}
-    if not (stage / 'bin/node').is_file():
+    if runtime_key is None and not (stage / 'bin/node').is_file():
         raise ValueError('PortMaster packaging requires a runtime with bundled target Node')
     if output.is_relative_to(stage) or output.is_relative_to(bundle):
         raise ValueError('Package output must be outside the runtime and game directories')
@@ -303,7 +385,7 @@ def portmaster(stage, bundle, output, name=None, strip=None, extra_notices=(), s
         payload = workspace / 'payload'
         staged_bundle = workspace / 'staged-bundle'
         shutil.copytree(bundle, staged_bundle, symlinks=True)
-        descriptor = checked_bundle(staged_bundle, original_info)
+        descriptor = checked_bundle(staged_bundle, original_info if runtime_key is None else None)
         if name is None:
             name = submission_details['launcher'][:-3] if submission_details else descriptor.get('title')
         if not isinstance(name, str) or not name.strip() or re.search(r'[/\\\x00-\x1f]', name) or name.strip() in ('.', '..'):
@@ -317,68 +399,14 @@ def portmaster(stage, bundle, output, name=None, strip=None, extra_notices=(), s
         payload.mkdir()
         port = payload / identifier
         staged_bundle.rename(port)
-        runtime = port / 'runtime'
-        runtime.mkdir()
         subprocess.run(['node', '--check', port / 'bootstrap.js'], check=True)
-
-        # Follow the installed dependency closure; firmware providers stay external.
-        pending = [stage / 'bin/node', stage / 'lib/pmjs_native.node']
-        copied = set()
-        while pending:
-            file = pending.pop()
-            if file in copied:
-                continue
-            copied.add(file)
-            target = runtime / file.relative_to(stage)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(file, target)
-            inspection = elf(target, stripping=True)
-            if inspection['needsStrip']:
-                if not strip:
-                    try:
-                        strip = llvm_strip()[0]
-                    except ValueError:
-                        strip = shutil.which('aarch64-linux-gnu-strip')
-                if not strip:
-                    raise ValueError('Install llvm-strip or specify --strip; package binaries must be stripped')
-                strip_binary(target, strip, inspection['dynamic'])
-            pending.extend(stage / 'lib' / dependency for dependency in inspection['needed']
-                           if (stage / 'lib' / dependency).is_file())
-        static_audit(runtime, info)
-        shutil.copy2(stage / 'bin/pmjs', runtime / 'bin/pmjs')
-        shutil.copytree(stage / 'share/pmjs/runner', runtime / 'share/pmjs/runner')
-        shutil.copytree(stage / 'share/pmjs/js', runtime / 'share/pmjs/js')
-        shutil.copytree(stage / 'share/pmjs/profiles', runtime / 'share/pmjs/profiles')
-        shutil.copytree(stage / 'share/pmjs/patches', runtime / 'share/pmjs/patches')
-        tools = runtime / 'share/pmjs/tools'
-        tools.mkdir()
-        for tool_name in ('pmjs.mjs', 'build-js-runtime.mjs', 'build-js-composition.mjs', 'game-inspect.mjs', 'achievement-discovery.mjs',
-                          'game-bundle.mjs', 'package-self-test.cjs'):
-            shutil.copy2(stage / 'share/pmjs/tools' / tool_name, tools / tool_name)
-        notices = [stage / 'LICENSE', stage / 'THIRD_PARTY_NOTICES.md',
-                   stage / 'share/pmjs/js/pmjs-web/fallback-font.LICENSE',
-                   *sorted(file for file in (stage / 'share/pmjs/notices').rglob('*') if file.is_file())]
-        if submission_details is None:
-            # Standalone packages retain their historical combined notice file.
-            with (runtime / 'LICENSES.txt').open('w') as licenses:
-                for notice in notices:
-                    licenses.write(f'===== {notice.relative_to(stage)} =====\n\n{notice.read_text().rstrip()}\n\n')
-                for notice in extra_notices:
-                    licenses.write(f'===== {notice.name} =====\n\n{notice.read_text().rstrip()}\n\n')
-                if info.get('dependencySources'):
-                    licenses.write('FFmpeg source and build materials: ' + info['dependencySources'].get('url', info['dependencySources']['filename']) + '\n')
-        if any(file.name.startswith('libav') for file in copied) and not info.get('dependencySources'):
-            raise ValueError('Bundled FFmpeg requires a source archive reference; specify --sources')
+        if runtime_key is None:
+            notices = [stage / 'LICENSE', stage / 'THIRD_PARTY_NOTICES.md',
+                       stage / 'share/pmjs/js/pmjs-web/fallback-font.LICENSE',
+                       *sorted(file for file in (stage / 'share/pmjs/notices').rglob('*') if file.is_file())]
+            stage_bundled_runtime(port, stage, info, strip, notices, extra_notices,
+                                  has_submission=submission_details is not None)
         if submission_details is not None:
-            for notice in notices:
-                target = runtime / notice.relative_to(stage)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(notice, target)
-            if info.get('dependencySources'):
-                (runtime / 'FFMPEG_SOURCES.txt').write_text(
-                    'Matching dependency source and build materials: ' +
-                    info['dependencySources'].get('url', info['dependencySources']['filename']) + '\n',
-                    encoding='utf-8')
             provenance = json.loads((Path(__file__).resolve().parent.parent /
                                      'third_party/provenance.json').read_text())['files']
             bundled_modules = re.findall(r'^// BEGIN (js/.+)$',
@@ -397,22 +425,8 @@ def portmaster(stage, bundle, output, name=None, strip=None, extra_notices=(), s
                 raise ValueError('Port directory name collides with a submission file: ' + identifier)
         if (name + '.sh').casefold() == identifier.casefold():
             raise ValueError('Port directory name collides with its launcher: ' + identifier)
-        package_info = {key: value for key, value in info.items()
-                        if key not in ('files', 'compiledInputs', 'configuration', 'environment', 'loader')}
-        package_info['source'] = {key: value for key, value in info['source'].items()
-                                  if key in ('commit', 'dirty', 'sourceDateEpoch')}
-        if 'node' in package_info:
-            package_info['node'] = {key: value for key, value in info['node'].items() if key != 'source'}
-        files = inventory(runtime)
-        if info['schema'] == 1:
-            package_info.pop('payloadSha256', None)
-            # Older diagnostic scripts require the original per-file inventory.
-            package_info['files'] = files
-        else:
-            package_info['payloadSha256'] = payload_digest(files)
-        write_json(runtime / 'build-info.json', package_info)
         launcher = payload / (name + '.sh')
-        launcher.write_text(launcher_script(identifier))
+        launcher.write_text(launcher_script(identifier, runtime_key))
         launcher.chmod(0o644 if layout == 'pr' else 0o755)
         subprocess.run(['bash', '-n', launcher], check=True)
         epoch = info['source']['sourceDateEpoch']
@@ -431,6 +445,7 @@ def main():
     parser.add_argument('--bundle', type=Path, required=True)
     parser.add_argument('--name', help='Launcher name; defaults to the bundle title')
     parser.add_argument('--strip', help='Target-capable strip executable')
+    parser.add_argument('--runtime-key', help='Use a shared PortMaster runtime instead of bundling PMJS')
     parser.add_argument('--sources', type=Path, help='Corresponding FFmpeg source archive, distributed separately')
     parser.add_argument('--sources-url', help='Permanent HTTP(S) download URL for that archive')
     parser.add_argument('--submission', type=Path, help='Directory containing authored PortMaster metadata')
@@ -447,7 +462,7 @@ def main():
                    args.strip, [file.resolve() for file in args.notice],
                    args.sources.resolve() if args.sources else None, args.sources_url,
                    args.submission.resolve() if args.submission else None, args.release, args.layout,
-                   not args.no_image_compression)
+                   not args.no_image_compression, runtime_key=args.runtime_key)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         parser.exit(1, str(error) + '\n')
 

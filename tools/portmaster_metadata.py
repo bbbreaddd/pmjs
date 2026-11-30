@@ -134,7 +134,7 @@ def _validate_metadata(metadata):
         raise ValueError('port.json attr.runtime and attr.arch are mutually exclusive')
 
 
-def read_submission(directory):
+def read_submission(directory, *, runtime_key=None):
     """Read the files normally authored for a PortMaster-New port PR."""
     if directory is None:
         return None
@@ -153,10 +153,11 @@ def read_submission(directory):
     if not isinstance(launcher, str) or not launcher.endswith('.sh') or not launcher[:-3] or re.search(r'[\x00-\x1f/\\]', launcher):
         raise ValueError('Invalid PortMaster launcher name in port.json')
     attr = metadata.get('attr')
-    if not isinstance(attr, dict) or attr.get('rtr') is not False or attr.get('runtime') != []:
-        raise ValueError('PMJS submission must require game data (rtr=false) and bundle its own runtime')
-    if not isinstance(attr.get('arch'), list) or len(attr['arch']) != 1:
-        raise ValueError('port.json must select exactly one PMJS architecture')
+    expected_runtime = [] if runtime_key is None else [runtime_key + '.squashfs']
+    if attr.get('rtr') is not False or attr.get('runtime') != expected_runtime:
+        raise ValueError('PMJS submission must require game data and match its runtime dependency')
+    if len(attr['arch']) != (1 if runtime_key is None else 0):
+        raise ValueError('Select one architecture for bundled PMJS or use a shared runtime dependency')
 
     readme = _regular(directory / 'README.md').read_text(encoding='utf-8')
     headings = re.findall(r'^##? .+$', readme, flags=re.MULTILINE)
@@ -224,7 +225,8 @@ def stage_submission(destination, port, data, stage, info, notices, extra_notice
     """Stage authored metadata at the selected package level."""
     architecture = {'arm64': 'aarch64', 'aarch64': 'aarch64',
                     'x64': 'x86_64', 'x86_64': 'x86_64'}.get(info['architecture'])
-    if architecture is None or data['metadata']['attr']['arch'] != [architecture]:
+    attr = data['metadata']['attr']
+    if not attr['runtime'] and (architecture is None or attr['arch'] != [architecture]):
         raise ValueError('port.json architecture does not match the packaged runtime')
     source = data['directory']
     shutil.copyfile(source / 'port.json', destination / 'port.json')
