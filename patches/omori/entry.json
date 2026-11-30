@@ -15,6 +15,7 @@
     "tileset-loading.js",
     "mirror-variable.js",
     "empty-picture-sprites.js",
+    "picture-handoffs.js",
     "follower-actor.js",
     "gamepad-tips.js"
   ]
