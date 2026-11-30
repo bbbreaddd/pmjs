@@ -188,8 +188,6 @@ VideoElement.prototype._loadNow = function(generation) {
   if (!source) return;
   var loadPromise;
   try {
-    var encoded = source.split('?')[0].replace(/%(?![0-9a-f]{2})/gi, '%25');
-    var path = decodeURIComponent(encoded).replace(/^file:\/\/\/game\//, '').replace(/^\.\//, '');
     this._loading = true;
     this._nativeLoadStartedAt = performance.now();
     videoTelemetry('native-load-start', {
@@ -197,13 +195,25 @@ VideoElement.prototype._loadNow = function(generation) {
       queueMs: this._loadRequestedAt === undefined ? null :
         this._nativeLoadStartedAt - this._loadRequestedAt
     });
-    loadPromise = NativeHost.media.loadVideoAsync(path,
-      PMJS.config && PMJS.config.videoColorProfile || 'chromium65');
+    var profile = PMJS.config && PMJS.config.videoColorProfile || 'chromium65';
+    if (typeof pmjsIsObjectURL === 'function' && pmjsIsObjectURL(source)) {
+      var blob = pmjsResolveObjectURL(source);
+      if (!blob) throw new Error('object URL is unavailable');
+      loadPromise = blob.arrayBuffer().then(function(bytes) {
+        if (generation !== video._loadGeneration) return null;
+        return NativeHost.media.loadVideoAsync(bytes, profile);
+      });
+    } else {
+      var encoded = source.split('?')[0].replace(/%(?![0-9a-f]{2})/gi, '%25');
+      var path = decodeURIComponent(encoded).replace(/^file:\/\/\/game\//, '').replace(/^\.\//, '');
+      loadPromise = NativeHost.media.loadVideoAsync(path, profile);
+    }
   } catch (error) {
     this._failLoad(generation, error);
     return;
   }
   loadPromise.then(function(media) {
+    if (!media) return;
     function discard() {
       try { NativeHost.media.releaseVideo(media.handle); }
       finally { if (media.audio) NativeHost.media.releaseAudio(media.audio); }

@@ -79,33 +79,33 @@ void reportVideo(Video& video, double requestedPts) {
   video.reportedReadyWaitMs = video.readyWaitMs;
 }
 
-std::vector<std::uint8_t> audioBytes(napi_env env, napi_value value) {
+std::vector<std::uint8_t> encodedMediaBytes(napi_env env, napi_value value) {
   bool isArrayBuffer = false;
   check(env, napi_is_arraybuffer(env, value, &isArrayBuffer),
-        "cannot inspect encoded audio bytes");
+        "cannot inspect encoded media bytes");
   void* data = nullptr;
   std::size_t size = 0;
   if (isArrayBuffer) {
     check(env, napi_get_arraybuffer_info(env, value, &data, &size),
-          "cannot read encoded audio ArrayBuffer");
+          "cannot read encoded media ArrayBuffer");
   } else {
     bool isTypedArray = false;
     check(env, napi_is_typedarray(env, value, &isTypedArray),
-          "cannot inspect encoded audio bytes");
-    if (!isTypedArray) throw std::runtime_error("encoded audio must be an ArrayBuffer or Uint8Array");
+          "cannot inspect encoded media bytes");
+    if (!isTypedArray) throw std::runtime_error("encoded media must be an ArrayBuffer or Uint8Array");
     napi_typedarray_type type;
     napi_value arrayBuffer;
     std::size_t offset = 0;
     check(env, napi_get_typedarray_info(env, value, &type, &size, &data,
                                        &arrayBuffer, &offset),
-          "cannot read encoded audio Uint8Array");
+          "cannot read encoded media Uint8Array");
     if (type != napi_uint8_array && type != napi_uint8_clamped_array) {
-      throw std::runtime_error("encoded audio must be an ArrayBuffer or Uint8Array");
+      throw std::runtime_error("encoded media must be an ArrayBuffer or Uint8Array");
     }
   }
-  constexpr std::size_t maxEncodedAudioBytes = 64U * 1024U * 1024U;
-  if (size == 0 || size > maxEncodedAudioBytes) {
-    throw std::runtime_error("encoded audio exceeds the 64 MiB limit or is empty");
+  constexpr std::size_t maxEncodedMediaBytes = 64U * 1024U * 1024U;
+  if (size == 0 || size > maxEncodedMediaBytes) {
+    throw std::runtime_error("encoded media exceeds the 64 MiB limit or is empty");
   }
   const auto* begin = static_cast<const std::uint8_t*>(data);
   return std::vector<std::uint8_t>(begin, begin + size);
@@ -115,6 +115,7 @@ struct AsyncVideoLoad {
   napi_async_work work = nullptr;
   napi_deferred deferred = nullptr;
   std::filesystem::path path;
+  std::shared_ptr<const std::vector<std::uint8_t>> bytes;
   bool browserColor = false;
   const bool telemetryEnabled = videoTelemetryEnabled();
   Clock::time_point queuedAt = telemetryEnabled ? Clock::now() : Clock::time_point{};
@@ -133,7 +134,9 @@ void executeVideoLoad(napi_env, void* opaque) noexcept {
   const auto workerStartedAt = load->telemetryEnabled ? Clock::now() : Clock::time_point{};
   try {
     auto phaseStartedAt = load->telemetryEnabled ? Clock::now() : Clock::time_point{};
-    load->video = std::make_unique<pmjs::VideoDecoderSession>(load->path, load->telemetryEnabled, load->browserColor);
+    load->video = load->bytes
+      ? std::make_unique<pmjs::VideoDecoderSession>(load->bytes, load->telemetryEnabled, load->browserColor)
+      : std::make_unique<pmjs::VideoDecoderSession>(load->path, load->telemetryEnabled, load->browserColor);
     if (load->telemetryEnabled) {
       load->videoOpenMs = std::chrono::duration<double, std::milli>(
         Clock::now() - phaseStartedAt).count();
@@ -151,7 +154,9 @@ void executeVideoLoad(napi_env, void* opaque) noexcept {
     }
     if (load->telemetryEnabled) phaseStartedAt = Clock::now();
     try {
-      load->audio = std::make_unique<pmjs::AudioDecoderSession>(load->path);
+      load->audio = load->bytes
+        ? std::make_unique<pmjs::AudioDecoderSession>(load->bytes)
+        : std::make_unique<pmjs::AudioDecoderSession>(load->path);
     } catch (...) {
     }
     if (load->telemetryEnabled) load->audioOpenMs = std::chrono::duration<double, std::milli>(
@@ -399,10 +404,17 @@ napi_value loadAudioView(napi_env env, napi_callback_info info) try {
 napi_value loadVideoAsync(napi_env env, napi_callback_info info) try {
   auto args = arguments(env, info, 2);
   State& value = host(env);
-  const auto path = value.vfs.resolve(asString(env, args.at(0)));
-  if (!path) throw std::runtime_error("video path is outside the game root");
+  const auto source = args.at(0);
+  napi_valuetype type;
+  check(env, napi_typeof(env, source, &type), "cannot inspect video source");
   auto load = std::make_unique<AsyncVideoLoad>();
-  load->path = *path;
+  if (type == napi_string) {
+    const auto path = value.vfs.resolve(asString(env, source));
+    if (!path) throw std::runtime_error("video path is outside the game root");
+    load->path = *path;
+  } else {
+    load->bytes = std::make_shared<const std::vector<std::uint8_t>>(encodedMediaBytes(env, source));
+  }
   load->browserColor = browserVideoColor(env, args);
   napi_value promise;
   check(env, napi_create_promise(env, &load->deferred, &promise),
@@ -427,7 +439,7 @@ napi_value loadAudioBytes(napi_env env, napi_callback_info info) try {
   auto a = arguments(env, info, 2); State& value = host(env);
   const auto options = a.size() > 1 ? audioLoadOptions(env, value, a[1]) : AudioLoadOptions{};
   std::string error;
-  const auto handle = value.core.media().loadAudioBytes(audioBytes(env, a.at(0)), &error, options);
+  const auto handle = value.core.media().loadAudioBytes(encodedMediaBytes(env, a.at(0)), &error, options);
   if (!handle) throw std::runtime_error(error.empty() ? "audio byte decode failed" : error);
   syncExternalMemory(env);
   napi_value result; napi_create_object(env, &result);

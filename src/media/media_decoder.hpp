@@ -63,6 +63,7 @@ class AudioDecoderSession {
   explicit AudioDecoderSession(const std::filesystem::path& path);
   AudioDecoderSession(const std::filesystem::path& path, AudioEncryptionKey key);
   explicit AudioDecoderSession(std::vector<std::uint8_t> bytes);
+  explicit AudioDecoderSession(std::shared_ptr<const std::vector<std::uint8_t>> bytes);
   ~AudioDecoderSession();
   AudioDecoderSession(const AudioDecoderSession&) = delete;
   AudioDecoderSession& operator=(const AudioDecoderSession&) = delete;
@@ -83,6 +84,8 @@ class VideoDecoderSession {
  public:
   explicit VideoDecoderSession(const std::filesystem::path& path, bool telemetry = false,
                                bool browserColor = false);
+  explicit VideoDecoderSession(std::shared_ptr<const std::vector<std::uint8_t>> bytes,
+                               bool telemetry, bool browserColor);
   ~VideoDecoderSession();
   VideoDecoderSession(const VideoDecoderSession&) = delete;
   VideoDecoderSession& operator=(const VideoDecoderSession&) = delete;

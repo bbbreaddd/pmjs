@@ -87,7 +87,7 @@ bool configureVideoColors(SwsContext* scaler, const AVFrame& frame, std::string*
 }
 
 struct MemoryInput {
-  explicit MemoryInput(std::vector<std::uint8_t> source) : bytes(std::move(source)) {
+  explicit MemoryInput(std::shared_ptr<const std::vector<std::uint8_t>> source) : bytes(std::move(source)) {
     constexpr int bufferSize = 32768;
     auto* buffer = static_cast<unsigned char*>(av_malloc(bufferSize));
     if (!buffer) throw std::runtime_error("cannot allocate media input buffer");
@@ -104,27 +104,27 @@ struct MemoryInput {
 
   static int read(void* opaque, std::uint8_t* output, int requested) {
     auto& input = *static_cast<MemoryInput*>(opaque);
-    if (input.position >= input.bytes.size()) return AVERROR_EOF;
-    const auto count = std::min<std::size_t>(requested, input.bytes.size() - input.position);
-    std::memcpy(output, input.bytes.data() + input.position, count);
+    if (input.position >= input.bytes->size()) return AVERROR_EOF;
+    const auto count = std::min<std::size_t>(requested, input.bytes->size() - input.position);
+    std::memcpy(output, input.bytes->data() + input.position, count);
     input.position += count;
     return static_cast<int>(count);
   }
   static std::int64_t seek(void* opaque, std::int64_t offset, int whence) {
     auto& input = *static_cast<MemoryInput*>(opaque);
-    if (whence == AVSEEK_SIZE) return static_cast<std::int64_t>(input.bytes.size());
+    if (whence == AVSEEK_SIZE) return static_cast<std::int64_t>(input.bytes->size());
     const int origin = whence & ~AVSEEK_FORCE;
     std::int64_t base = 0;
     if (origin == SEEK_CUR) base = static_cast<std::int64_t>(input.position);
-    else if (origin == SEEK_END) base = static_cast<std::int64_t>(input.bytes.size());
+    else if (origin == SEEK_END) base = static_cast<std::int64_t>(input.bytes->size());
     else if (origin != SEEK_SET) return AVERROR(EINVAL);
-    if (offset < -base || offset > static_cast<std::int64_t>(input.bytes.size()) - base)
+    if (offset < -base || offset > static_cast<std::int64_t>(input.bytes->size()) - base)
       return AVERROR(EINVAL);
     input.position = static_cast<std::size_t>(base + offset);
     return static_cast<std::int64_t>(input.position);
   }
 
-  std::vector<std::uint8_t> bytes;
+  std::shared_ptr<const std::vector<std::uint8_t>> bytes;
   std::size_t position = 0;
   AVIOContext* context = nullptr;
 };
@@ -382,6 +382,20 @@ struct VideoDecoderSession::Impl {
     std::string error;
     format = open(path, &error);
     if (!format) throw std::runtime_error(error);
+    initialize();
+  }
+
+  Impl(std::shared_ptr<const std::vector<std::uint8_t>> bytes, bool telemetry, bool browserColor)
+      : memory(std::make_unique<MemoryInput>(std::move(bytes))),
+        telemetryEnabled(telemetry), browserColorEnabled(browserColor) {
+    std::string error;
+    format = open(memory->context, &error);
+    if (!format) throw std::runtime_error(error);
+    initialize();
+  }
+
+  void initialize() {
+    std::string error;
     auto opened = decoder(format.get(), AVMEDIA_TYPE_VIDEO, &error, std::min(2, av_cpu_count()));
     streamIndex = opened.first;
     codec = std::move(opened.second);
@@ -551,6 +565,7 @@ struct VideoDecoderSession::Impl {
     return output;
   }
 
+  std::unique_ptr<MemoryInput> memory;
   Format format{nullptr}; Codec codec{nullptr}; Packet packet{nullptr};
   struct RawFrame { double timestamp; Frame frame; };
   Frame decoded{nullptr}; Frame selected{nullptr};
@@ -572,6 +587,9 @@ struct VideoDecoderSession::Impl {
 
 VideoDecoderSession::VideoDecoderSession(const std::filesystem::path& path, bool telemetry, bool browserColor)
     : impl_(std::make_unique<Impl>(path, telemetry, browserColor)) {}
+VideoDecoderSession::VideoDecoderSession(std::shared_ptr<const std::vector<std::uint8_t>> bytes,
+                                         bool telemetry, bool browserColor)
+    : impl_(std::make_unique<Impl>(std::move(bytes), telemetry, browserColor)) {}
 VideoDecoderSession::~VideoDecoderSession() = default;
 const MediaInfo& VideoDecoderSession::info() const { return impl_->info; }
 VideoDecodeStats VideoDecoderSession::stats() const { return impl_->stats; }
@@ -667,7 +685,7 @@ struct AudioDecoderSession::Impl {
     initialize(std::move(opened));
   }
 
-  explicit Impl(std::vector<std::uint8_t> bytes)
+  explicit Impl(std::shared_ptr<const std::vector<std::uint8_t>> bytes)
       : memory(std::make_unique<MemoryInput>(std::move(bytes))) {
     std::string error;
     auto opened = open(memory->context, &error);
@@ -832,6 +850,8 @@ struct AudioDecoderSession::Impl {
 AudioDecoderSession::AudioDecoderSession(const std::filesystem::path& path)
     : impl_(std::make_unique<Impl>(path)) {}
 AudioDecoderSession::AudioDecoderSession(std::vector<std::uint8_t> bytes)
+    : AudioDecoderSession(std::make_shared<const std::vector<std::uint8_t>>(std::move(bytes))) {}
+AudioDecoderSession::AudioDecoderSession(std::shared_ptr<const std::vector<std::uint8_t>> bytes)
     : impl_(std::make_unique<Impl>(std::move(bytes))) {}
 AudioDecoderSession::AudioDecoderSession(const std::filesystem::path& path, AudioEncryptionKey key)
     : impl_(std::make_unique<Impl>(path, key)) {}
