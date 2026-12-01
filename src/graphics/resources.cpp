@@ -2005,6 +2005,11 @@ std::optional<ImageInfo> ImageStore::lookupPremultiplied(ImageHandle handle,
   }
   // Render targets are already framebuffer pixels, not decoded straight images.
   if (slot.gpuOnly) return info;
+  if (!slot.premultipliedTexture && slot.texture && slot.opacityRevision == slot.contentRevision && slot.opaque) {
+    slot.premultipliedTexture = slot.texture;
+    info->premultiplied = true;
+    return info;
+  }
   if (!slot.premultipliedTexture) {
     auto pixels = slot.cachedPixels &&
         slot.cachedPixels->width == info->width &&

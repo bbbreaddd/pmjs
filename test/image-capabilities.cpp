@@ -13,6 +13,17 @@
 #include <GLES3/gl3.h>
 #include <png.h>
 
+namespace {
+std::uint64_t readbacks = 0;
+}
+extern "C" {
+void __real_glReadPixels(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*);
+void __wrap_glReadPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, void* data) {
+  ++readbacks;
+  __real_glReadPixels(x, y, width, height, format, type, data);
+}
+}
+
 int main() {
   pmjs::Platform platform(16, 16, "Image capability test");
   {
@@ -205,6 +216,37 @@ int main() {
     if (!owner.updateRgba(opaqueImage->handle, transparent.data()) || owner.isOpaque(opaqueImage->handle) != false ||
         !owner.updateRgbaRegion(opaqueImage->handle, 0, 0, 1, 1, opaque.data(), 1) || owner.isOpaque(opaqueImage->handle) != true)
       throw std::runtime_error("image opacity cache survived a source mutation");
+    const std::array<std::uint8_t, 16> provenPixels{
+      12, 34, 56, 255, 12, 34, 56, 255, 12, 34, 56, 255, 12, 34, 56, 255};
+    const auto proven = owner.createRgba(2, 2, provenPixels.data(), false, true);
+    if (!proven) throw std::runtime_error("proven opaque image allocation failed");
+    auto beforeReadbacks = readbacks;
+    const auto provenView = owner.lookupPremultiplied(proven->handle);
+    if (!provenView || !provenView->premultiplied || provenView->texture != proven->texture || readbacks != beforeReadbacks)
+      throw std::runtime_error("current opaque proof required readback or a separate texture");
+    checkView(*provenView, provenPixels);
+    if (!owner.updateRgba(proven->handle, provenPixels.data(), true))
+      throw std::runtime_error("proven opaque update failed");
+    beforeReadbacks = readbacks;
+    if (!owner.lookupPremultiplied(proven->handle) || readbacks != beforeReadbacks)
+      throw std::runtime_error("opaque update discarded its current proof");
+    auto translucent = provenPixels;
+    translucent[3] = 128;
+    if (!owner.updateRgba(proven->handle, translucent.data(), false))
+      throw std::runtime_error("translucent update failed");
+    const auto translucentView = owner.lookupPremultiplied(proven->handle);
+    if (!translucentView || translucentView->texture == proven->texture || readbacks == beforeReadbacks)
+      throw std::runtime_error("translucent update reused stale opaque proof");
+    auto expectedTranslucent = translucent;
+    expectedTranslucent[0] = 6; expectedTranslucent[1] = 17; expectedTranslucent[2] = 28;
+    checkView(*translucentView, expectedTranslucent);
+    if (!owner.updateRgba(proven->handle, provenPixels.data()))
+      throw std::runtime_error("unproven update failed");
+    beforeReadbacks = readbacks;
+    const auto unprovenView = owner.lookupPremultiplied(proven->handle);
+    if (!unprovenView || readbacks == beforeReadbacks)
+      throw std::runtime_error("unproven update reused a stale opacity proof");
+    checkView(*unprovenView, provenPixels);
   }
   if (glIsTexture(ownedTexture) || glIsTexture(ownedView)) {
     throw std::runtime_error("image store teardown leaked rendering textures");
