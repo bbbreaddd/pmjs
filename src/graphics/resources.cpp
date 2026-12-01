@@ -1,4 +1,5 @@
 #include "core/log.hpp"
+#include "core/sha256.hpp"
 #include "resources.hpp"
 #include "astc_texture.hpp"
 #include <SDL_video.h>
@@ -30,7 +31,6 @@
 #include <mutex>
 #include <sstream>
 extern "C" {
-#include <libavutil/sha.h>
 #include <libavutil/mem.h>
 }
 
@@ -569,13 +569,7 @@ std::shared_ptr<ImageFileSource> ImageStore::openPreparedFile(const std::filesys
 
 namespace {
 std::string preparedDigest(const void* data, std::size_t size, const std::string* expectedHash = nullptr) {
-  auto* sha = av_sha_alloc();
-  if (!sha) throw std::bad_alloc();
-  std::array<std::uint8_t, 32> digest{};
-  av_sha_init(sha, 256);
-  av_sha_update(sha, static_cast<const std::uint8_t*>(data), size);
-  av_sha_final(sha, digest.data());
-  av_free(sha);
+  const auto digest = sha256({static_cast<const std::uint8_t*>(data), size});
   if (expectedHash && !contentDigestMatches(digest, *expectedHash)) return {};
   return std::string(reinterpret_cast<const char*>(digest.data()), digest.size());
 }
@@ -704,6 +698,19 @@ struct ImageStore::PreparedBacking {
   int filteredTileWidth = 0, filteredTileSize = 0;
   std::optional<bool> blockEligible;
   bool blockRealizationFailed = false;
+
+  std::optional<bool> frameGrid;
+  bool hasFrameGrid() {
+    if (!frameGrid) {
+      const auto& descriptor = spec->descriptor;
+      frameGrid = descriptor.framePages && !descriptor.blockGrid && !descriptor.pages.empty() &&
+        descriptor.cells.size() > 1 && std::all_of(descriptor.cells.begin(), descriptor.cells.end(), [&](const auto& cell) {
+          const auto& first = descriptor.cells.front().rect;
+          return cell.rect[2] == first[2] && cell.rect[3] == first[3];
+        });
+    }
+    return *frameGrid;
+  }
 
   std::optional<bool> sourceSampling;
   bool requiresSourceSampling() {
@@ -1142,12 +1149,10 @@ bool ImageStore::realizeSourceTexture(ImageHandle handle) try {
   backing.textureChecked = true;
   std::optional<TextureLayout> layout;
   const auto source = std::move(backing.textureSource);
-  std::unique_ptr<AVSHA, decltype(&av_free)> artifactDigest(nullptr, &av_free);
+  std::optional<Sha256> artifactDigest;
   std::size_t hashedBytes = 0;
   if (source && !backing.spec->textureHash.empty()) {
-    artifactDigest.reset(av_sha_alloc());
-    if (!artifactDigest) throw std::bad_alloc();
-    av_sha_init(artifactDigest.get(), 256);
+    artifactDigest.emplace();
   }
   TextureReader reader;
   if (source) {
@@ -1161,7 +1166,7 @@ bool ImageStore::realizeSourceTexture(ImageHandle handle) try {
       }
       if (artifactDigest) {
         if (offset != hashedBytes) return false;
-        av_sha_update(artifactDigest.get(), bytes.data(), bytes.size());
+        artifactDigest->update(bytes);
         hashedBytes += bytes.size();
       }
       return true;
@@ -1227,8 +1232,7 @@ bool ImageStore::realizeSourceTexture(ImageHandle handle) try {
     if (artifact) {
       if (!readTextureChunks(reader,l,consume,textureArtifactStagingBytes_)) return false;
       if (artifactDigest) {
-        std::array<std::uint8_t,32> digest{};
-        av_sha_final(artifactDigest.get(), digest.data());
+        const auto digest = artifactDigest->finish();
         constexpr char digits[] = "0123456789abcdef";
         std::string hash;
         for (const auto byte : digest) { hash += digits[byte >> 4]; hash += digits[byte & 15]; }
@@ -2625,22 +2629,38 @@ bool ImageStore::validatePrepared(PreparedLoad& load, bool retainCpu) {
     const bool deferRecovery = !retainCpu && backing.textureSource &&
       validContentHash(backing.spec->textureHash) && std::all_of(backing.pages.begin(), backing.pages.end(),
         [](const auto& page) { return validContentHash(page.spec->expectedHash); });
+    std::size_t stagedFrameBytes = 0, stagedFrames = 0;
     for (std::size_t i = 0; i < backing.pages.size(); ++i) {
+      const auto& dimensions = backing.spec->descriptor.pages[i];
+      const auto pageBytes = static_cast<std::size_t>(dimensions.width) * dimensions.height * 4U;
+      const bool stageFrame = deferRecovery && backing.hasFrameGrid() && stagedFrames < 4 &&
+        pageBytes <= preparedPageCacheBudget - stagedFrameBytes;
       if (!backing.spec->texturePath.empty()) ++pmtxOrdinaryValidationReads_;
-      if (deferRecovery) {
+      if (deferRecovery && !stageFrame) {
         auto& page = backing.pages[i];
         const auto bytes = page.source ? readCapturedBytes(*page.source) : std::nullopt;
         if (!bytes || !contentHashMatches(*bytes, page.spec->expectedHash)) return invalid();
         page.verifyHash = true;
         continue;
       }
+      if (stageFrame) backing.pages[i].verifyHash = true;
       if (backing.spec->descriptor.compression == "astc-4x4") {
         const auto& page = backing.pages[i];
         const auto bytes = page.source ? readCapturedBytes(*page.source) : std::nullopt;
         if (!bytes || !validAstc4x4(*bytes, backing.spec->descriptor.width, backing.spec->descriptor.height) ||
             (page.verifyHash && !contentHashMatches(*bytes, page.spec->expectedHash))) return invalid();
       } else if (!preparedSparsePage(backing, i) && !preparedPixels(backing, i)) return invalid();
-      if (!retainCpu && backing.textureSource) {
+      if (stageFrame) {
+        const auto& page = backing.pages[i];
+        const auto bytes = page.pixels ? page.pixels->rgba.capacity() : page.sparse->cpuBytes();
+        if (bytes <= preparedPageCacheBudget - stagedFrameBytes) {
+          stagedFrameBytes += bytes;
+          ++stagedFrames;
+        } else {
+          backing.pages[i].setPixels({});
+          backing.pages[i].setSparse({});
+        }
+      } else if (!retainCpu && backing.textureSource) {
         backing.pages[i].setPixels({});
         backing.pages[i].setSparse({});
       }
@@ -3377,8 +3397,9 @@ std::optional<SpriteImageRegion> ImageStore::resolveSpriteRegion(ImageHandle han
   }
   if (!slot.prepared) return std::nullopt;
   auto& backing = *slot.prepared;
-  const bool blockBacked = !slot.palette && !backing.spec->texturePath.empty() && backing.requiresSourceSampling();
-  if (!blockBacked && backing.requiresSourceSampling()) return std::nullopt;
+  const bool framePages = !backing.textureChecked && !slot.palette && backing.hasFrameGrid();
+  const bool blockBacked = !framePages && !slot.palette && !backing.spec->texturePath.empty() && backing.requiresSourceSampling();
+  if (!framePages && !blockBacked && backing.requiresSourceSampling()) return std::nullopt;
   if (blockBacked && backing.spec->descriptor.cells.empty()) return std::nullopt;
   if (backing.spec->descriptor.uniform) {
     auto& image = backing.cellImages.back();

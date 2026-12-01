@@ -224,8 +224,9 @@ async function main() {
     const sparseOriginal = native.images.loadBytes(sparseBytes);
     const decodesBefore = native.images.memory().preparedPageDecodes;
     const sparsePrepared = await native.images.loadAsync(name);
-    assert.equal(native.images.memory().preparedPageDecodes, decodesBefore,
-      'hashed artifact-backed loads must not decode recovery pages');
+    const stagedPageDecodes = native.images.memory().preparedPageDecodes - decodesBefore;
+    assert.ok(stagedPageDecodes > 0 && stagedPageDecodes <= 4,
+      'frame-grid loads must stage a bounded set of recovery pages');
     assert.equal(sparseDescriptor.textureArtifact, 'texture.pmtx');
     const artifactBefore = native.images.memory();
     const blocksBefore = native.images.memory().blockTextureUploads;

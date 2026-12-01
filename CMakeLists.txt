@@ -143,7 +143,7 @@ endif()
 add_library(pmjs_vfs_objects OBJECT
   src/platform/vfs.cpp
   src/platform/file_identity.cpp)
-add_library(pmjs_prepared_page_objects OBJECT src/assets/prepared_page.cpp src/assets/image_storage.cpp src/assets/texture_artifact.cpp)
+add_library(pmjs_prepared_page_objects OBJECT src/core/sha256.cpp src/assets/prepared_page.cpp src/assets/image_storage.cpp src/assets/texture_artifact.cpp)
 add_library(pmjs_asset_processor_objects OBJECT
   src/assets/asset_processor.cpp
   src/assets/astc_encoder.cpp)
@@ -222,6 +222,10 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+  add_executable(pmjs-sha256-test test/sha256.cpp src/core/sha256.cpp)
+  target_include_directories(pmjs-sha256-test PRIVATE src)
+  target_link_libraries(pmjs-sha256-test PRIVATE PkgConfig::AVUTIL)
+  add_test(NAME native-sha256 COMMAND pmjs-sha256-test)
   find_program(XVFB_RUN xvfb-run REQUIRED)
   find_program(NODE_EXECUTABLE node REQUIRED)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
@@ -660,6 +664,11 @@ if(BUILD_TESTING)
     "${CMAKE_CURRENT_SOURCE_DIR}/test/node-prepared-channel-frames.cjs" $<TARGET_FILE:pmjs_native> 4194304)
   set_tests_properties(node-prepared-channel-frames PROPERTIES
     ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_AUDIODRIVER=dummy")
+  add_test(NAME node-prepared-packed-frame-crops COMMAND ${XVFB_RUN} -a ${NODE_EXECUTABLE}
+    "${CMAKE_CURRENT_SOURCE_DIR}/test/node-prepared-channel-frames.cjs" $<TARGET_FILE:pmjs_native> 4194304 packed)
+  set_tests_properties(node-prepared-packed-frame-crops PROPERTIES
+    ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1;SDL_AUDIODRIVER=dummy")
+
   pmjs_add_asset_test(NAME node-prepared-frame-cache-disabled COMMAND ${XVFB_RUN} -a ${NODE_EXECUTABLE}
     "${CMAKE_CURRENT_SOURCE_DIR}/test/node-prepared-frame-cache.cjs" $<TARGET_FILE:pmjs_native>
     "${CMAKE_CURRENT_BINARY_DIR}/test-assets" --disabled)
