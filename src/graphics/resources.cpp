@@ -800,6 +800,9 @@ ImageStore::ImageStore(std::filesystem::path programCacheRoot)
 }
 
 ImageStore::~ImageStore() {
+  if (regionUploadBuffers_[0]) {
+    glDeleteBuffers(static_cast<GLsizei>(regionUploadBuffers_.size()), regionUploadBuffers_.data());
+  }
   *alive_ = false;
   for (auto& slot : slots_) {
     if (slot.live) {
@@ -1653,6 +1656,41 @@ bool ImageStore::updateBgraRegion(ImageHandle handle, int x, int y, int width,
   return updateRegion(handle, x, y, width, height, pixels, sourceRowPixels, imageKnownAllZero, true);
 }
 
+bool ImageStore::stageRegionUpload(int x, int y, int width, int height,
+                                  GLenum format, const void* pixels,
+                                  int sourceRowPixels) {
+  constexpr int maxSide = 64;
+  if (width > maxSide || height > maxSide) return false;
+  GLint unpackBuffer = 0, skipRows = 0, skipPixels = 0;
+  glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &unpackBuffer);
+  glGetIntegerv(GL_UNPACK_SKIP_ROWS, &skipRows);
+  glGetIntegerv(GL_UNPACK_SKIP_PIXELS, &skipPixels);
+  if (unpackBuffer || skipRows || skipPixels) return false;
+  if (!regionUploadBuffers_[0]) {
+    glGenBuffers(static_cast<GLsizei>(regionUploadBuffers_.size()), regionUploadBuffers_.data());
+    if (glGetError() != GL_NO_ERROR || !regionUploadBuffers_[0]) return false;
+  }
+  const auto rowBytes = static_cast<std::size_t>(width) * 4;
+  const auto sourcePitch = static_cast<std::size_t>(sourceRowPixels) * 4;
+  std::array<std::uint8_t, maxSide * maxSide * 4> packed;
+  const auto* source = static_cast<const std::uint8_t*>(pixels);
+  for (int row = 0; row < height; ++row) {
+    std::copy_n(source + row * sourcePitch, rowBytes, packed.data() + row * rowBytes);
+  }
+  glBindBuffer(GL_PIXEL_UNPACK_BUFFER, regionUploadBuffers_[nextRegionUploadBuffer_]);
+  nextRegionUploadBuffer_ = (nextRegionUploadBuffer_ + 1) % regionUploadBuffers_.size();
+  glBufferData(GL_PIXEL_UNPACK_BUFFER, static_cast<GLsizeiptr>(rowBytes * height),
+               packed.data(), GL_STREAM_DRAW);
+  bool uploaded = glGetError() == GL_NO_ERROR;
+  if (uploaded) {
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, width, height, format, GL_UNSIGNED_BYTE, nullptr);
+    uploaded = glGetError() == GL_NO_ERROR;
+  }
+  glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+  return uploaded;
+}
+
 bool ImageStore::updateRegion(ImageHandle handle, int x, int y, int width,
                               int height, const void* pixels,
                               int sourceRowPixels, bool imageKnownAllZero, bool bgra) {
@@ -1674,11 +1712,12 @@ bool ImageStore::updateRegion(ImageHandle handle, int x, int y, int width,
   while (glGetError() != GL_NO_ERROR) {}
   glBindTexture(GL_TEXTURE_2D, slot.texture);
   glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-  glPixelStorei(GL_UNPACK_ROW_LENGTH, sourceRowPixels);
-  glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, width, height,
-                  (bgra && slot.bgraTexture) ? static_cast<GLenum>(GL_BGRA_EXT) : GL_RGBA,
-                  GL_UNSIGNED_BYTE, pixels);
-  glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+  const GLenum format = (bgra && slot.bgraTexture) ? GL_BGRA_EXT : GL_RGBA;
+  if (!stageRegionUpload(x, y, width, height, format, pixels, sourceRowPixels)) {
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, sourceRowPixels);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, width, height, format, GL_UNSIGNED_BYTE, pixels);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+  }
   const bool ok = glGetError() == GL_NO_ERROR;
   if (ok) {
     if (slot.cachedPixels) {

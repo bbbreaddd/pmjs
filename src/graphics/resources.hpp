@@ -592,6 +592,8 @@ class ImageStore {
                                      bool premultiplied, ImageChannelStorage storage,
       std::shared_ptr<PaletteBacking> palette = {}, const ImageStorageDecision* decision = nullptr,
       std::optional<bool> knownOpaque = std::nullopt, bool bgra = false);
+  bool stageRegionUpload(int x, int y, int width, int height,
+                         unsigned int format, const void* pixels, int sourceRowPixels);
   bool updateRegion(ImageHandle handle, int x, int y, int width, int height,
                     const void* pixels, int sourceRowPixels, bool imageKnownAllZero, bool bgra);
   bool detachSharedTexture(Slot& slot);
@@ -627,6 +629,8 @@ class ImageStore {
   std::uint64_t budgetEvictions_ = 0;
   std::uint64_t textureCreates_ = 0;
   std::uint64_t textureFullUpdates_ = 0;
+  std::array<unsigned int, 4> regionUploadBuffers_{};
+  std::size_t nextRegionUploadBuffer_ = 0;
   std::uint64_t textureRegionUpdates_ = 0;
   std::uint64_t textureUploadBytes_ = 0;
   std::uint64_t preparedHits_ = 0, preparedRegions_ = 0, preparedMaterializations_ = 0;

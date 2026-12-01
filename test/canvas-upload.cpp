@@ -15,6 +15,11 @@ GLenum pendingError = GL_NO_ERROR;
 bool currentContext = true;
 bool failUpload = false;
 bool failRead = false;
+bool failStaging = false;
+GLuint unpackBuffer = 0;
+int stagedUploads = 0;
+int deletedBuffers = 0;
+std::vector<uint8_t> stagedPixels;
 }
 // Capture the actual GLES transfer boundary without a window or driver.
 extern "C" {
@@ -41,6 +46,12 @@ void glTexSubImage2D(GLenum, GLint, GLint x, GLint y, GLsizei width, GLsizei hei
   if(failUpload) { pendingError=GL_OUT_OF_MEMORY; return; }
   assert(x>=0 && y>=0 && x+width<=textureWidth && y+height<=textureHeight);
   const auto* bytes=static_cast<const uint8_t*>(data);
+  if (unpackBuffer) {
+    assert(!data && rowLength == 0);
+    assert(stagedPixels.size() == static_cast<size_t>(width) * height * 4);
+    bytes = stagedPixels.data();
+    ++stagedUploads;
+  }
   const int stride=rowLength?rowLength:width;
   for(int row=0;row<height;++row)
     std::copy_n(bytes+static_cast<size_t>(row)*stride*4,width*4,
@@ -48,12 +59,29 @@ void glTexSubImage2D(GLenum, GLint, GLint x, GLint y, GLsizei width, GLsizei hei
   ++regionUploads;
 }
 void glGenerateMipmap(GLenum) {}
-void glGetIntegerv(GLenum, GLint* value) { *value=0; }
+void glGetIntegerv(GLenum parameter, GLint* value) {
+  *value = parameter == GL_PIXEL_UNPACK_BUFFER_BINDING ? unpackBuffer : 0;
+}
 void glGenFramebuffers(GLsizei count, GLuint* names) { for (int i=0;i<count;i++) names[i]=i+1; }
 void glBindFramebuffer(GLenum, GLuint) {}
 void glFramebufferTexture2D(GLenum, GLenum, GLenum, GLuint, GLint) {}
 GLenum glCheckFramebufferStatus(GLenum) { return GL_FRAMEBUFFER_COMPLETE; }
-void glBindBuffer(GLenum, GLuint) {}
+void glBindBuffer(GLenum target, GLuint name) {
+  if (target == GL_PIXEL_UNPACK_BUFFER) unpackBuffer = name;
+}
+void glGenBuffers(GLsizei count, GLuint* names) {
+  for (int index = 0; index < count; ++index) names[index] = index + 1;
+}
+void glDeleteBuffers(GLsizei count, const GLuint*) { deletedBuffers += count; }
+void glBufferData(GLenum target, GLsizeiptr size, const void* data, GLenum usage) {
+  assert(target == GL_PIXEL_UNPACK_BUFFER && unpackBuffer && usage == GL_STREAM_DRAW);
+  if (failStaging) {
+    pendingError = GL_OUT_OF_MEMORY;
+    return;
+  }
+  const auto* bytes = static_cast<const uint8_t*>(data);
+  stagedPixels.assign(bytes, bytes + size);
+}
 void glReadPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, void* pixels) {
   assert(x>=0 && y>=0 && x+width<=textureWidth && y+height<=textureHeight && format==GL_RGBA && type==GL_UNSIGNED_BYTE);
   readRectangle = {x, y, width, height};
@@ -481,5 +509,26 @@ int main() {
       assert(local.release(handle));
     assert(local.cpuBytes()==0);
   }
+  const auto previousStagedUploads = stagedUploads;
+  const auto previousDeletedBuffers = deletedBuffers;
+  {
+    pmjs::ImageStore staged;
+    const auto image = staged.createRgba(3, 3, nullptr);
+    assert(image);
+    const std::vector<uint8_t> strided{1,2,3,255, 9,9,9,9, 4,5,6,255};
+    for (int update = 0; update < 6; ++update) {
+      assert(staged.updateRgbaRegion(image->handle, 1, 1, 1, 2, strided.data(), 2));
+    }
+    assert(stagedUploads == previousStagedUploads + 6 && unpackBuffer == 0 && rowLength == 0);
+    assert(std::equal(strided.begin(), strided.begin() + 4, texture.begin() + 16));
+    assert(std::equal(strided.begin() + 8, strided.end(), texture.begin() + 28));
+    failStaging = true;
+    assert(staged.updateRgbaRegion(image->handle, 0, 0, 1, 2, strided.data(), 2));
+    assert(stagedUploads == previousStagedUploads + 6 && unpackBuffer == 0 && rowLength == 0);
+    assert(std::equal(strided.begin(), strided.begin() + 4, texture.begin()));
+    assert(std::equal(strided.begin() + 8, strided.end(), texture.begin() + 12));
+    failStaging = false;
+  }
+  assert(deletedBuffers == previousDeletedBuffers + 4);
   std::cout << "[canvas-upload] exact RGBA premultiplied transfers, region bounds and failed-upload retry agree\n";
 }
