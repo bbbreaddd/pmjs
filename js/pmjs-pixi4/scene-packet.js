@@ -253,7 +253,8 @@ function nativePreparedWorldRecord(node, nodeIndex, forcedAlpha) {
 var nativeSceneEmptySpriteBinding = {};
 
 function nativePlainSpriteBinding(node) {
-  if (nativeSceneNodeRejected(node, null) || node.children && node.children.length ||
+  if (PMJS.pixi4.scenePreparation.prepare !== nativePlainSpritePreparation ||
+      nativeSceneNodeRejected(node, null) || node.children && node.children.length ||
       node._cacheAsBitmap || PMJS.pixi4.bitmapPresentation && PMJS.pixi4.bitmapPresentation.has(node) ||
       node.shader || node.mask ||
       nativeNodeRenderType(node) !== 'sprite' || nativeScenePictureBlend(node) >= 0 ||
@@ -328,6 +329,7 @@ function writeNativePlainSpriteSegment(bindings, parentIndex) {
     nativeSceneValues[valueOffset + 7] = localX;
     nativeSceneValues[valueOffset + 8] = localY;
     nativeSceneMetadata[metadataOffset + 5] |= binding.rotation / 2 << 5;
+    if (nativeUsesPictureRenderer(node)) nativeSceneMetadata[metadataOffset + 5] |= 131072;
     if (PIXI.SCALE_MODES && binding.base.scaleMode === PIXI.SCALE_MODES.NEAREST) {
       nativeSceneMetadata[metadataOffset + 5] |= 8;
     }

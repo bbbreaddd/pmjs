@@ -166,6 +166,7 @@ test('local mode retains window and per-node preparation', () => {
     window[method] = () => { calls.push(method); };
   }
   const child = window.addChild(sprite());
+  for (let i = 0; i < 3; i++) window.addChild(sprite());
   const prepare = sandbox.PMJS.pixi4.scenePreparation.prepare;
   sandbox.PMJS.pixi4.scenePreparation.prepare = function(node, resolution, prepared) {
     assert.equal(prepared, false);
@@ -2644,6 +2645,7 @@ test('picture renderer sprites keep floating-point texture coordinates', () => {
   root.addChild(Object.assign(sprite(), { pluginName: 'sprite' }));
   root.addChild(Object.assign(sprite(), { pluginName: 'sprite', _isPicture: true }));
   root.addChild(Object.assign(sprite(), { pluginName: 'picture' }));
+  for (let i = 0; i < 3; i++) root.addChild(sprite());
   sandbox.renderNativeStage(root);
   const packet = submitted.at(-1);
   assert.deepEqual([1, 2, 3].map(index => packetNode(packet, index).flags & 131072),

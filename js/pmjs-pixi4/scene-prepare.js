@@ -91,3 +91,5 @@ function prepareTransforms(plan, stage) {
 return { forNode: nativeScenePreparation, prepare: prepareNativeSceneNode,
   transforms: prepareTransforms };
 })();
+
+var nativePlainSpritePreparation = PMJS.pixi4.scenePreparation.prepare;
