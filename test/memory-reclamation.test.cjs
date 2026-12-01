@@ -155,7 +155,8 @@ test('collection respects healthy memory, active decodes, and the reclamation co
   let collections = 0;
   const f = fixture({ collectGarbage() { collections++; }, settleFinalizers: async () => {} });
   f.available = 400 * MiB; f.pressure();
-  assert.equal(f.policy.atBoundary('scene-fade'), null);
+  assert.equal(f.policy.atBoundary('scene-fade').allocatorOnly, true);
+  assert.equal(collections, 0);
   f.available = 160 * MiB; f.pressure(); f.jobs = 1;
   assert.equal(f.policy.atBoundary('scene-fade'), null);
   assert.equal(collections, 0);
@@ -246,13 +247,44 @@ test('pressure needs distinct observations and a supported rendering boundary', 
 });
 
 test('healthy memory and stale pressure do not cause gameplay reclamation', () => {
-  const f = fixture(); f.available = 400 * MiB; f.pressure();
+  const f = fixture(); f.free = 8 * MiB; f.available = 400 * MiB; f.pressure();
   assert.equal(f.policy.pending, false);
   f.available = 160 * MiB; f.pressure();
   f.available = 300 * MiB;
   assert.equal(f.policy.atBoundary('scene-fade'), null);
   assert.equal(f.policy.pending, false);
   assert.equal(f.trims, 0);
+});
+
+test('freed arenas can be reclaimed during play without collecting or releasing live resources', () => {
+  const f = fixture({ collectGarbage() { assert.fail('allocator reclamation must not collect'); } });
+  f.native.images.releaseCpuCaches = () => assert.fail('allocator reclamation must preserve caches');
+  f.available = 1000 * MiB; f.policy.observe(f.sample());
+  const result = f.policy.atBoundary(null);
+  assert.equal(result.boundary, 'freed-arenas');
+  assert.equal(result.allocatorOnly, true);
+  assert.equal(result.gcMs, 0);
+  assert.equal(result.recoveredBytes, 150 * MiB);
+  f.time += 5001; f.policy.observe(f.sample());
+  assert.equal(f.policy.pending, false, 'already decommitted arenas must not retrigger');
+  f.rss += 16 * MiB; f.policy.observe(f.sample());
+  assert.equal(f.policy.atBoundary(null).allocatorOnly, true);
+  assert.equal(f.trims, 2);
+});
+
+test('allocator-only reclamation preserves active decodes, rechecks free space and backs off after low yield', () => {
+  const f = fixture(); f.available = 1000 * MiB; f.jobs = 1; f.policy.observe(f.sample());
+  assert.equal(f.policy.atBoundary(null).allocatorOnly, true);
+  assert.equal(f.jobs, 1, 'reclaiming freed pages must not cancel active decoding');
+  f.rss += 16 * MiB;
+  f.jobs = 0; f.time += 5001; f.policy.observe(f.sample()); f.free = 0;
+  assert.equal(f.policy.atBoundary(null), null, 'reused free arenas must not be trimmed');
+  f.time += 5001; f.free = 64 * MiB; f.recovery = 0; f.policy.observe(f.sample());
+  assert.equal(f.policy.atBoundary(null).released, false);
+  f.time += 5001; f.rss += 64 * MiB; f.policy.observe(f.sample());
+  assert.equal(f.policy.pending, false);
+  f.time += 55000; f.policy.observe(f.sample());
+  assert.equal(f.policy.pending, true);
 });
 
 test('active decodes defer a request and small free arenas avoid a trim', () => {
@@ -398,7 +430,7 @@ test('frame polling detects a fresh critical episode without waiting for diagnos
   }
   assert.deepEqual(attempts, [2500]);
   assert.equal(f.trims, 1);
-  assert.ok(reads.length <= 9, 'reads are bounded by sampling and before/after reclamation validation');
+  assert.ok(reads.length <= 10, 'reads are bounded by sampling and before/after reclamation validation');
 });
 
 test('live recovery cancels the old critical episode and renews the full grace period', () => {

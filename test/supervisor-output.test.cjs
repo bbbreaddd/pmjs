@@ -42,6 +42,46 @@ for (const { name, configured, explicitReducer } of [
   });
 }
 
+for (const policy of [
+  { name: 'unconfigured default', args: [], injected: false, configured: false },
+  { name: 'game configuration', args: [], injected: true },
+  { name: 'explicit inlining argument', args: ['--turbo-inlining'], injected: true },
+  { name: 'explicit argument', args: ['--max-semi-space-size=12'], injected: false },
+  { name: 'environment override', args: [], environment: '"--max_semi_space_size=12"', injected: false }
+]) {
+  test('worker young generation honors ' + policy.name, async t => {
+    const originalArgs = process.execArgv, originalEnvironment = process.env.NODE_OPTIONS;
+    t.after(() => {
+      process.execArgv = originalArgs;
+      if (originalEnvironment === undefined) delete process.env.NODE_OPTIONS;
+      else process.env.NODE_OPTIONS = originalEnvironment;
+    });
+    process.execArgv = policy.args;
+    if (policy.environment === undefined) delete process.env.NODE_OPTIONS;
+    else process.env.NODE_OPTIONS = policy.environment;
+    const directory = temporaryDirectory('supervisor-young-generation-');
+    const worker = path.join(directory, 'worker.cjs'), resultFile = path.join(directory, 'arguments.json');
+    fs.writeFileSync(worker, `process.once('message', () => {
+      require('node:fs').writeFileSync(${JSON.stringify(resultFile)}, JSON.stringify({args:process.execArgv,environment:process.env.NODE_OPTIONS}));
+      process.send({type:'pmjs-session-complete',reload:false}, () => process.exit(0));
+    });`);
+    const options = { saveRoot: path.join(directory, 'saves') };
+    if (policy.configured !== false) {
+      options.config = path.join(directory, 'config.json');
+      fs.writeFileSync(options.config, JSON.stringify({ v8SemiSpaceMiB: 8, v8TurboInlining: false }));
+    }
+    const result = await require('../runner/supervisor.cjs').runSupervised(options, { worker });
+    assert.equal(result.code, 0);
+    const child = JSON.parse(fs.readFileSync(resultFile, 'utf8'));
+    assert.equal(child.args.includes('--max-semi-space-size=8'), policy.injected);
+    assert.equal(child.args.includes('--no-turbo-inlining'), policy.configured !== false);
+    if (policy.args.includes('--turbo-inlining'))
+      assert.ok(child.args.indexOf('--turbo-inlining') > child.args.indexOf('--no-turbo-inlining'));
+    for (const argument of policy.args) assert.ok(child.args.includes(argument));
+    assert.equal(child.environment, policy.environment);
+  });
+}
+
 for (const stream of ['stdout', 'stderr']) {
   test(`a broken ${stream} reader preserves worker logs across reloads`, async () => {
     const directory = temporaryDirectory('supervisor-output-');

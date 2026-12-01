@@ -2,7 +2,10 @@
   "launchArguments": [],
   "gamePreparation": "patches/omori/oneloader.cjs",
   "title": "OMORI",
-  "imageCacheMaxPixels": 16777216,
+  "imageCacheMaxPixels": 8388608,
+  "imageWarmCacheBytes": 0,
+  "v8SemiSpaceMiB": 8,
+  "v8TurboInlining": false,
   "preparedFrameCacheBytes": 8388608,
   "fonts": {
     "OMORI_GAME": "fonts/OMORI_GAME.ttf",

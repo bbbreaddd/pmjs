@@ -293,3 +293,42 @@ test('reviewed MV encrypted images use native files and preserve retries, curren
   decrypter.decryptImg('img/key-provider.png',bitmap());assert.equal(requests.length,5);assert.equal(keyReads,0);
   decrypter.decryptImg('',bitmap());assert.equal(requests.length,6);
 });
+
+test('registered RPGMV decryptors retain file loading only while their contract is current', () => {
+  const { decryptImg, imageDecryption } = require('./helpers/mv-reviewed-methods.cjs');
+  const requests = [], loads = [];
+  function Bitmap() {}
+  let context, current = true;
+  function NativeImage() { context.EventTarget.call(this); }
+  Bitmap.prototype._onLoad = function() { this.completed = true; };
+  const decrypter = { _headerlength: 16, _xhrOk: 400, SIGNATURE: '5250474d56', VER: '000000', REMAIN: '0003010000000000' };
+  context = loadPmjsRuntime({ __pmjsBuiltinRequire: require, Bitmap, NativeImage, Decrypter: decrypter,
+    $dataSystem: { encryptionKey: '01'.repeat(16) },
+    NativeHost: { assets: { hasDecrypted: () => false }, images: { loadEncryptedAsync() {} } },
+    XMLHttpRequest: function() { this.open = () => {}; this.send = () => requests.push(this); } });
+  vm.runInContext(fs.readFileSync(path.join(root, 'js/pmjs-web/events.js'), 'utf8'), context);
+  NativeImage.prototype = Object.create(context.EventTarget.prototype);
+  vm.runInContext(fs.readFileSync(path.join(root, 'js/pmjs-web/filesystem.js'), 'utf8'), context);
+  for (const [name, method] of Object.entries({ ...imageDecryption, decryptImg }))
+    decrypter[name] = vm.runInContext('(' + method.toString() + ')', context);
+  context.PMJS.images.loadEncrypted = (image, url) => { loads.push(url); return true; };
+  vm.runInContext(slice(fs.readFileSync(path.join(root, 'js/pmjs-mv/images.js'), 'utf8'),
+    'function pmjsBitmapRequestImageWrap', '\nPMJS.methods.wrap({'), context);
+  context.PMJS.methods.install();
+  decrypter.decryptArrayBuffer = input => input;
+  context.PMJS.images.addRpgmvDecryptor(decrypter.decryptArrayBuffer, () => current);
+  const first = new Bitmap(); first._image = new NativeImage();
+  decrypter.decryptImg('img/a.png', first);
+  assert.deepEqual(loads, ['img/a.rpgmvp']);
+  first._image.dispatchEvent({ type: 'load' });
+  assert.equal(first.completed, true);
+  const changed = new Bitmap(); changed._image = new NativeImage();
+  decrypter.decryptImg('img/b.png', changed);
+  current = false;
+  changed._image.dispatchEvent({ type: 'load' });
+  assert.equal(changed.completed, undefined);
+  assert.equal(requests.length, 1);
+  decrypter.decryptImg('img/c.png', new Bitmap());
+  assert.equal(loads.length, 2);
+  assert.equal(requests.length, 2);
+});

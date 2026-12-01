@@ -86,14 +86,6 @@
     },
     {
       "plugins": [
-        "Atlas Loader"
-      ],
-      "modules": [
-        "js/pmjs-plugins/atlas-loader/image-retention.js"
-      ]
-    },
-    {
-      "plugins": [
         "SRD_ShakingText"
       ],
       "modules": [

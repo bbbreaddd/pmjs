@@ -28,6 +28,7 @@ if (!audio.handle || audio.duration <= 0) throw new Error('audio bytes did not d
 assert.equal(native.media.audioStats().sampleVoices, 0);
 assert.equal(native.media.audioStats().streamVoices, 1);
 assert.equal(native.media.audioStats().diagnostics, false);
+assert.equal(native.media.audioStats().deviceAvailable, true);
 assert.equal('workerCpuUs' in native.media.audioStats(), false);
 assert.equal(typeof native.media.setSampleCacheLimits, 'undefined');
 native.media.releaseAudio(audio.handle);

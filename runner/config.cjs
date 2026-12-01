@@ -15,7 +15,10 @@ function resolveDefaults(input) {
   let preparedCompactSampling = input.preparedCompactSampling;
   let preparedCropUploads = input.preparedCropUploads;
   let imagePalettization = input.imagePalettization;
+  let imageWarmCacheBytes = input.imageWarmCacheBytes;
   let memoryReducer = input.memoryReducer;
+  let v8SemiSpaceMiB = input.v8SemiSpaceMiB;
+  let v8TurboInlining = input.v8TurboInlining;
   let preparationFonts = [];
   let virtualFiles = input.virtualFiles;
   let gamePreparation = input.gamePreparation;
@@ -51,7 +54,10 @@ function resolveDefaults(input) {
     if (preparedCompactSampling === undefined) preparedCompactSampling = cfg.preparedCompactSampling;
     if (preparedCropUploads === undefined) preparedCropUploads = cfg.preparedCropUploads;
     if (imagePalettization === undefined) imagePalettization = cfg.imagePalettization;
+    if (imageWarmCacheBytes === undefined) imageWarmCacheBytes = cfg.imageWarmCacheBytes;
     if (memoryReducer === undefined) memoryReducer = cfg.memoryReducer;
+    if (v8SemiSpaceMiB === undefined) v8SemiSpaceMiB = cfg.v8SemiSpaceMiB;
+    if (v8TurboInlining === undefined) v8TurboInlining = cfg.v8TurboInlining;
   }
 
   if (input.gameRoot) {
@@ -133,9 +139,16 @@ function resolveDefaults(input) {
   if (!Array.isArray(guestArguments) || guestArguments.some(argument => typeof argument !== 'string')) {
     throw new Error('launchArguments must be an array of strings');
   }
+  if (v8TurboInlining !== undefined && typeof v8TurboInlining !== 'boolean')
+    throw new Error('v8TurboInlining must be a boolean');
+  if (v8SemiSpaceMiB !== undefined && (!Number.isSafeInteger(v8SemiSpaceMiB) || v8SemiSpaceMiB <= 0))
+    throw new Error('v8SemiSpaceMiB must be a positive safe integer');
   return { ...input, width, height, title, assetPreparation, assetPolicyOverrides: policyOverrides, preparationFonts, virtualFiles, gamePreparation,
     guestArguments: guestArguments.slice(),
-    preparedFrameCacheBytes, preparedPageSplitThresholdBytes, preparedCompactSampling, preparedCropUploads, imagePalettization, memoryReducer };
+    preparedFrameCacheBytes, preparedPageSplitThresholdBytes, preparedCompactSampling, preparedCropUploads, imagePalettization, memoryReducer,
+    ...(imageWarmCacheBytes === undefined ? {} : { imageWarmCacheBytes }),
+    ...(v8SemiSpaceMiB === undefined ? {} : { v8SemiSpaceMiB }),
+    ...(v8TurboInlining === undefined ? {} : { v8TurboInlining }) };
 }
 
 function validate(input) {
@@ -151,8 +164,8 @@ function validate(input) {
       throw new Error(`${name} must be an integer between 1 and 16384`);
     }
   }
-  const configuredWarmBytes = options.imageWarmCacheBytes ??
-    process.env.PMJS_IMAGE_WARM_CACHE_BYTES;
+  const configuredWarmBytes = input.imageWarmCacheBytes ??
+    process.env.PMJS_IMAGE_WARM_CACHE_BYTES ?? options.imageWarmCacheBytes;
   const imageWarmCacheBytes = configuredWarmBytes === undefined ? undefined :
     Number(configuredWarmBytes);
   if (imageWarmCacheBytes !== undefined &&

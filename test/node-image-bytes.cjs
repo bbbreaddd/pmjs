@@ -21,20 +21,41 @@ async function main() {
   if (sync.handle === async.handle) {
     throw new Error('memory images unexpectedly shared path-cache identity');
   }
+  const owner = image => native.images.memory(100).largest.find(entry => entry.handle === image.handle);
+  assert.equal(owner(sync).cpuBytes, 0, 'byte images use their GPU backing without an unsolicited CPU copy');
+  assert.equal(owner(async).cpuBytes, 0);
+  const retained = native.images.loadBytes(bytes, true);
+  assert.ok(owner(retained).cpuBytes >= retained.width * retained.height * 4);
 
   const canvas = native.canvas.create(2, 2);
   const expected = native.images.load('fixture.png');
   native.canvas.drawImage(canvas.handle, expected.handle, 0, 0, 2, 2, 0, 0, 2, 2, 1);
   const expectedPixels = Array.from(native.canvas.readPixels(canvas.handle, 0, 0, 2, 2));
   for (let frame = 0; frame < 65; frame++) native.beginFrame();
-  for (const image of [sync, async]) {
+  for (const image of [sync, async, retained]) {
     native.canvas.clear(canvas.handle);
     native.canvas.drawImage(canvas.handle, image.handle, 0, 0, 2, 2, 0, 0, 2, 2, 1);
     const actual = Array.from(native.canvas.readPixels(canvas.handle, 0, 0, 2, 2));
     if (JSON.stringify(actual) !== JSON.stringify(expectedPixels)) {
       throw new Error('memory image lost readable pixels after frame aging');
     }
+    for (let frame = 0; frame < 65; frame++) native.beginFrame();
+    if (image !== retained) assert.equal(owner(image).cpuBytes, 0, 'readback caches expire without releasing image ownership');
   }
+  assert.ok(owner(retained).cpuBytes >= retained.width * retained.height * 4, 'explicit retention survives frame aging');
+  native.images.release(retained.handle);
+
+  const tallPixels = Buffer.alloc(2 * 9000 * 4);
+  for (let offset = 0; offset < tallPixels.length; offset += 4)
+    tallPixels.set([31, 47, 83, 255], offset);
+  const tall = native.images.loadBytes(png(2, 9000, tallPixels));
+  try {
+    assert.equal(owner(tall).cpuBytes, 0);
+    native.canvas.clear(canvas.handle);
+    native.canvas.drawImage(canvas.handle, tall.handle, 0, 8998, 2, 2, 0, 0, 2, 2, 1);
+    assert.deepEqual(Buffer.from(native.canvas.readPixels(canvas.handle, 0, 0, 2, 2)), tallPixels.subarray(-16),
+      'tall byte images reconstruct CPU pixels from GPU storage');
+  } finally { native.images.release(tall.handle); }
 
   // Untagged 16-bit samples use the same encoded colors as 8-bit PNGs.
   const colors = Buffer.from([1, 2, 4, 255, 23, 64, 128, 255,

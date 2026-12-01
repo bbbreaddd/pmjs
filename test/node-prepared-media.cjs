@@ -86,6 +86,23 @@ async function main() {
   const original = native.images.loadBytes(imageBytes);
   const prepared = await native.images.loadEncryptedAsync(imageSource, key.toString('hex'));
   assert.deepEqual([prepared.width, prepared.height], [width, height]);
+  const residency = native.images.memory(100).largest.find(entry => entry.handle === prepared.handle);
+  assert.equal(residency.sceneryBacking, true, 'encrypted image must use its prepared backing');
+  assert.equal(residency.fullTextureResident, false, 'encrypted image must not allocate a complete source texture');
+  const reused = await native.images.loadEncryptedAsync(imageSource, key.toString('hex'));
+  assert.equal(reused.handle, prepared.handle, 'matching encrypted views share their image');
+  native.images.release(reused.handle);
+  const wrongKey = Buffer.from(key); wrongKey[0] ^= 1;
+  await assert.rejects(native.images.loadEncryptedAsync(imageSource, wrongKey.toString('hex')),
+    /cannot load image/);
+  assert.equal(native.assets.consumePreparationInvalidations(), 0,
+    'a wrong decryption key must not invalidate the prepared source');
+  const recoverableKey = Buffer.from(key); recoverableKey[15] ^= 1;
+  const recovered = await native.images.loadEncryptedAsync(imageSource, recoverableKey.toString('hex'));
+  assert.notEqual(recovered.handle, prepared.handle);
+  assert.equal(native.images.memory(100).largest.find(entry => entry.handle === recovered.handle).sceneryBacking, false,
+    'PNG prefix recovery must use the ordinary decoder instead of accepting prepared data with a different key');
+  native.images.release(recovered.handle);
   const canvas = native.canvas.create(width, height);
   native.canvas.drawImage(canvas.handle, original.handle, 0, 0, width, height, 0, 0, width, height, 1);
   const expected = Buffer.from(native.canvas.readPixels(canvas.handle, 0, 0, width, height));

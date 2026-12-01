@@ -167,6 +167,7 @@ class ImageFileSource {
   ~ImageFileSource();
   std::size_t encodedBytes() const { return size_; }
   const std::string& key() const { return key_; }
+  const std::string& fileIdentity() const { return fileIdentity_.empty() ? key_ : fileIdentity_; }
   const std::filesystem::path& path() const { return path_; }
   ImageFileSource(const ImageFileSource&) = delete;
   ImageFileSource& operator=(const ImageFileSource&) = delete;
@@ -175,6 +176,7 @@ class ImageFileSource {
   friend class ImageStore;
   ImageFileSource() = default;
   bool unchanged() const;
+  bool validEncryptionKey() const;
   bool inodeOnlyChangeFrom(const std::string& expected) const;
   int descriptor_ = -1;
   std::size_t size_ = 0, offset_ = 0, fileSize_ = 0;
@@ -184,6 +186,7 @@ class ImageFileSource {
   std::int64_t changedSeconds_ = 0, changedNanoseconds_ = 0;
   std::filesystem::path path_;
   std::string key_;
+  std::string fileIdentity_;
   std::optional<ImageEncryptionKey> encryptionKey_;
 };
 

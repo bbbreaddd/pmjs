@@ -423,6 +423,22 @@ test('memory reducer configuration preserves the default and accepts an input ov
   assert.throws(() => resolveDefaults({ ...options, memoryReducer: 'false' }), /memoryReducer must be a boolean/);
 });
 
+test('worker young-generation size is opt-in and validates game configuration', () => {
+  assert.equal(resolveDefaults({}).v8SemiSpaceMiB, undefined);
+  const options = fixture('globalThis.__pmjsTick=()=>{};');
+  const config = path.join(path.dirname(options.bootstrap), 'young-generation.json');
+  fs.writeFileSync(config, JSON.stringify({ v8SemiSpaceMiB: 8 }));
+  assert.equal(resolveDefaults({ ...options, config }).v8SemiSpaceMiB, 8);
+  assert.equal(resolveDefaults({ ...options, config, v8SemiSpaceMiB: 12 }).v8SemiSpaceMiB, 12);
+  fs.writeFileSync(config, JSON.stringify({ v8TurboInlining: false }));
+  assert.equal(resolveDefaults({ ...options, config }).v8TurboInlining, false);
+  assert.equal(resolveDefaults({ ...options, config, v8TurboInlining: true }).v8TurboInlining, true);
+  assert.equal(resolveDefaults({}).v8TurboInlining, undefined);
+  assert.throws(() => resolveDefaults({ v8TurboInlining: 'false' }), /must be a boolean/);
+  for (const value of [0, -1, 0.5, '8', Infinity])
+    assert.throws(() => resolveDefaults({ v8SemiSpaceMiB: value }), /positive safe integer/);
+});
+
 test('image palettization defaults off and passes explicit opt-in to rendering and preparation', async () => {
   const options = fixture('globalThis.__pmjsTick=()=>{}; globalThis.__pmjsRender=()=>{};');
   options.assetPreparation = 'off';
@@ -452,6 +468,25 @@ test('validation rejects missing paths and invalid dimensions', () => {
   assert.equal(validate({ addon:'a', gameRoot:'g', bootstrap:'b', saveRoot:'s', width:1, height:1,
     imageWarmCacheBytes: 0 }).imageWarmCacheBytes, 0);
 });
+test('image warm cache supports game configuration with environment and explicit overrides', t => {
+  const root = temporaryDirectory('pmjs-warm-config-');
+  const config = path.join(root, 'config.json');
+  const input = { addon: 'a', gameRoot: root, bootstrap: 'b', saveRoot: 's', config };
+  const previous = process.env.PMJS_IMAGE_WARM_CACHE_BYTES;
+  t.after(() => {
+    if (previous === undefined) delete process.env.PMJS_IMAGE_WARM_CACHE_BYTES;
+    else process.env.PMJS_IMAGE_WARM_CACHE_BYTES = previous;
+  });
+  delete process.env.PMJS_IMAGE_WARM_CACHE_BYTES;
+  fs.writeFileSync(config, JSON.stringify({ imageWarmCacheBytes: 0 }));
+  assert.equal(validate(input).imageWarmCacheBytes, 0);
+  process.env.PMJS_IMAGE_WARM_CACHE_BYTES = '8192';
+  assert.equal(validate(input).imageWarmCacheBytes, 8192);
+  assert.equal(validate({ ...input, imageWarmCacheBytes: 4096 }).imageWarmCacheBytes, 4096);
+  process.env.PMJS_IMAGE_WARM_CACHE_BYTES = 'invalid';
+  assert.throws(() => validate(input), /imageWarmCacheBytes/);
+});
+
 test('validation auto-detects title and dimensions from config or package.json', () => {
   const tempDir = temporaryDirectory('pmjs-runner-config-');
   const configJson = path.join(tempDir, 'config.json');

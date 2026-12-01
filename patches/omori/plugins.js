@@ -87,10 +87,15 @@
     replace: function(original) {
       var files = NativeHost.runtime.omoriFiles;
       if (!files) return original;
-      return function(input) {
+      var decodeMedia = files.decodeMedia;
+      var decrypt = function(input) {
         var bytes = files.decodeMedia(input);
         return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
       };
+      PMJS.images.addRpgmvDecryptor(decrypt, function() {
+        return NativeHost.runtime.omoriFiles === files && files.decodeMedia === decodeMedia;
+      });
+      return decrypt;
     }
   });
   PMJS.methods.own({

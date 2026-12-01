@@ -405,11 +405,12 @@ napi_value loadImageAsync(napi_env env, napi_callback_info info) try {
 }
 
 napi_value loadEncryptedImageAsync(napi_env env, napi_callback_info info) try {
-  const auto args = arguments(env, info, 3);
+  const auto args = arguments(env, info, 4);
   auto& value = host(env);
   const auto path = value.vfs.resolve(asString(env, args.at(0)));
   if (!path) throw std::runtime_error("cannot resolve encrypted image");
-  return queueImageLoad(env, *path, args.size() > 2 && asBoolean(env, args[2]), "",
+  return queueImageLoad(env, *path, args.size() > 2 && asBoolean(env, args[2]),
+    args.size() > 3 ? asString(env, args[3]) : "",
     imageEncryptionKey(asString(env, args.at(1))));
 } catch (const std::exception& error) {
   napi_throw_error(env, nullptr, error.what()); return nullptr;

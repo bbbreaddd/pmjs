@@ -69,6 +69,11 @@ for (let i = 0; i < grayPixels.length; i += 4) {
 }
 const grayFile = path.join(root, 'gray.png'), grayDirectory = path.join(root, 'gray-tiles');
 fs.writeFileSync(grayFile, png(128, 128, grayPixels)); fs.mkdirSync(grayDirectory);
+const plain = fs.readFileSync(path.join(root, 'snapshot.png'));
+const key = Buffer.from('00112233445566778899aabbccddeeff', 'hex');
+const encrypted = Buffer.concat([Buffer.from('5250474d560000000003010000000000', 'hex'), plain]);
+for (let i = 0; i < 16; i++) encrypted[16 + i] ^= key[i];
+fs.writeFileSync(path.join(root, 'encrypted.rpgmvp'), encrypted);
 native.initialize({gameRoot:root,width:128,height:96,windowTitle:'prepared tiles',imageWarmCacheBytes:0});
 const schema = native.scene.schema;
 function frame(image, source, transform, nearest, offset = [0,0], animation = [0,0], options = {}) {
@@ -387,6 +392,43 @@ async function main() {
     frame(changedOrdinary, rectangles[0], transforms[0], true));
   assert.equal(native.assets.consumePreparationInvalidations() & 2, 2, 'changed original source requests map regeneration');
   native.images.release(changedSource.handle); native.images.release(changedOrdinary.handle);
+  {
+    const encryptedSet = { identity:'encrypted-tiles', directory, descriptor:structuredClone(descriptor) };
+    Object.assign(encryptedSet.descriptor.sources[0], { source:'encrypted.rpgmvp',
+      snapshot:path.join(root, 'snapshot.png'), sourceIdentity:native.assets.sourceIdentity('encrypted.rpgmvp'),
+      sourceHash:crypto.createHash('sha256').update(plain).digest('hex'),
+      backingHash:crypto.createHash('sha256').update(encrypted).digest('hex') });
+    const installedEncrypted = native.assets.installTileSets([encryptedSet], true, true);
+    assert.deepEqual(installedEncrypted.accepted, [encryptedSet.identity], JSON.stringify(installedEncrypted));
+    native.assets.consumePreparationInvalidations();
+    const reference = native.images.loadBytes(plain);
+    const encryptedView = await native.images.loadEncryptedAsync('encrypted.rpgmvp', key.toString('hex'), false, encryptedSet.identity);
+    const alias = await native.images.loadEncryptedAsync('encrypted.rpgmvp', key.toString('hex'), false, encryptedSet.identity);
+    assert.equal(alias.handle, encryptedView.handle, 'encrypted tile views coalesce under the key and tileset identity');
+    assert.equal(native.images.memory(100).largest.find(entry => entry.handle === encryptedView.handle).sceneryBacking, true);
+    assert.deepEqual(frame(encryptedView, rectangles[0], transforms[0], true), frame(reference, rectangles[0], transforms[0], true));
+    const wrong = Buffer.from(key); wrong[0] ^= 1;
+    await assert.rejects(native.images.loadEncryptedAsync('encrypted.rpgmvp', wrong.toString('hex'), false, encryptedSet.identity));
+    assert.equal(native.assets.consumePreparationInvalidations() & 2, 0, 'a wrong key must not invalidate correct tile preparation');
+    const drifted = structuredClone(encryptedSet); drifted.identity = 'encrypted-inode-drift';
+    const parts = drifted.descriptor.sources[0].sourceIdentity.split(':');
+    parts[parts.length - 6] = String(BigInt(parts[parts.length - 6]) + 1n);
+    drifted.descriptor.sources[0].sourceIdentity = parts.join(':');
+    assert.equal(native.assets.installTileSetCatalog([drifted]), 1);
+    const recovered = await native.images.loadEncryptedAsync('encrypted.rpgmvp', key.toString('hex'), false, drifted.identity);
+    assert.equal(native.images.memory(100).largest.find(entry => entry.handle === recovered.handle).sceneryBacking, true);
+    assert.equal(native.assets.consumePreparationInvalidations() & 2, 0, 'inode recovery hashes the physical encrypted file');
+    assert.deepEqual(frame(recovered, rectangles[0], transforms[0], true), frame(reference, rectangles[0], transforms[0], true));
+    const invalid = structuredClone(drifted); invalid.identity = 'encrypted-invalid-backing';
+    invalid.descriptor.sources[0].backingHash = '0'.repeat(64);
+    assert.equal(native.assets.installTileSetCatalog([invalid]), 1);
+    const fallback = await native.images.loadEncryptedAsync('encrypted.rpgmvp', key.toString('hex'), false, invalid.identity);
+    assert.equal(native.images.memory(100).largest.find(entry => entry.handle === fallback.handle).sceneryBacking, false);
+    assert.deepEqual(frame(fallback, rectangles[0], transforms[0], true), frame(reference, rectangles[0], transforms[0], true));
+    assert.equal(native.assets.consumePreparationInvalidations() & 2, 2);
+    for (const image of [reference, encryptedView, alias, recovered, fallback]) native.images.release(image.handle);
+    native.beginFrame();
+  }
   if (!diagnostics) {
     const memory=native.images.memory();
     for (const field of ['tileHits','tileRegions','tileMaterializations','tilePageDecodes','tilePageUploads']) assert.equal(memory[field],0);

@@ -411,7 +411,7 @@ std::optional<ImagePixels> decodeMemory(const void* data, std::size_t size,
 std::optional<ImagePixels> readTexturePixelsFromGpu(const ImageInfo& image, ImageChannelStorage storage = {},
     std::optional<std::array<int, 4>> region = std::nullopt) {
   const auto rect = region.value_or(std::array<int, 4>{0, 0, image.width, image.height});
-  const auto extent = checkedImageExtent(rect[2], rect[3]);
+  const auto extent = checkedImageExtent(rect[2], rect[3], 16384);
   if (!extent || rect[0] < 0 || rect[1] < 0 || rect[0] > image.width - rect[2] ||
       rect[1] > image.height - rect[3]) return std::nullopt;
   ImagePixels pixels{rect[2], rect[3],
@@ -486,6 +486,21 @@ bool ImageFileSource::unchanged() const {
       (current.st_ctim.tv_sec == pack_->changedSeconds_ && current.st_ctim.tv_nsec == pack_->changedNanoseconds_));
 }
 
+bool ImageFileSource::validEncryptionKey() const {
+  if (!encryptionKey_) return true;
+  std::array<std::uint8_t, 32> bytes{};
+  if (size_ < bytes.size() || pread(descriptor_, bytes.data(), bytes.size(), offset_) !=
+      static_cast<ssize_t>(bytes.size())) return false;
+  constexpr std::array<std::uint8_t, 16> header{
+    0x52, 0x50, 0x47, 0x4d, 0x56, 0, 0, 0, 0, 3, 1, 0, 0, 0, 0, 0};
+  constexpr std::array<std::uint8_t, 16> png{
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 'I', 'H', 'D', 'R'};
+  if (!std::equal(header.begin(), header.end(), bytes.begin())) return false;
+  for (std::size_t i = 0; i < png.size(); ++i)
+    if ((bytes[16 + i] ^ (*encryptionKey_)[i]) != png[i]) return false;
+  return true;
+}
+
 std::unique_ptr<ImageFileSource> ImageStore::openFile(const std::filesystem::path& path,
     std::optional<ImageEncryptionKey> encryptionKey) {
   std::error_code error;
@@ -504,6 +519,7 @@ std::unique_ptr<ImageFileSource> ImageStore::openFile(const std::filesystem::pat
   source->key_ = fileIdentity(resolved, info);
   source->encryptionKey_ = encryptionKey;
   if (encryptionKey) {
+    source->fileIdentity_ = source->key_;
     source->key_ += ":png-view:";
     constexpr char digits[] = "0123456789abcdef";
     for (const auto byte : *encryptionKey) {
@@ -968,7 +984,7 @@ std::optional<ImageInfo> ImageStore::installDecoded(
 }
 
 std::optional<ImageInfo> ImageStore::installDecodedMemory(
-    ImagePixels pixels, bool /* retainCpuPixels */) {
+    ImagePixels pixels, bool retainCpuPixels) {
   auto created = createDecoded(pixels);
   if (!created) return std::nullopt;
   const std::size_t index = (created->handle & indexMask) - 1U;
@@ -977,9 +993,8 @@ std::optional<ImageInfo> ImageStore::installDecodedMemory(
     destroySlot(index);
     return std::nullopt;
   }
-  // Memory images have no path to decode again after their load bytes are gone.
-  slots_[index].retainCpuPixels = true;
-  setCachedPixels(slots_[index], std::move(pixels));
+  slots_[index].retainCpuPixels = retainCpuPixels;
+  if (retainCpuPixels) setCachedPixels(slots_[index], std::move(pixels));
   slots_[index].cpuPixelFrames = 0;
   return created;
 }
@@ -2509,13 +2524,14 @@ std::shared_ptr<ImageStore::PreparedLoad> ImageStore::capturePrepared(
     if (prototype) spec = prototype->spec;
   }
   const auto found = preparedSources_.find(source.path().string());
-  if (!spec && found != preparedSources_.end() && found->second->sourceIdentity != source.key() &&
-      !(validContentHash(found->second->sourceHash) && inodeOnlyChange(found->second->sourceIdentity, source.key()))) {
+  if (!spec && found != preparedSources_.end() && found->second->sourceIdentity != source.fileIdentity() &&
+      !(validContentHash(found->second->sourceHash) && inodeOnlyChange(found->second->sourceIdentity, source.fileIdentity()))) {
     preparationInvalidations_->fetch_or(1, std::memory_order_relaxed);
     preparationFailures_->record(source.path().string());
     return nullptr;
   }
   if (!spec && found == preparedSources_.end()) return nullptr;
+  if (!source.validEncryptionKey()) return nullptr;
   // Prepared pages contain Canvas colors and cannot restore the encoded WebGL samples.
   if (pngNeedsSeparateUpload(source)) return nullptr;
   auto load = std::make_shared<PreparedLoad>();
@@ -2541,10 +2557,11 @@ std::shared_ptr<ImageStore::PreparedLoad> ImageStore::capturePrepared(
     captured.size_ = source.size_; captured.fileSize_ = source.fileSize_;
     captured.offset_ = source.offset_; captured.modifiedSeconds_ = source.modifiedSeconds_;
     captured.modifiedNanoseconds_ = source.modifiedNanoseconds_;
-    captured.path_ = source.path_; captured.key_ = source.key_; captured.encryptionKey_ = source.encryptionKey_;
+    captured.path_ = source.path_; captured.key_ = source.key_; captured.fileIdentity_ = source.fileIdentity_;
+    captured.encryptionKey_ = source.encryptionKey_;
     backing.originalSource = load->original;
   }
-  if (spec->sourceIdentity != source.key()) {
+  if (spec->sourceIdentity != source.fileIdentity()) {
     load->sourceToVerify.reset(new ImageFileSource());
     auto& captured = *load->sourceToVerify;
     captured.descriptor_ = fcntl(source.descriptor_, F_DUPFD_CLOEXEC, 0);
@@ -2552,7 +2569,7 @@ std::shared_ptr<ImageStore::PreparedLoad> ImageStore::capturePrepared(
     captured.size_ = source.size_; captured.fileSize_ = source.fileSize_;
     captured.offset_ = source.offset_; captured.modifiedSeconds_ = source.modifiedSeconds_;
     captured.modifiedNanoseconds_ = source.modifiedNanoseconds_;
-    captured.path_ = source.path_; captured.key_ = source.key_;
+    captured.path_ = source.path_; captured.key_ = source.fileIdentity();
   }
   backing.textureSource = (prototype && prototype->textureSource) ? prototype->textureSource :
     spec->texturePath.empty() ? nullptr : openPreparedFile(spec->texturePath);
@@ -3499,17 +3516,15 @@ std::optional<SpriteImageRegion> ImageStore::resolveSpriteRegion(ImageHandle han
         std::copy_n(content->rgba.data()+(static_cast<std::size_t>(sy)*content->width+sx)*4,
                     4, pixels.rgba.data()+(static_cast<std::size_t>(row)*pixels.width+column)*4);
       }
-      auto created = createDecoded(pixels);
+      if (premultiplied) {
+        for (std::size_t offset = 0; offset < pixels.rgba.size(); offset += 4)
+          for (std::size_t channel = 0; channel < 3; ++channel)
+            pixels.rgba[offset + channel] = static_cast<std::uint8_t>(
+              (pixels.rgba[offset + channel] * pixels.rgba[offset + 3] + 127) / 255);
+      }
+      auto created = createRgba(pixels.width, pixels.height, pixels.rgba.data(), premultiplied);
       if (!created) return std::nullopt;
       image = created->handle;
-      if (premultiplied) {
-        auto& child = slots_[(image & indexMask) - 1U];
-        if (!child.premultipliedTexture && !child.cachedPixels) {
-          child.cachedPixels = std::move(pixels);
-          std::ignore = lookupPremultiplied(image);
-          child.cachedPixels.reset();
-        }
-      }
       if (useGlobalBlockCache) {
         recentBlockRegions_.push_back({handle, i, image, extent->rgbaBytes});
         blockRegionCacheBytes_ += extent->rgbaBytes;
@@ -3767,11 +3782,19 @@ bool ImageStore::materialize(Slot& slot, bool premultiplied) {
   premultiplied = premultiplied || slot.premultiplied;
   if (texture) return true;
   if (!slot.prepared && !slot.tiles) return false;
+  const auto discardReconstructionPages = [&slot] {
+    if (!slot.prepared || slot.retainCpuPixels) return;
+    for (auto& page : slot.prepared->pages) {
+      page.setPixels({});
+      page.setSparse({});
+    }
+  };
   const auto sharedKey = slot.prepared ? preparedTextureKey(*slot.prepared, premultiplied) : std::string{};
   auto& shared = premultiplied && !slot.premultiplied ? slot.sharedPremultipliedTexture : slot.sharedTexture;
   if (!sharedKey.empty()) if (auto existing = preparedTextures_[sharedKey].lock()) {
     shared = std::move(existing); texture = shared->texture; slot.storage = shared->storage;
     ++preparedSharedTextureHits_; ++textureEpoch_;
+    discardReconstructionPages();
     return true;
   }
   const auto started = tileDiagnostics_ ? std::chrono::steady_clock::now() :
@@ -3835,6 +3858,7 @@ bool ImageStore::materialize(Slot& slot, bool premultiplied) {
   textureUploadBytes_ += uploaded;
   gpuBytes_ += bytes; peakGpuBytes_ = std::max(peakGpuBytes_, gpuBytes_);
   if (!sharedKey.empty()) shared = shareTexture(sharedKey, texture, bytes, slot.storage);
+  discardReconstructionPages();
   if (tileDiagnostics_) {
     const auto elapsedMs = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - started).count();

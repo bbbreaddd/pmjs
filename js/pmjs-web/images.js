@@ -3,6 +3,7 @@
 (function() {
   var retentionRules = [];
   var completionListeners = [];
+  var rpgmvDecryptors = new WeakMap();
   var blobLoads = [], activeBlobLoads = 0, activeBlobBytes = 0;
   var blobByteBudget = 64 * 1024 * 1024;
 
@@ -39,6 +40,13 @@
 
   globalThis.PMJS = globalThis.PMJS || {};
   PMJS.images = {
+    addRpgmvDecryptor: function(decrypt, isCurrent) {
+      rpgmvDecryptors.set(decrypt, isCurrent);
+    },
+    isRpgmvDecryptor: function(decrypt) {
+      var isCurrent = rpgmvDecryptors.get(decrypt);
+      return typeof isCurrent === 'function' && isCurrent();
+    },
     loadBlob: function(blob, retainPixels, current, source, tileSet) {
       return new Promise(function(resolve, reject) {
         if (blob.size > blobByteBudget) {

@@ -79,6 +79,38 @@ int main() {
   const std::filesystem::path root(directory);
   {
     pmjs::ImageStore images;
+    const std::array<std::uint8_t, 4> left{37, 73, 109, 157}, right{199, 101, 53, 128};
+    std::vector<std::uint8_t> original(8*4*4);
+    for (int y=0;y<4;++y) for (int x=0;x<8;++x)
+      std::copy((x<4 ? left : right).begin(), (x<4 ? left : right).end(),
+        original.data()+(y*8+x)*4);
+    write(root/"filled-frames.png",8,4,original);
+    pmjs::PreparedImageDescriptor descriptor;
+    descriptor.width=8; descriptor.height=4;
+    descriptor.cells={{{0,0,4,4},{},{},left,-1},{{4,0,4,4},{},{},right,-1}};
+    require(images.installPrepared(root/"filled-frames.png",root,descriptor),"filled frame preparation failed");
+    const auto image=images.loadPng(root/"filled-frames.png");
+    require(image.has_value(),"filled frame load failed");
+    for (const bool premultiplied : {true, false}) {
+      const auto region=images.resolveSpriteRegion(image->handle,0,0,4,4,premultiplied);
+      require(region.has_value(),"filled frame reconstruction failed");
+      std::vector<std::uint8_t> expected(6*6*4);
+      for (int y=0;y<6;++y) for (int x=0;x<6;++x) {
+        auto pixel=x==5 ? right : left;
+        if (premultiplied) for (int channel=0;channel<3;++channel)
+          pixel[channel]=(pixel[channel]*pixel[3]+127)/255;
+        std::copy(pixel.begin(),pixel.end(),expected.data()+(y*6+x)*4);
+      }
+      require(readGpu(region->image)==expected,"filled frame pixels or halo changed");
+      require(images.gpuBytes()==expected.size(),"filled frame retained a second GPU copy");
+      images.update();
+    }
+    images.release(image->handle); images.setWarmBudgetBytes(0); images.update();
+    require(images.liveCount()==0&&images.gpuBytes()==0,"filled frame outlived its owner");
+
+  }
+  {
+    pmjs::ImageStore images;
     pmjs::PreparedImageDescriptor descriptor;
     descriptor.width=48; descriptor.height=12;
     descriptor.pages={{"compact-page-0.png",7,7},{"compact-page-1.png",7,7}};
@@ -222,7 +254,8 @@ int main() {
     }
     if(variant==0) {
       require(images.gpuBytes()==2*24*8*1 && images.textureUploadBytes()==2*24*8*1,"fallback allocation or upload accounting failed");
-      require(images.preparedPageDecodes()==2,"fallback repeated page decode");
+      require(images.preparedPageDecodes()==4,"straight and premultiplied fallbacks must each decode the two released pages");
+      require(images.cpuBytes()==0,"fallback kept duplicate CPU pages");
       require(images.readPixelsRegion(image->handle,0,0,24,8)->rgba==original,"crop upload changed straight CPU pixels");
       std::vector<std::uint8_t> replacement(24*8*4);
       for(std::size_t i=0;i<replacement.size();i+=4) {
@@ -381,11 +414,15 @@ int main() {
     auto full=images.lookup(image->handle);
     require(full&&readGpu(*full)==original,"full fallback changed original pixels");
     require(images.preparedPageDecodes()==1,"full fallback decoded a retained page again");
+    require(images.cpuBytes()==0,"full GPU fallback retained duplicate reconstruction pages");
     auto premultiplied=images.lookupPremultiplied(image->handle);
     auto expected=original;
     for(std::size_t i=0;i<expected.size();i+=4) for(int c=0;c<3;++c)
       expected[i+c]=(expected[i+c]*expected[i+3]+127)/255;
     require(premultiplied&&readGpu(*premultiplied)==expected,"premultiplied fallback changed conversion");
+    require(images.cpuBytes()==0,"premultiplied GPU fallback retained reconstruction pages");
+    const auto reread=images.readPixelsRegion(image->handle,0,0,8,4);
+    require(reread&&reread->rgba==original,"CPU reread after page eviction lost hidden RGB");
     auto second=images.loadPng(root/"source.png");
     require(second&&second->handle==image->handle,"prepared owners did not share handle");
     require(images.beginUse(image->handle),"in-flight capture failed");

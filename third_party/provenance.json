@@ -35,12 +35,6 @@
       "license": "MIT",
       "notice": "third_party/lz-string.LICENSE"
     },
-    "js/pmjs-plugins/atlas-loader/image-retention.js": {
-      "origin": "compatibility",
-      "source": "PMJS",
-      "license": "MIT",
-      "notice": "LICENSE"
-    },
     "js/pmjs-plugins/audio-streaming/native-audio.js": {
       "origin": "compatibility",
       "source": "PMJS",

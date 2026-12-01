@@ -102,10 +102,11 @@ test('encrypted file images retain logical pixel policy and discard superseded n
   context.NativeHost.images.loadEncryptedAsync=(...args)=>{calls.push(args);return new Promise(resolve=>{resolveLoad=resolve;});};
   context.NativeHost.images.release=handle=>released.push(handle);
   context.PMJS.images.addRetentionRule(path=>path==='img/atlas.png');
+  context.PMJS.images.preparedTileSet = 'map-tiles';
   const image=new context.Image();let loaded=0;image.onload=()=>loaded++;
   assert.equal(context.PMJS.images.loadEncrypted(image,'img/atlas.rpgmvp','01'.repeat(16),'img/atlas.png'),true);
   await context.PMJS.tasks.idle();
-  assert.deepEqual(calls,[['img/atlas.rpgmvp','01'.repeat(16),true]]);
+  assert.deepEqual(calls,[['img/atlas.rpgmvp','01'.repeat(16),true,'map-tiles']]);
   image.src='';resolveLoad({handle:91,width:8,height:8});
   await settle();await context.PMJS.tasks.idle();
   assert.equal(loaded,0);assert.deepEqual(released,[91]);assert.equal(context.PMJS.images.pendingLoads,0);
@@ -269,7 +270,7 @@ test('NativeImage retries a path after a transient native load failure', async (
   assert.equal(image.naturalHeight, 24);
 });
 
-test('Atlas retention composes with other rules across path, generated, and byte loaders', async () => {
+test('retention rules compose across path, generated, and byte loaders', async () => {
   const loads = [];
   const resource = { handle: 71, width: 4, height: 5 };
   const context = imageContext(async (_buffer, retain) => {
@@ -283,8 +284,6 @@ test('Atlas retention composes with other rules across path, generated, and byte
     loads.push(['generated:' + path, retain]);
     return resource;
   } };
-  vm.runInContext(fs.readFileSync(path.resolve(__dirname,
-    '../js/pmjs-plugins/atlas-loader/image-retention.js'), 'utf8'), context);
   context.PMJS.images.addRetentionRule(path =>
     path.startsWith('blob:') || path === 'generated-assets:/retain.png');
   for (const src of ['file:///game/img/atlases/main.png?version=1',
@@ -296,7 +295,7 @@ test('Atlas retention composes with other rules across path, generated, and byte
   await context.PMJS.tasks.idle();
   await settle();
   assert.deepEqual(loads, [
-    ['img/atlases/main.png', true],
+    ['img/atlases/main.png', false],
     ['img/pictures/ordinary.png', false],
     ['generated:retain.png', true],
     ['bytes', true],

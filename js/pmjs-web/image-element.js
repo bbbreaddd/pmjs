@@ -74,7 +74,7 @@ function loadSource(url, encryption) {
           .replace(/^\.\//, '');
         if (encryption) {
           return NativeHost.images.loadEncryptedAsync(path, encryption.key,
-            PMJS.images.shouldRetainPixels(encryption.logicalPath));
+            PMJS.images.shouldRetainPixels(encryption.logicalPath), preparedTileSet);
         }
         var prefix = 'generated-assets:/';
         var generated = path.indexOf(prefix) === 0;

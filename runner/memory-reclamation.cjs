@@ -27,6 +27,7 @@ function createMemoryReclaimer({ native, readMemory, now, collectGarbage,
   let lastFootprint = 0, lastHeadroom = Infinity, nextDecodeCheckAt = 0;
   let criticalSince = null, criticalPending = false, lastAttemptAt = -Infinity;
   let collecting = false;
+  let arenaPending = false, nextArenaAttemptAt = 0, arenaFootprint = 0;
   function resetPressure() {
     lowSamples = 0; pending = false; criticalPending = false; criticalSince = null;
     nextDecodeCheckAt = 0;
@@ -41,13 +42,18 @@ function createMemoryReclaimer({ native, readMemory, now, collectGarbage,
         logger.warn('[pmjs] allocator-reclamation unavailable: ' + error.message);
       }
     },
-    get pending() { return pending && !disabled && !collecting; },
+    get pending() { return (pending || arenaPending) && !disabled && !collecting; },
     observe(memory) {
       if (disabled || collecting || !memory || memory === lastSample) return;
       lastSample = memory;
       if (!(memory.availableBytes < MEMORY_PRESSURE_BYTES)) {
-        resetPressure(); return;
+        resetPressure();
+        arenaPending = typeof native.runtime.trimAllocator === 'function' &&
+          now() >= nextArenaAttemptAt && memory.rssBytes >= arenaFootprint + 16 * MiB &&
+          native.runtime.allocatorStats?.()?.freeArenaBytes >= 32 * MiB;
+        return;
       }
+      arenaPending = false;
       if (memory.availableBytes < CRITICAL_BYTES) { if (criticalSince === null) criticalSince = now(); }
       else criticalSince = null;
       if (++lowSamples === 2) episode++;
@@ -64,6 +70,29 @@ function createMemoryReclaimer({ native, readMemory, now, collectGarbage,
     // Without a fade, only sustained critical pressure trims (logged as 'critical-pressure').
     atBoundary(boundary) {
       if (disabled || collecting) return null;
+      // Large freed native arenas can remain resident even with ample system
+      // headroom. Reclaim those pages without collecting guest objects or caches.
+      if (!pending && arenaPending && boundary !== 'startup') {
+        arenaPending = false;
+        try {
+          if (!(native.runtime.allocatorStats?.()?.freeArenaBytes >= 32 * MiB)) return null;
+          const before = readMemory(), started = now();
+          if (before.availableBytes < MEMORY_PRESSURE_BYTES) return null;
+          nextArenaAttemptAt = now() + 5000;
+          const released = native.runtime.trimAllocator?.();
+          const after = readMemory();
+          arenaFootprint = after.rssBytes;
+          if (!released || before.rssBytes - after.rssBytes < 8 * MiB) nextArenaAttemptAt = now() + 60000;
+          const result = { boundary: boundary || 'freed-arenas', allocatorOnly: true, durationMs: now() - started,
+            gcMs: 0, released: released === true, recoveredBytes: Math.max(0, before.rssBytes - after.rssBytes) };
+          logger.log('[pmjs] allocator-reclamation ' + JSON.stringify(result));
+          return result;
+        } catch (error) {
+          disabled = true;
+          logger.warn('[pmjs] allocator-reclamation unavailable: ' + error.message);
+          return null;
+        }
+      }
       const startup = boundary === 'startup';
       const emergency = !startup && boundary !== 'scene-fade';
       if (startup ? startupDone : !pending) return null;
@@ -109,6 +138,8 @@ function createMemoryReclaimer({ native, readMemory, now, collectGarbage,
           if (!collectGarbage && allocator.freeArenaBytes < 32 * MiB) return null;
           const after = readMemory();
           lastFootprint = after.rssBytes + (after.swapBytes || 0);
+          arenaFootprint = after.rssBytes;
+          nextArenaAttemptAt = now() + 5000;
           lastHeadroom = after.availableBytes;
           const recoveredBytes = Math.max(0, before.rssBytes - after.rssBytes);
           const recoveredFootprintBytes = Math.max(0, beforeFootprint - lastFootprint);

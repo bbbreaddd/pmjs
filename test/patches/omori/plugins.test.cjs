@@ -98,16 +98,24 @@ test('OMORI asset decryption accepts both encrypted bytes and already-decoded re
   const encrypted = Buffer.concat([Buffer.from('5250474d560000000003010000000000', 'hex'), body]);
   const files = createGameFiles({ native: { fs: { exists: name => name === 'data/System.json' } },
     read: () => Buffer.from(JSON.stringify({ encryptionKey: key.toString('hex') })) });
-  const methods = [];
+  const methods = [], decryptors = new Map();
   const context = { NativeHost: { runtime: { omoriFiles: files } }, Decrypter: {},
-    PMJS: { config: {}, plugins: { onLoaded() {} }, phases: { on() {} }, methods: { own: method => methods.push(method) } } };
+    PMJS: { config: {}, images: { addRpgmvDecryptor: (decrypt, current) => decryptors.set(decrypt, current) },
+      plugins: { onLoaded() {} }, phases: { on() {} }, methods: { own: method => methods.push(method) } } };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../../../patches/omori/plugins.js'), 'utf8'), context);
   const definition = methods.find(method => method.method === 'decryptArrayBuffer');
   assert.equal(definition.getTarget(), context.Decrypter);
   const decrypt = definition.replace(() => { throw new Error('raw-only decoder'); });
   assert.deepEqual(Buffer.from(decrypt(encrypted)), plain);
   assert.deepEqual(Buffer.from(decrypt(plain)), plain);
+  const current = decryptors.get(decrypt), decodeMedia = files.decodeMedia;
+  assert.equal(current(), true);
+  files.decodeMedia = value => value;
+  assert.equal(current(), false);
+  files.decodeMedia = decodeMedia;
+  assert.equal(current(), true);
   context.NativeHost.runtime.omoriFiles = null;
+  assert.equal(current(), false);
   const ordinary = () => {};
   assert.equal(definition.replace(ordinary), ordinary);
 });

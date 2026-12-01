@@ -313,7 +313,7 @@ async function runSupervised(prepare, { worker = path.join(__dirname, 'session.c
     for (;;) {
       const options = typeof prepare === 'function' ? await prepare() : prepare;
       if (signal) return { code: null, signal };
-      const { memoryReducer } = resolveDefaults(options);
+      const { memoryReducer, v8SemiSpaceMiB, v8TurboInlining } = resolveDefaults(options);
       const log = openSessionLog(options, ++sequence);
       const limiter = createOutputLimiter(log);
       let workerCgroup = null;
@@ -532,8 +532,15 @@ async function runSupervised(prepare, { worker = path.join(__dirname, 'session.c
         if (process.platform === 'linux' && environment.MALLOC_MMAP_THRESHOLD_ === undefined &&
             !/(^|:)glibc\.malloc\.mmap_threshold=/.test(environment.GLIBC_TUNABLES || ''))
           environment.MALLOC_MMAP_THRESHOLD_ = '1048576';
+        const defaults = memoryReducer === false ? ['--no-memory-reducer'] : [];
+        if (v8TurboInlining !== undefined)
+          defaults.push(v8TurboInlining ? '--turbo-inlining' : '--no-turbo-inlining');
+        if (v8SemiSpaceMiB !== undefined &&
+            !process.execArgv.some(argument => /^--max[-_]semi[-_]space[-_]size(?:=|$)/.test(argument)) &&
+            !/(?:^|\s|")--max[-_]semi[-_]space[-_]size(?:=|\s|")/.test(environment.NODE_OPTIONS || ''))
+          defaults.push('--max-semi-space-size=' + v8SemiSpaceMiB);
         child = active = fork(worker, [], { stdio: ['inherit', 'pipe', 'pipe', 'ipc'], env: environment,
-          execArgv: [...(memoryReducer === false ? ['--no-memory-reducer'] : []), ...process.execArgv, '--expose-gc'] });
+          execArgv: [...defaults, ...process.execArgv, '--expose-gc'] });
         workerCgroup = workerCgroupDirectory(child.pid);
         oomBefore = oomCounter(fs, workerCgroup);
         lastOomCount = oomBefore;

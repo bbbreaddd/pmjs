@@ -154,10 +154,10 @@ std::size_t ImageStore::tileVerificationCacheEstimatedBytes() const {
 }
 ImageStore::TileIdentityState ImageStore::tileIdentityState(
     const std::string& expected, const ImageFileSource& file, const std::string& hash) const {
-  if (file.key() == expected) {
+  if (file.fileIdentity() == expected) {
     return TileIdentityState::exact;
   }
-  if (!validContentHash(hash) || !inodeOnlyChange(expected, file.key())) {
+  if (!validContentHash(hash) || !inodeOnlyChange(expected, file.fileIdentity())) {
     return TileIdentityState::changed;
   }
   const auto verified = file.key() + '\n' + hash;
@@ -169,14 +169,21 @@ ImageStore::TileIdentityState ImageStore::tileIdentityState(
 bool ImageStore::tileContentMatches(const std::string& expectedIdentity,
     const ImageFileSource& file, const std::string& hash,
     std::span<const std::uint8_t> bytes) const {
-  if (file.key() == expectedIdentity || !validContentHash(hash) ||
-      !inodeOnlyChange(expectedIdentity, file.key())) return false;
+  if (file.fileIdentity() == expectedIdentity || !validContentHash(hash) ||
+      !inodeOnlyChange(expectedIdentity, file.fileIdentity())) return false;
   const auto verified = file.key() + '\n' + hash;
   {
     const std::lock_guard lock(tileVerificationMutex_);
     if (verifiedTileFiles_.contains(verified)) return true;
   }
-  if (!contentHashMatches(bytes, hash)) return false;
+  if (file.encryptionKey_) {
+    if (bytes.size() < 32) return false;
+    // Verification describes the physical file, while captured reads expose
+    // its decrypted PNG prefix to the image decoder.
+    std::vector<std::uint8_t> encoded(bytes.begin(), bytes.end());
+    for (std::size_t i = 0; i < 16; ++i) encoded[16 + i] ^= (*file.encryptionKey_)[i];
+    if (!contentHashMatches(encoded, hash)) return false;
+  } else if (!contentHashMatches(bytes, hash)) return false;
   const auto entryBytes = tileVerificationEntryBytes(verified);
   if (entryBytes > tileVerificationCacheByteLimit) return true;
   {
@@ -215,7 +222,7 @@ std::string ImageStore::effectiveTileSet(const ImageFileSource& source, const st
         tileIdentityState(expected->identity, source, expected->backingHash.empty() ? expected->sourceHash : expected->backingHash) !=
           TileIdentityState::changed) return identity;
     catalog.reportFailure(expected == catalog.descriptor.sources.end() ? "source-not-in-map" : "source-identity-changed",
-      expected == catalog.descriptor.sources.end() ? "" : expected->identity, source.key());
+      expected == catalog.descriptor.sources.end() ? "" : expected->identity, source.fileIdentity());
     preparationInvalidations_->fetch_or(2, std::memory_order_relaxed); preparationFailures_->record(identity);
   }
   return {};
@@ -283,6 +290,7 @@ bool ImageStore::installTileSet(PreparedTileSet descriptor,
 }
 std::shared_ptr<ImageStore::TileLoad> ImageStore::captureTileLoad(
     const ImageFileSource& source, const std::string& identity) const {
+  if (!source.validEncryptionKey()) return nullptr;
   const auto found = tileSets_.find(identity);
   if (found == tileSets_.end()) return nullptr;
   const auto& catalog = *found->second;
@@ -290,7 +298,7 @@ std::shared_ptr<ImageStore::TileLoad> ImageStore::captureTileLoad(
   for (std::size_t i = 0; i < catalog.descriptor.sources.size(); ++i)
     if (catalog.descriptor.sources[i].path == source.path()) byPath.push_back(i);
   if (byPath.empty()) {
-    catalog.reportFailure("source-not-in-map", "", source.key());
+    catalog.reportFailure("source-not-in-map", "", source.fileIdentity());
     preparationInvalidations_->fetch_or(2, std::memory_order_relaxed);
     preparationFailures_->record(identity);
     return nullptr;
@@ -303,7 +311,7 @@ std::shared_ptr<ImageStore::TileLoad> ImageStore::captureTileLoad(
   }
   if (!sourceIndex) {
     const auto& expected = catalog.descriptor.sources[byPath.front()];
-    catalog.reportFailure("source-identity-changed", expected.identity, source.key());
+    catalog.reportFailure("source-identity-changed", expected.identity, source.fileIdentity());
     preparationInvalidations_->fetch_or(2, std::memory_order_relaxed);
     preparationFailures_->record(identity);
     return nullptr;
@@ -320,6 +328,7 @@ std::shared_ptr<ImageStore::TileLoad> ImageStore::captureTileLoad(
   load->sourceFile->modifiedNanoseconds_ = source.modifiedNanoseconds_;
   load->sourceFile->path_ = source.path_;
   load->sourceFile->key_ = source.key_;
+  load->sourceFile->fileIdentity_ = source.fileIdentity_;
   load->sourceFile->encryptionKey_ = source.encryptionKey_;
 
   auto prototype = found->second->captured.lock();
@@ -436,14 +445,14 @@ bool ImageStore::validateTileLoad(TileLoad& load, bool retainCpu) {
   const auto& backingHash = source.backingHash.empty() ? source.sourceHash : source.backingHash;
   const auto sourceState = tileIdentityState(source.identity, *load.sourceFile, backingHash);
   if (sourceState == TileIdentityState::changed) {
-    invalidate("source-identity-changed", source.identity, load.sourceFile->key());
+    invalidate("source-identity-changed", source.identity, load.sourceFile->fileIdentity());
     return false;
   }
   if (sourceState == TileIdentityState::inodeOnly) {
     const auto bytes = readCapturedBytes(*load.sourceFile);
     if (!bytes || !tileContentMatches(source.identity, *load.sourceFile,
         backingHash, *bytes)) {
-      invalidate("source-content-mismatch", source.identity, load.sourceFile->key());
+      invalidate("source-content-mismatch", source.identity, load.sourceFile->fileIdentity());
       return false;
     }
   }
@@ -543,7 +552,13 @@ std::optional<ImageInfo> ImageStore::installTileLoad(std::shared_ptr<TileLoad> l
       auto image = createDecoded(pixels);
       if (!image) { if (tileDiagnostics_) ++tileFallbacks_["page-allocation"]; return std::nullopt; }
       pages->images.push_back(image->handle);
-      if (!lookupPremultiplied(image->handle)) { if (tileDiagnostics_) ++tileFallbacks_["page-allocation"]; return std::nullopt; }
+      // The decoded straight pixels are still available: build the second
+      // sampling form directly instead of reading the first texture back.
+      auto& slot = slots_[(image->handle & tileIndexMask)-1U];
+      if (!installPremultipliedPixels(slot, pixels.rgba, false)) {
+        if (tileDiagnostics_) ++tileFallbacks_["page-allocation"];
+        return std::nullopt;
+      }
       if (tileDiagnostics_) ++tilePageUploads_;
     }
     load->prototype->pageOwner = pages;
