@@ -10,6 +10,7 @@ function createFpsCounter(native, globals = globalThis) {
     start = undefined;
     if (sceneManager && sceneManager.updateScene === countedUpdate) sceneManager.updateScene = updateScene;
     sceneManager = null;
+    countedUpdate = null;
   }
   function frame(enabled, now) {
     if (!enabled) { hide(); return; }
@@ -18,8 +19,12 @@ function createFpsCounter(native, globals = globalThis) {
       sceneManager = globals.SceneManager;
       updateScene = sceneManager.updateScene;
       const original = updateScene;
-      countedUpdate = function() { ++steps; return original.apply(this, arguments); };
-      sceneManager.updateScene = countedUpdate;
+      const counted = function() {
+        if (countedUpdate === counted) ++steps;
+        return original.apply(this, arguments);
+      };
+      countedUpdate = counted;
+      sceneManager.updateScene = counted;
     }
     if (start === undefined) { start = now; frames = 0; firstSteps = steps; }
     else ++frames;

@@ -23,7 +23,7 @@ test('failed video preloads are evicted without clearing pending or healthy entr
   const warnings = [];
   const script = path.join(__dirname, '../../../patches/omori/video-preload.js');
   vm.runInNewContext(fs.readFileSync(script, 'utf8'), {
-    PMJS: { plugins: { onLoaded(name, id, install) {
+    PMJS: { plugins: { optimizeMethod() {}, onLoaded(name, id, install) {
       assert.equal(name, 'YSP_VideoPlayer');
       install();
     } } },
@@ -48,4 +48,61 @@ test('failed video preloads are evicted without clearing pending or healthy entr
   assert.equal(cache.get('retry.webm'), current);
   current.baseTexture.source.dispatchEvent(new Event('error'));
   assert.equal(player.isReady(), true);
+});
+
+function readinessFixture(qualified = true) {
+  const { loadPmjsRuntime, runModule } = require('../../helpers/runtime-context.cjs');
+  let ready = false, calls = 0;
+  function Interpreter() {}
+  const original = function() {
+    calls++;
+    this._branch[this._indent] = ready;
+    if (!ready) this._index += 3;
+    return true;
+  };
+  Interpreter.prototype.command111 = original;
+  const player = { isReady: () => ready, loadVideo() {}, newVideo() {}, releaseVideo() {} };
+  const ctx = loadPmjsRuntime({ Game_Interpreter: Interpreter, ysp: { VideoPlayer: player },
+    console: { log() {}, warn() {}, error() {} } });
+  ctx.PMJS.methods.matchesSource = (fn, expected) => {
+    assert.deepEqual(Array.from(expected), ['34ed9fdd7e33f8bc839cefd56f609e895d77aa3fd482c037b1aa45551c455a32']);
+    return qualified && fn === original;
+  };
+  runModule(ctx, 'patches/omori/video-preload.js');
+  ctx.PMJS.plugins.snapshotEffectiveManifest([{ name: 'YEP_CoreEngine', status: true }, { name: 'YSP_VideoPlayer', status: true }]);
+  ctx.PMJS.plugins.execute('YEP_CoreEngine', () => {});
+  ctx.PMJS.plugins.execute('YSP_VideoPlayer', () => {});
+  ctx.PMJS.plugins.finish(); ctx.PMJS.phases.emit('afterGuestPlugins'); ctx.PMJS.methods.install();
+  const interpreter = new Interpreter(), waits = [];
+  interpreter._list = [[112,0], [111,1], [113,2], [0,2], [412,1], [0,1], [413,0]]
+    .map(([code, indent]) => ({ code, indent }));
+  interpreter._params = [12, 'ysp.VideoPlayer.isReady()'];
+  interpreter._index = 1; interpreter._indent = 1; interpreter._branch = {};
+  interpreter.wait = n => waits.push(n);
+  return { ctx, interpreter, player, waits, calls: () => calls, ready: value => { ready = value; } };
+}
+
+test('pending video loop yields after the original branch and preserves its index change', () => {
+  const h = readinessFixture();
+  assert.equal(h.interpreter.command111(), true);
+  assert.equal(h.calls(), 1); assert.equal(h.interpreter._branch[1], false);
+  assert.equal(h.interpreter._index, 4); assert.deepEqual(h.waits, [1]);
+  h.interpreter._index = 1; h.ready(true);
+  h.interpreter.command111();
+  assert.equal(h.interpreter._branch[1], true); assert.deepEqual(h.waits, [1]);
+});
+
+test('ordinary branches, changed predicates and loops with additional work retain ordinary timing', () => {
+  for (const change of [h => { h.interpreter._list[2].code = 355; },
+    h => { h.interpreter._params[1] = 'otherPredicate()'; },
+    h => { h.player.isReady = () => false; }]) {
+    const h = readinessFixture(); change(h); h.interpreter.command111();
+    assert.equal(h.calls(), 1); assert.deepEqual(h.waits, []);
+  }
+});
+
+test('unrecognized conditional handler retains ordinary timing', () => {
+  const h = readinessFixture(false); h.interpreter.command111();
+  assert.equal(h.calls(), 1); assert.deepEqual(h.waits, []);
+  assert.equal(h.ctx.PMJS.optimizations.dump().find(x => x.id === 'omori.video-ready-wait').enabled, false);
 });

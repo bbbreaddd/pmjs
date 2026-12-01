@@ -122,3 +122,21 @@ test('re-wraps SceneManager.updateScene when replaced by a later plugin', () => 
   f.counter.dispose();
   assert.equal(f.globals.SceneManager.updateScene, replacement);
 });
+
+test('a later wrapper retaining the counter counts each actual update once', () => {
+  const f = fixture();
+  f.counter.frame(true, 0);
+  const previous = f.globals.SceneManager.updateScene;
+  f.globals.SceneManager.updateScene = function() { return previous.apply(this, arguments); };
+  f.counter.frame(true, 10);
+  for (let i = 0; i < 30; ++i) assert.equal(f.globals.SceneManager.updateScene(4), 7);
+  f.counter.frame(true, 500);
+  f.expectLabels(['FPS 4.0', 'LOGIC 60.0']);
+  f.counter.frame(false, 600);
+  for (let i = 0; i < 30; ++i) f.globals.SceneManager.updateScene(4);
+  f.counter.frame(true, 1000);
+  for (let i = 0; i < 30; ++i) f.globals.SceneManager.updateScene(4);
+  f.counter.frame(true, 1500);
+  f.expectLabels(['FPS 2.0', 'LOGIC 60.0']);
+  f.counter.dispose();
+});
