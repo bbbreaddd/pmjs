@@ -115,6 +115,7 @@ set(PMJS_RUNTIME_SOURCES
   src/graphics/renderer_programs.cpp
   src/graphics/renderer_scene.cpp
   src/graphics/resources.cpp
+  src/graphics/rgba.cpp
   src/assets/png_recovery.cpp
   src/assets/psd_decoder.cpp
   src/graphics/resources_tiles.cpp
@@ -222,6 +223,10 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+  add_executable(pmjs-rgba-test test/rgba.cpp src/graphics/rgba.cpp)
+  target_include_directories(pmjs-rgba-test PRIVATE src)
+  target_compile_options(pmjs-rgba-test PRIVATE -Wall -Wextra -Wpedantic)
+  add_test(NAME native-rgba COMMAND pmjs-rgba-test)
   add_executable(pmjs-sha256-test test/sha256.cpp src/core/sha256.cpp)
   target_include_directories(pmjs-sha256-test PRIVATE src)
   target_link_libraries(pmjs-sha256-test PRIVATE PkgConfig::AVUTIL)

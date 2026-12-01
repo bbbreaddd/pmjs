@@ -2,6 +2,7 @@
 #include "core/sha256.hpp"
 #include "resources.hpp"
 #include "astc_texture.hpp"
+#include "rgba.hpp"
 #include <SDL_video.h>
 #include "assets/prepared_page.hpp"
 #include "assets/texture_artifact.hpp"
@@ -3531,17 +3532,18 @@ std::optional<SpriteImageRegion> ImageStore::resolveSpriteRegion(ImageHandle han
       auto content = readPixelsRegion(handle, left, top, right-left, bottom-top);
       if (!content) return std::nullopt;
       ImagePixels pixels{extent->width, extent->height, std::vector<std::uint8_t>(extent->rgbaBytes)};
-      for (int row = 0; row < pixels.height; ++row) for (int column = 0; column < pixels.width; ++column) {
-        const int sx = std::clamp(r[0]+column-halo, 0, info->width-1)-left;
+      const int leftPad = left - (r[0] - halo);
+      const auto rowBytes = static_cast<std::size_t>(content->width) * 4;
+      for (int row = 0; row < pixels.height; ++row) {
         const int sy = std::clamp(r[1]+row-halo, 0, info->height-1)-top;
-        std::copy_n(content->rgba.data()+(static_cast<std::size_t>(sy)*content->width+sx)*4,
-                    4, pixels.rgba.data()+(static_cast<std::size_t>(row)*pixels.width+column)*4);
-      }
-      if (premultiplied) {
-        for (std::size_t offset = 0; offset < pixels.rgba.size(); offset += 4)
-          for (std::size_t channel = 0; channel < 3; ++channel)
-            pixels.rgba[offset + channel] = static_cast<std::uint8_t>(
-              (pixels.rgba[offset + channel] * pixels.rgba[offset + 3] + 127) / 255);
+        const auto* source = content->rgba.data() + static_cast<std::size_t>(sy) * rowBytes;
+        auto* destination = pixels.rgba.data() + static_cast<std::size_t>(row) * pixels.width * 4;
+        if (premultiplied) copyPremultipliedRgba(source, destination + leftPad * 4, content->width);
+        else std::copy_n(source, rowBytes, destination + leftPad * 4);
+        for (int column = 0; column < leftPad; ++column)
+          std::copy_n(destination + leftPad * 4, 4, destination + column * 4);
+        for (int column = leftPad + content->width; column < pixels.width; ++column)
+          std::copy_n(destination + (leftPad + content->width - 1) * 4, 4, destination + column * 4);
       }
       auto created = createRgba(pixels.width, pixels.height, pixels.rgba.data(), premultiplied);
       if (!created) return std::nullopt;
