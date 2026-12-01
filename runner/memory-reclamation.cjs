@@ -71,8 +71,9 @@ function createMemoryReclaimer({ native, readMemory, now, collectGarbage,
     atBoundary(boundary) {
       if (disabled || collecting) return null;
       // Large freed native arenas can remain resident even with ample system
-      // headroom. Reclaim those pages without collecting guest objects or caches.
+      // headroom. Reclaim at a fade without collecting guest objects or caches.
       if (!pending && arenaPending && boundary !== 'startup') {
+        if (boundary !== 'scene-fade') return null;
         arenaPending = false;
         try {
           if (!(native.runtime.allocatorStats?.()?.freeArenaBytes >= 32 * MiB)) return null;

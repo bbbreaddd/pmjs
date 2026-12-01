@@ -256,31 +256,44 @@ test('healthy memory and stale pressure do not cause gameplay reclamation', () =
   assert.equal(f.trims, 0);
 });
 
-test('freed arenas can be reclaimed during play without collecting or releasing live resources', () => {
+test('healthy freed arenas wait for a fade without collecting or releasing live resources', () => {
   const f = fixture({ collectGarbage() { assert.fail('allocator reclamation must not collect'); } });
   f.native.images.releaseCpuCaches = () => assert.fail('allocator reclamation must preserve caches');
   f.available = 1000 * MiB; f.policy.observe(f.sample());
-  const result = f.policy.atBoundary(null);
-  assert.equal(result.boundary, 'freed-arenas');
+  assert.equal(f.policy.atBoundary(null), null);
+  assert.equal(f.trims, 0, 'healthy gameplay does not trim freed arenas');
+  const result = f.policy.atBoundary('scene-fade');
+  assert.equal(result.boundary, 'scene-fade');
   assert.equal(result.allocatorOnly, true);
   assert.equal(result.gcMs, 0);
   assert.equal(result.recoveredBytes, 150 * MiB);
   f.time += 5001; f.policy.observe(f.sample());
   assert.equal(f.policy.pending, false, 'already decommitted arenas must not retrigger');
   f.rss += 16 * MiB; f.policy.observe(f.sample());
-  assert.equal(f.policy.atBoundary(null).allocatorOnly, true);
+  assert.equal(f.policy.atBoundary(null), null);
+  assert.equal(f.policy.atBoundary('scene-fade').allocatorOnly, true);
   assert.equal(f.trims, 2);
+});
+
+test('deferred healthy arenas do not block critical gameplay reclamation', () => {
+  const f = fixture();
+  f.available = 400 * MiB; f.policy.observe(f.sample());
+  assert.equal(f.policy.atBoundary(null), null);
+  f.available = 80 * MiB; f.pressure();
+  f.time = 2000;
+  assert.equal(f.policy.atBoundary(null).boundary, 'critical-pressure');
+  assert.equal(f.trims, 1);
 });
 
 test('allocator-only reclamation preserves active decodes, rechecks free space and backs off after low yield', () => {
   const f = fixture(); f.available = 1000 * MiB; f.jobs = 1; f.policy.observe(f.sample());
-  assert.equal(f.policy.atBoundary(null).allocatorOnly, true);
+  assert.equal(f.policy.atBoundary('scene-fade').allocatorOnly, true);
   assert.equal(f.jobs, 1, 'reclaiming freed pages must not cancel active decoding');
   f.rss += 16 * MiB;
   f.jobs = 0; f.time += 5001; f.policy.observe(f.sample()); f.free = 0;
-  assert.equal(f.policy.atBoundary(null), null, 'reused free arenas must not be trimmed');
+  assert.equal(f.policy.atBoundary('scene-fade'), null, 'reused free arenas must not be trimmed');
   f.time += 5001; f.free = 64 * MiB; f.recovery = 0; f.policy.observe(f.sample());
-  assert.equal(f.policy.atBoundary(null).released, false);
+  assert.equal(f.policy.atBoundary('scene-fade').released, false);
   f.time += 5001; f.rss += 64 * MiB; f.policy.observe(f.sample());
   assert.equal(f.policy.pending, false);
   f.time += 55000; f.policy.observe(f.sample());
