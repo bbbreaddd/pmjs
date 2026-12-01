@@ -43,7 +43,10 @@ class BuildCommand(unittest.TestCase):
                 build_command.main()
         self.assertIn(ROOT / 'tools/skia65/build.py', commands[0])
         self.assertIn('--reuse', commands[0])
-        self.assertIn('-DPMJS_ENABLE_SKIA65=ON', commands[1])
+        self.assertEqual(commands[1][:3], ('cmake', '--preset', 'dev'))
+        self.assertIn('-DPMJS_BUILD_SKIA65_COMPONENT=OFF', commands[1])
+        self.assertIn('-DBUILD_TESTING=OFF', commands[1])
+        self.assertIn('-DCMAKE_BUILD_TYPE=Release', commands[1])
         self.assertIn('-DPMJS_SKIA65_COMPONENT_DIR=' + str(component), commands[1])
 
     def test_output_symlinks_are_rejected_before_building(self):

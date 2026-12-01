@@ -12,61 +12,36 @@
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/${presetName}",
       "cacheVariables": {
-        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "PMJS_ENABLE_SKIA65": "ON"
       }
     },
     {
       "name": "dev",
       "inherits": "base",
-      "displayName": "Local development (FreeType)",
+      "displayName": "Local development",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
         "BUILD_TESTING": "ON",
-        "PMJS_ENABLE_SKIA65": "OFF",
-        "PMJS_BUILD_SKIA65_COMPONENT": "OFF"
-      }
-    },
-    {
-      "name": "dev-asan",
-      "inherits": "dev",
-      "displayName": "Native ASan/UBSan diagnostics",
-      "cacheVariables": {
-        "PMJS_ENABLE_SANITIZERS": "ON"
-      }
-    },
-    {
-      "name": "dev-skia",
-      "inherits": "dev",
-      "displayName": "Native tests with Skia65",
-      "cacheVariables": {
-        "PMJS_ENABLE_SKIA65": "ON",
-        "PMJS_SKIA65_COMPONENT_DIR": "$env{PMJS_SKIA65_COMPONENT_DIR}"
-      }
-    },
-    {
-      "name": "runtime-x64",
-      "inherits": "base",
-      "displayName": "x64 runtime with prepared Skia65",
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release",
-        "BUILD_TESTING": "OFF",
-        "PMJS_ENABLE_SKIA65": "ON",
-        "PMJS_BUILD_SKIA65_COMPONENT": "OFF",
-        "PMJS_SKIA65_COMPONENT_DIR": "$env{PMJS_SKIA65_COMPONENT_DIR}"
+        "PMJS_BUILD_SKIA65_COMPONENT": "ON"
       }
     },
     {
       "name": "linux-arm64",
-      "inherits": "runtime-x64",
-      "displayName": "ARM64/glibc 2.28 runtime",
+      "inherits": "base",
+      "displayName": "ARM64 release (prepared SDK)",
       "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "BUILD_TESTING": "OFF",
+        "PMJS_BUILD_SKIA65_COMPONENT": "OFF",
+        "PMJS_SKIA65_COMPONENT_DIR": "$env{PMJS_SKIA65_COMPONENT_DIR}",
         "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/cmake/toolchains/linux-arm64.cmake",
         "PMJS_OFFLINE": "ON",
         "PMJS_EFFEKSEER_ARCHIVE": "$env{PMJS_EFFEKSEER_ARCHIVE}",
         "PMJS_LZ4_ARCHIVE": "$env{PMJS_LZ4_ARCHIVE}",
         "PMJS_ASTCENC_ARCHIVE": "$env{PMJS_ASTCENC_ARCHIVE}",
-        "PMJS_NODE_ROOT": "$env{PMJS_NODE_ROOT}",
-        "PMJS_BUNDLE_DEPENDENCIES": "ON"
+        "PMJS_BUNDLE_DEPENDENCIES": "ON",
+        "PMJS_NODE_ROOT": "$env{PMJS_NODE_ROOT}"
       }
     }
   ],
@@ -76,46 +51,14 @@
       "configurePreset": "dev"
     },
     {
-      "name": "dev-asan",
-      "configurePreset": "dev-asan"
-    },
-    {
-      "name": "runtime-x64",
-      "configurePreset": "runtime-x64"
-    },
-    {
       "name": "linux-arm64",
       "configurePreset": "linux-arm64"
-    },
-    {
-      "name": "dev-skia",
-      "configurePreset": "dev-skia"
     }
   ],
   "testPresets": [
     {
       "name": "dev",
       "configurePreset": "dev",
-      "output": {
-        "outputOnFailure": true
-      },
-      "execution": {
-        "noTestsAction": "error"
-      }
-    },
-    {
-      "name": "dev-asan",
-      "configurePreset": "dev-asan",
-      "output": {
-        "outputOnFailure": true
-      },
-      "execution": {
-        "noTestsAction": "error"
-      }
-    },
-    {
-      "name": "dev-skia",
-      "configurePreset": "dev-skia",
       "output": {
         "outputOnFailure": true
       },
