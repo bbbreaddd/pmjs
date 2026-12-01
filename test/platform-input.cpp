@@ -3,12 +3,15 @@
 #include <SDL.h>
 
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 
 int main(int argc, char** argv) {
   const bool exitBack = argc > 1 && std::strcmp(argv[1], "--exit-back") == 0;
-  SDL_setenv("PMJS_EXIT_HOTKEY", exitBack ? "back" : "leftstick", 1);
+  const bool noExitHotkey = argc > 1 && std::strcmp(argv[1], "--no-exit-hotkey") == 0;
+  if (noExitHotkey) unsetenv("PMJS_EXIT_HOTKEY");
+  else SDL_setenv("PMJS_EXIT_HOTKEY", exitBack ? "back" : "leftstick", 1);
   const std::pair<int, int> buttonMappings[] = {
     {SDL_CONTROLLER_BUTTON_A, 0}, {SDL_CONTROLLER_BUTTON_B, 1},
     {SDL_CONTROLLER_BUTTON_X, 2}, {SDL_CONTROLLER_BUTTON_Y, 3},
@@ -190,6 +193,18 @@ int main(int argc, char** argv) {
     buttonInput.cbutton.button = button;
     return SDL_PushEvent(&buttonInput) == 1 && platform.pollEvents();
   };
+  if (noExitHotkey) {
+    if (!buttonEvent(firstInstance, SDL_CONTROLLER_BUTTON_START, true) ||
+        !buttonEvent(firstInstance, SDL_CONTROLLER_BUTTON_BACK, true) ||
+        !buttonEvent(firstInstance, SDL_CONTROLLER_BUTTON_GUIDE, true)) {
+      std::cerr << "unconfigured exit chord quit the game\n";
+      return 1;
+    }
+    SDL_JoystickClose(third);
+    SDL_JoystickClose(first);
+    SDL_JoystickClose(second);
+    return 0;
+  }
   if (exitBack) {
     if (!buttonEvent(firstInstance, SDL_CONTROLLER_BUTTON_GUIDE, true) ||
         !buttonEvent(firstInstance, SDL_CONTROLLER_BUTTON_A, true) ||

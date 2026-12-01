@@ -486,6 +486,9 @@ if(BUILD_TESTING)
   target_link_libraries(pmjs-platform-input-test PRIVATE ${PMJS_PLATFORM_LIBS})
   add_test(NAME native-input COMMAND
     ${XVFB_RUN} -a $<TARGET_FILE:pmjs-platform-input-test>)
+  add_test(NAME native-input-no-exit-hotkey COMMAND
+    ${XVFB_RUN} -a $<TARGET_FILE:pmjs-platform-input-test> --no-exit-hotkey)
+  set_tests_properties(native-input-no-exit-hotkey PROPERTIES ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1")
   add_test(NAME native-input-exit-back COMMAND
     ${XVFB_RUN} -a $<TARGET_FILE:pmjs-platform-input-test> --exit-back)
   set_tests_properties(native-input-exit-back PROPERTIES ENVIRONMENT "LIBGL_ALWAYS_SOFTWARE=1")
