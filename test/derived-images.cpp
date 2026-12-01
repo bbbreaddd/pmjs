@@ -602,21 +602,25 @@ int main() {
     }
     require(images.installPrepared(root/"many-pages.png",root,descriptor),"many-page install failed");
     const auto image=images.loadPng(root/"many-pages.png");
-    require(image&&image->texture==0&&images.cpuBytes()>0&&images.cpuBytes()<=32U*1024U*1024U&&
+    require(image&&image->texture==0&&images.cpuBytes()>0&&
+            images.cpuBytes()<=pmjs::ImageStore::defaultPreparedPageCacheBudget&&
             images.preparedPageDecodes()==columns*rows,"many-page validation escaped the decode cache budget");
     std::filesystem::create_hard_link(root/"many-pages.png",root/"many-pages-second.png");
     require(images.installPrepared(root/"many-pages-second.png",root,descriptor),"second many-page install failed");
     const auto second=images.loadPng(root/"many-pages-second.png");
-    require(second&&second->handle!=image->handle&&images.cpuBytes()<=32U*1024U*1024U,
+    require(second&&second->handle!=image->handle&&
+            images.cpuBytes()<=pmjs::ImageStore::defaultPreparedPageCacheBudget,
             "loading multiple prepared images accumulated unbounded validation pixels");
     images.release(second->handle);images.setWarmBudgetBytes(0);images.update();
     const auto full=images.lookup(image->handle);
     require(full&&images.preparedMaterializations()==1,"many-page oversized strip fallback failed");
-    require(images.cpuBytes()<=32U*1024U*1024U,"strip fallback retained more than bounded page cache");
+    require(images.cpuBytes()<=pmjs::ImageStore::defaultPreparedPageCacheBudget,
+            "strip fallback retained more than bounded page cache");
     const auto region=images.readPixelsRegion(image->handle,width-2,height-2,2,2);
     const auto expected=color(width-1,height-1);
     require(region&&std::equal(expected.begin(),expected.end(),region->rgba.begin()),"evicted page could not be reconstructed");
-    require(images.cpuBytes()<=32U*1024U*1024U,"region read exceeded bounded page cache");
+    require(images.cpuBytes()<=pmjs::ImageStore::defaultPreparedPageCacheBudget,
+            "region read exceeded bounded page cache");
     const auto* logical=images.readPixels(image->handle);
     require(logical&&logical->rgba.size()==static_cast<std::size_t>(width)*height*4U&&
       std::equal(expected.begin(),expected.end(),logical->rgba.end()-4),

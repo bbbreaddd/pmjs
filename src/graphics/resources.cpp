@@ -62,7 +62,7 @@ namespace {
 constexpr std::uint16_t retainedCpuIdleFrames = 3600;
 constexpr std::uint32_t indexMask = 0xffffU;
 constexpr std::uint16_t generationMask = 0x7fffU;
-constexpr std::size_t preparedPageCacheBudget = 32U * 1024U * 1024U;
+constexpr std::size_t preparedPageCacheBudget = ImageStore::defaultPreparedPageCacheBudget;
 
 bool allZeroRgba(const void* pixels, int width, int height, int rowPixels) {
   const auto* bytes = static_cast<const std::uint8_t*>(pixels);

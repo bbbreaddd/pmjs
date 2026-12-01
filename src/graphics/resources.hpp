@@ -194,6 +194,7 @@ class ImageStore {
  public:
   static constexpr std::size_t defaultWarmBudgetBytes = 32U * 1024U * 1024U;
   static constexpr std::size_t defaultPreparedPageSplitThresholdBytes = 32U * 1024U * 1024U;
+  static constexpr std::size_t defaultPreparedPageCacheBudget = 48U * 1024U * 1024U;
   static constexpr std::size_t warmEntryLimit = 256;
   static constexpr std::size_t warmFileLimit = 128;
   // Bounds retained successful inode-only content verifications.

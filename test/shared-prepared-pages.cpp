@@ -312,7 +312,7 @@ int main() {
       pmjs::ImageStore images;
       images.setWarmBudgetBytes(0);
       std::vector<pmjs::ImageHandle> handles;
-      for (int index = 0; index < 9; ++index) {
+      for (int index = 0; index < 14; ++index) {
         const auto name = "packed-budget-" + std::to_string(index);
         const auto directory = root / name, file = root / (name + ".png");
         std::filesystem::create_directory(directory);
@@ -329,13 +329,13 @@ int main() {
         require(image.has_value(), "packed cache fixture load failed");
         handles.push_back(image->handle);
       }
-      require(images.cpuBytes() <= 32U * 1024U * 1024U,
+      require(images.cpuBytes() <= pmjs::ImageStore::defaultPreparedPageCacheBudget,
         "packed page payloads exceeded the shared CPU page budget");
       const auto decodes = images.preparedPageDecodes();
       pixels(images, handles.front(), source);
       require(images.preparedPageDecodes() > decodes,
         "evicted packed page was not reconstructed from its retained source");
-      require(images.cpuBytes() <= 32U * 1024U * 1024U,
+      require(images.cpuBytes() <= pmjs::ImageStore::defaultPreparedPageCacheBudget,
         "reconstructed packed page exceeded the shared CPU page budget");
       for (const auto handle : handles) require(images.release(handle), "packed cache owner release failed");
       images.update();
@@ -382,16 +382,17 @@ int main() {
       require(images.gpuBytes() == 0 && images.cpuBytes() == 0,"block resources survived their last owner");
     }
     {
-      const auto largeA=fixture(root,"budget-a",9,241,49,37,31,1536,1536);
-      const auto largeB=fixture(root,"budget-b",9,241,49,37,63,1536,1536);
-      const auto largeC=fixture(root,"budget-c",9,241,49,37,95,1536,1536);
-      const auto largeD=fixture(root,"budget-d",9,241,49,37,127,1536,1536);
-      const auto aliasB=fixture(root,"budget-b-alias",9,241,49,37,63,1536,1536);
+      constexpr int pageSide = 1800;
+      const auto largeA=fixture(root,"budget-a",9,241,49,37,31,pageSide,pageSide);
+      const auto largeB=fixture(root,"budget-b",9,241,49,37,63,pageSide,pageSide);
+      const auto largeC=fixture(root,"budget-c",9,241,49,37,95,pageSide,pageSide);
+      const auto largeD=fixture(root,"budget-d",9,241,49,37,127,pageSide,pageSide);
+      const auto aliasB=fixture(root,"budget-b-alias",9,241,49,37,63,pageSide,pageSide);
       pmjs::ImageStore images; images.setWarmBudgetBytes(0);
       for(const auto* value : {&largeA,&largeB,&largeC,&largeD,&aliasB}) install(images,*value);
       const auto first=images.loadPng(largeA.source), second=images.loadPng(largeB.source), third=images.loadPng(largeC.source);
       require(first && second && third,"budget fixtures did not load");
-      constexpr std::size_t retainedBytes=3U*1536U*1536U*4U;
+      constexpr std::size_t retainedBytes=3U*pageSide*pageSide*4U;
       require(images.cpuBytes()==retainedBytes,"independent CPU pages were not accounted globally");
       const auto alias=images.loadPng(aliasB.source); require(alias.has_value(),"budget alias did not load");
       require(images.preparedPageDecodes()==3 && images.cpuBytes()==retainedBytes,"alias duplicated physical CPU page storage");
@@ -425,7 +426,7 @@ int main() {
       for(const auto* value : {&largeA,&largeB,&largeB,&largeC}) {
         const auto name="page-"+std::to_string(page)+".png";
         std::filesystem::create_hard_link(value->directory/"page-0.png",localAliases.directory/name);
-        descriptor.pages.push_back({name,1536,1536});
+        descriptor.pages.push_back({name,pageSide,pageSide});
         descriptor.cells.push_back({{page*49,0,49,37},{9,7,23,21},{3,3,23,21},{241,241,241,0},page});
         for(int y=0;y<37;++y) std::copy_n(value->pixels.data()+y*49*4,49*4,
           localAliases.pixels.data()+(y*196+page*49)*4);
