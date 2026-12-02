@@ -18,7 +18,8 @@ function createHostContext(native, { graphics = true, now } = {}) {
   for (const relative of ['js/pmjs-core/methods.js', 'js/pmjs-web/filesystem.js',
     'js/pmjs-web/runtime.js', 'js/pmjs-web/events.js', 'js/pmjs-web/canvas.js',
     ...require('./web-element-sources.cjs').elementSources,
-    'js/pmjs-web/presentation.js', 'js/pmjs-web/fallback-font.js']) {
+    'js/pmjs-web/presentation.js', 'js/pmjs-web/fallback-font.js',
+    'js/pmjs-rpgmaker/error-overlay.js']) {
     runModule(context, relative);
   }
   if (graphics) {

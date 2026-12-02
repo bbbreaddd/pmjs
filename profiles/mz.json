@@ -48,6 +48,7 @@
     "js/pmjs-mz/platform.js",
     "js/pmjs-rpgmaker/map-images.js",
     "js/pmjs-web/fallback-font.js",
+    "js/pmjs-rpgmaker/error-overlay.js",
     "js/pmjs-mz/graphics.js",
     "js/pmjs-mz/fonts.js",
     "js/pmjs-rpgmaker/native-audio.js",
