@@ -1,3 +1,4 @@
+var nativeFloatMatrixCopies = 0;
 var nativeCustomFilterPlans = [];
 function disposeNativeCustomFilterPlans(plans) {
   if (!plans) return;
@@ -557,6 +558,23 @@ function nativeSceneFilter(node, activeFilters) {
         var groupMatrixAlpha = groupFilter.alpha === undefined &&
           groupFilter.uniforms ? groupFilter.uniforms.uAlpha : groupFilter.alpha;
         if (groupMatrixAlpha === undefined) groupMatrixAlpha = 1;
+        if (ArrayBuffer.isView(groupMatrix) && Object.getPrototypeOf(groupMatrix) === Float32Array.prototype &&
+            !Object.prototype.hasOwnProperty.call(groupMatrix, 'length') &&
+            typeof groupMatrixAlpha === 'number' && Number.isFinite(Math.fround(groupMatrixAlpha))) {
+          var parameters = new Array(21), finite = true;
+          for (var matrixIndex = 0; matrixIndex < 20; matrixIndex++) {
+            var component = groupMatrix[matrixIndex];
+            parameters[matrixIndex] = component;
+            if (!Number.isFinite(component)) finite = false;
+          }
+          if (finite) {
+            parameters[20] = Number(groupMatrixAlpha);
+            nativeFloatMatrixCopies++;
+            groups.push({ kind:25, resource:0, parameters:parameters,
+              preservesTransparentBlack:parameters[19] === 0 });
+            continue;
+          }
+        }
         if (groupFilter.fragmentSrc && (!Number.isFinite(Math.fround(groupMatrixAlpha)) ||
             Array.prototype.some.call(groupMatrix, function(value) { return !Number.isFinite(Math.fround(value)); }))) {
           var exceptionalGroup = nativeCustomFilterGroup(groupFilter, node);

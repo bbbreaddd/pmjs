@@ -604,6 +604,10 @@ napi_value rendererStats(napi_env env, napi_callback_info) try {
     number(env, static_cast<double>(stats.drawCalls))), "cannot set renderer draws");
   check(env, napi_set_named_property(env, result, "bufferUploads",
     number(env, static_cast<double>(stats.bufferUploads))), "cannot set renderer uploads");
+  check(env, napi_set_named_property(env, result, "colorMatrixSpriteDrawCalls",
+    number(env, static_cast<double>(stats.colorMatrixSpriteDrawCalls))), "cannot set color matrix sprite draws");
+  check(env, napi_set_named_property(env, result, "colorMatrixSpriteProgramReady",
+    boolean(env, host(env).renderer.colorMatrixSpriteProgramReady())), "cannot set color matrix program state");
   check(env, napi_set_named_property(env, result, "baseSpriteDrawCalls",
     number(env, static_cast<double>(stats.baseSpriteDrawCalls))),
     "cannot set renderer base sprite draws");

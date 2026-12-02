@@ -151,6 +151,7 @@ struct RendererStats {
   std::uint64_t bufferUploads = 0;
   std::uint64_t baseSpriteDrawCalls = 0;
   std::uint64_t effectSpriteDrawCalls = 0;
+  std::uint64_t colorMatrixSpriteDrawCalls = 0;
   std::uint64_t tileDrawCalls = 0;
   std::uint64_t nearestTileShaderDrawCalls = 0;
   std::uint64_t nearestTileShaderFallbackDrawCalls = 0;
@@ -327,6 +328,7 @@ class Renderer {
   std::optional<ImageInfo> captureOffscreenImage();
   std::optional<ImageInfo> renderToImage(int width, int height, AlphaMode alphaMode = AlphaMode::straight);
   const RendererStats& stats() const { return stats_; }
+  bool colorMatrixSpriteProgramReady() const { return matrixSprite_.program != 0; }
   bool diagnosticsEnabled() const { return diagnostics_; }
   void setDuplicateSpriteCulling(bool enabled) { duplicateSpriteCulling_ = enabled; }
   std::size_t renderTargetBytes() const;
@@ -603,7 +605,7 @@ class Renderer {
     int matrixAlpha = -1;
   };
   SpriteEffectProgram spriteEffect_, bitmapRegion_, directSprite_, directSpriteColor_;
-  SpriteEffectProgram plainBitmapRegion_;
+  SpriteEffectProgram plainBitmapRegion_, matrixSprite_;
   std::uint32_t clearTriangleProgram_ = 0;
   int clearTrianglePointsUniform_ = -1;
   int clearTriangleNormalsUniform_ = -1;

@@ -237,6 +237,8 @@ function nativeTextureSource(source) {
   return null;
 }
 
+PMJS.pixi4.floatMatrixCopies = function() { return nativeFloatMatrixCopies; };
+
 function nativeBlankTile() {
   if (nativeBlankTileCanvas) {
     return nativeBlankTileCanvas._ensureNativeCanvas().handle;

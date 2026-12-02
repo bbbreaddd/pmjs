@@ -2651,3 +2651,31 @@ test('picture renderer sprites keep floating-point texture coordinates', () => {
   assert.deepEqual([1, 2, 3].map(index => packetNode(packet, index).flags & 131072),
     [0, 131072, 131072]);
 });
+
+test('float matrix copies preserve live coefficients and general input fallback', () => {
+  const {sandbox, sprite} = makeHarness();
+  const node = sprite();
+  const values = new Float32Array([.4,.3,.2,.1,-.05, 0,.7,0,0,.1, 0,0,.8,0,0, 0,0,0,1,0]);
+  const filter = new sandbox.PIXI.filters.ColorMatrixFilter(values);
+  filter.alpha = .6;
+  for (const offset of [0,.25]) {
+    values[19] = offset;
+    const fast = sandbox.nativeSceneFilter(node, [filter]);
+    const general = new sandbox.PIXI.filters.ColorMatrixFilter(Array.from(values));
+    general.alpha = .6;
+    assert.deepEqual(fast, sandbox.nativeSceneFilter(node, [general]));
+    assert.equal(fast.groups[0].preservesTransparentBlack, offset === 0);
+  }
+  assert.equal(sandbox.PMJS.pixi4.floatMatrixCopies(), 2);
+  const before = sandbox.PMJS.pixi4.floatMatrixCopies();
+  for (const matrix of [new Float64Array(values), new (class extends Float32Array {})(values),
+    Object.defineProperty(new Float32Array(values), "length", {value:20})]) {
+    filter.matrix = matrix;
+    sandbox.nativeSceneFilter(node, [filter]);
+    assert.equal(sandbox.PMJS.pixi4.floatMatrixCopies(), before);
+  }
+  filter.matrix = values;
+  values[0] = Infinity;
+  sandbox.nativeSceneFilter(node, [filter]);
+  assert.equal(sandbox.PMJS.pixi4.floatMatrixCopies(), before);
+});

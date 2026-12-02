@@ -2134,4 +2134,13 @@ inline std::string directSpriteColorFragmentSource() {
   source.insert(source.find("uniform bool nearestSampling;"), "const bool blockImage = false;\n");
   return source;
 }
+inline std::string directColorMatrixFragmentSource() {
+  auto source = directSpriteColorFragmentSource();
+  const std::string sprite = "const bool spriteColorEnabled = true;";
+  const std::string matrix = "const bool colorMatrixEnabled = false;";
+  source.replace(source.find(sprite), sprite.size(), "const bool spriteColorEnabled = false;");
+  source.replace(source.find(matrix), matrix.size(), "const bool colorMatrixEnabled = true;");
+  return source;
+}
+
 }  // namespace pmjs::renderer_shaders

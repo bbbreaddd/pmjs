@@ -218,6 +218,32 @@ if (process.env.PMJS_TONE_BOUNDARY_JSON) {
     materializedScene: separate.sceneCenter,
   }));
 }
+for (const alpha of [0, 1, 64, 128, 254, 255]) {
+  const source = canvas([91, 177, 213, alpha]);
+  const transform = matrix();
+  transform[0] = 0.4; transform[1] = 0.3; transform[2] = 0.2;
+  transform[3] = 0.1; transform[4] = -0.05;
+  transform[6] = 0.7; transform[9] = 0.1;
+  const fast = render([filterBegin(transform), sprite(source, 0.6), record(7)]);
+  const reference = render([filterBegin(transform), sprite(source, 0.6), sprite(transparent), record(7)]);
+  assert.equal(fast.matrixPasses, 0);
+  assert.equal(reference.matrixPasses, 1);
+  let delta = 0;
+  for (let index = 0; index < fast.pixels.length; index += 4) {
+    delta = Math.max(delta, Math.abs(fast.pixels[index + 3] - reference.pixels[index + 3]));
+    for (let channel = 0; channel < 3; channel++)
+      delta = Math.max(delta, Math.abs(
+        Math.round(fast.pixels[index + channel] * fast.pixels[index + 3] / 255) -
+        Math.round(reference.pixels[index + channel] * reference.pixels[index + 3] / 255)));
+  }
+  assert.ok(delta <= 2, `alpha-preserving matrix alpha=${alpha}, delta=${delta}`);
+  native.canvas.release(source.handle);
+}
+const alphaCreatingMatrix = matrix();
+alphaCreatingMatrix[4] = 0.8;
+alphaCreatingMatrix[19] = 0.5;
+const visibleFromZero = render([filterBegin(alphaCreatingMatrix), sprite(transparent), record(7)]);
+assert.ok(visibleFromZero.sceneCenter[3] >= 127, 'matrix alpha offset keeps a transparent input draw');
 const distributiveMatrix = matrix();
 distributiveMatrix[0] = distributiveMatrix[6] = distributiveMatrix[12] = 0.5;
 const multiSpriteFilter = [filterBegin(distributiveMatrix), sprite(backdrop),
@@ -238,6 +264,7 @@ assert.ok(multiSpriteDelta <= 2,
   `multi-sprite inline color matrix pixel delta ${multiSpriteDelta}`);
 console.log(`multi-sprite inline color matrix pixel delta ${multiSpriteDelta}`);
 
+assert.ok(native.render.stats().colorMatrixSpriteDrawCalls > 0, 'direct color-matrix sprite path activated');
 assert.equal(compared.size, cases.length + 1);
 assert.deepEqual([...compared].sort(), Object.keys(reference.cases).sort());
 

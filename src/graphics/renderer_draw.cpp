@@ -2326,7 +2326,11 @@ void Renderer::renderScene() {
       !operation.appliesSpriteColor && operation.premultipliedSpriteTexture &&
       !operation.derivedImage && !operation.paletteTable && !operation.block &&
       !operation.maskImage && !operation.inlineMatrix;
-    const auto& spriteEffect = directSprite ? directSprite_ :
+    const bool matrixSprite = operation.inlineMatrix && operation.blur <= 0 && !operation.maskImage &&
+      !operation.appliesSpriteColor && !operation.standaloneBitmapRegion &&
+      !operation.derivedImage && !operation.paletteTable && !operation.block;
+    if (matrixSprite) ++stats_.colorMatrixSpriteDrawCalls;
+    const auto& spriteEffect = matrixSprite ? matrixSprite_ : directSprite ? directSprite_ :
       directSpriteColor ? directSpriteColor_ :
       plainRegion ? plainBitmapRegion_ :
       operation.standaloneBitmapRegion && operation.blur <= 0 &&
