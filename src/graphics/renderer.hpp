@@ -180,6 +180,11 @@ struct RendererStats {
   std::uint64_t presentationLetterboxedFrames = 0;
   std::uint64_t spriteDrawCalls = 0;
   std::uint64_t spriteTextureChangesBatched = 0;
+  std::uint64_t spriteBatchPreparedAccepted = 0, spriteBatchPreparedExcluded = 0;
+  std::uint64_t spriteBatchEffectExcluded = 0, spriteBatchSamplingExcluded = 0;
+  std::uint64_t spriteBatchSlotBreaks = 0, spriteBatchSamplingBreaks = 0, spriteBatchStateBreaks = 0;
+  std::uint64_t spriteBatchTextureBindings = 0;
+  double renderPreparationMs = 0, renderDrawingMs = 0;
   std::uint64_t tilingSpriteDrawCalls = 0;
   std::uint64_t screenFillDrawCalls = 0;
   std::uint64_t constantBlackGroups = 0;
@@ -555,7 +560,7 @@ class Renderer {
   struct MultiTextureSpriteProgram {
     std::uint32_t program = 0;
     int projection = -1, targetYDown = -1, vertices = -1;
-    int packing = -1, premultiplied = -1;
+    int packing = -1;
     std::array<int, 4> images{-1, -1, -1, -1};
   };
   MultiTextureSpriteProgram multiTextureSprite_;

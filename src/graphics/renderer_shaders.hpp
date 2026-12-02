@@ -1282,7 +1282,6 @@ constexpr const char* multiTextureSpriteFragmentSource = R"(#version 300 es
   precision mediump float;
   uniform highp sampler2D image0, image1, image2, image3;
   uniform bool pixiSpritePacking;
-  uniform bool texturePremultiplied;
   in highp vec2 vertexUv;
   in highp vec4 vertexColor;
   in vec4 vertexUvClamp;
@@ -1295,6 +1294,7 @@ constexpr const char* multiTextureSpriteFragmentSource = R"(#version 300 es
   }
   void main() {
     highp vec4 sampleColor = sampleSpriteTexture(vertexUv, vertexUvClamp.x);
+    bool texturePremultiplied = vertexUvClamp.y > 0.5;
     outputColor = sampleColor * vertexColor;
     outputColor.rgb *= pixiSpritePacking ?
       (texturePremultiplied ? 1.0 : sampleColor.a) :

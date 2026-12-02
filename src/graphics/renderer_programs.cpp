@@ -522,7 +522,6 @@ void Renderer::createPixiPrograms(const std::string& precision) {
   multiTextureSprite_.targetYDown = glGetUniformLocation(multiTextureSprite, "targetYDown");
   multiTextureSprite_.vertices = glGetUniformLocation(multiTextureSprite, "spriteWorldVertices");
   multiTextureSprite_.packing = glGetUniformLocation(multiTextureSprite, "pixiSpritePacking");
-  multiTextureSprite_.premultiplied = glGetUniformLocation(multiTextureSprite, "texturePremultiplied");
   glUseProgram(multiTextureSprite);
   for (std::size_t slot = 0; slot < multiTextureSprite_.images.size(); ++slot) {
     const std::string name = "image" + std::to_string(slot);

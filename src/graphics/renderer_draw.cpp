@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <chrono>
 #include <limits>
 
 namespace pmjs {
@@ -467,6 +468,7 @@ bool Renderer::filterBoundsRect(const RenderCommand* filterBegin,
 }
 
 void Renderer::renderScene() {
+  const auto preparationStarted = diagnostics_ ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
   const auto ensurePixiPrograms = [this] {
     if (program_) return;
     GLint previous = 0;
@@ -665,6 +667,8 @@ void Renderer::renderScene() {
     bool standaloneBitmapRegion = false;
     bool multiTextureSprite = false;
     std::array<std::uint32_t, 4> textures{};
+    std::array<bool, 4> textureNearest{};
+    bool mixedPremultiplication = false;
     std::uint8_t textureCount = 0;
     bool spriteWorldVertices = false;
     bool premultipliedSpriteTexture = false;
@@ -1087,7 +1091,15 @@ void Renderer::renderScene() {
         !command.atlasTilingSampling && !command.maskImage && command.blur <= 0 &&
         !appliesSpriteColor && !command.appliesColorMatrix &&
         !command.appliesMeshPostTintOverlay && !standaloneBitmapRegion &&
-        !inlineMatrix && !palette && !derived && !block && !compact;
+        !inlineMatrix && !paletteTable && !derivedImage && !block && !compact;
+    if (diagnostics_ && command.primitive == RenderCommand::Primitive::sprite) {
+      if (multiTextureSprite) {
+        if (derived) ++stats_.spriteBatchPreparedAccepted;
+      } else if (paletteTable || derivedImage || block || compact) ++stats_.spriteBatchPreparedExcluded;
+      else if (appliesSpriteColor || command.appliesColorMatrix || command.appliesMeshPostTintOverlay ||
+          inlineMatrix || command.maskImage || command.blur > 0) ++stats_.spriteBatchEffectExcluded;
+      else ++stats_.spriteBatchSamplingExcluded;
+    }
     const std::array<float, 72> vertices = {
       vertex0[0], vertex0[1], uv0[0], uv0[1], color[0], color[1], color[2], color[3], sampleBounds[0], sampleBounds[1], sampleBounds[2], sampleBounds[3],
       vertex1[0], vertex1[1], uv1[0], uv1[1], color[0], color[1], color[2], color[3], sampleBounds[0], sampleBounds[1], sampleBounds[2], sampleBounds[3],
@@ -1102,7 +1114,14 @@ void Renderer::renderScene() {
     const std::array<int, 4>& operationClip =
         inlineMatrix ? inlineFilterClip[commandIndex] :
                                            command.clip;
-    const bool operationStateMatches = !operations.empty() &&
+    const bool multiTextureStateMatches = multiTextureSprite && !operations.empty() &&
+        operations.back().multiTextureSprite &&
+        operations.back().blendMode == command.blendMode &&
+        operations.back().pixiSpritePacking == command.pixiSpritePacking &&
+        operations.back().spriteWorldVertices == worldVertices &&
+        operations.back().clipped == operationClipped &&
+        (!operationClipped || operations.back().clip == operationClip);
+    const bool operationStateMatches = multiTextureStateMatches || (!operations.empty() &&
         operations.back().paletteTable == paletteTable &&
         operations.back().paletteBlocks == paletteBlocks && operations.back().paletteResidual == paletteResidual &&
         !block && !operations.back().block && !compact && !operations.back().compact &&
@@ -1136,21 +1155,31 @@ void Renderer::renderScene() {
         operations.back().inlineMatrix == inlineMatrix &&
         operations.back().primitive == command.primitive &&
         operations.back().clipped == operationClipped &&
-        (!operationClipped || operations.back().clip == operationClip);
+        (!operationClipped || operations.back().clip == operationClip));
     std::uint8_t multiTextureSlot = 0;
     bool canAppendTexture = false;
-    if (operationStateMatches && multiTextureSprite &&
-        operations.back().multiTextureSprite) {
-      while (multiTextureSlot < operations.back().textureCount &&
-          operations.back().textures[multiTextureSlot] != texture) {
+    bool samplingConflict = false;
+    if (multiTextureStateMatches) {
+      const auto& previous = operations.back();
+      for (std::uint8_t slot = 0; slot < previous.textureCount; ++slot)
+        if (previous.textures[slot] == texture && previous.textureNearest[slot] != command.nearest)
+          samplingConflict = true;
+      while (multiTextureSlot < previous.textureCount &&
+          previous.textures[multiTextureSlot] != texture) {
         ++multiTextureSlot;
       }
-      canAppendTexture = multiTextureSlot < operations.back().textureCount ||
-          operations.back().textureCount < operations.back().textures.size();
+      canAppendTexture = !samplingConflict && (multiTextureSlot < previous.textureCount ||
+          previous.textureCount < previous.textures.size());
     }
     const bool textureChangeBatched = operationStateMatches && canAppendTexture &&
         operations.back().lastTexture != texture;
-    if (!operationStateMatches ||
+    if (diagnostics_ && multiTextureSprite && !operations.empty()) {
+      if (!multiTextureStateMatches) ++stats_.spriteBatchStateBreaks;
+      else if (samplingConflict) ++stats_.spriteBatchSamplingBreaks;
+      else if (!canAppendTexture) ++stats_.spriteBatchSlotBreaks;
+    }
+    if (!operationStateMatches || samplingConflict ||
+        (multiTextureStateMatches && !canAppendTexture) ||
         (operations.back().texture != texture && !canAppendTexture)) {
       operations.push_back({0, texture, command.blendMode,
         command.repeat,
@@ -1163,6 +1192,7 @@ void Renderer::renderScene() {
       operations.back().standaloneBitmapRegion = standaloneBitmapRegion;
       operations.back().multiTextureSprite = multiTextureSprite;
       operations.back().textures[0] = texture;
+      operations.back().textureNearest[0] = command.nearest;
       operations.back().textureCount = 1;
       operations.back().lastTexture = texture;
       operations.back().spriteWorldVertices = worldVertices;
@@ -1202,18 +1232,20 @@ void Renderer::renderScene() {
     }
     auto& operation = operations.back();
     if (operation.multiTextureSprite) {
+      operation.mixedPremultiplication |= operation.premultipliedSpriteTexture != texturePremultiplied;
       multiTextureSlot = 0;
       while (multiTextureSlot < operation.textureCount &&
           operation.textures[multiTextureSlot] != texture) {
         ++multiTextureSlot;
       }
       if (multiTextureSlot == operation.textureCount) {
-        operation.textures[operation.textureCount++] = texture;
+        operation.textures[operation.textureCount] = texture;
+        operation.textureNearest[operation.textureCount++] = command.nearest;
       }
       const auto vertexStart = vertices_.size() - 72U;
       for (std::size_t vertex = 0; vertex < 6; ++vertex) {
         vertices_[vertexStart + vertex * 12U + 8U] = static_cast<float>(multiTextureSlot);
-        vertices_[vertexStart + vertex * 12U + 9U] = 0;
+        vertices_[vertexStart + vertex * 12U + 9U] = texturePremultiplied ? 1.0F : 0.0F;
         vertices_[vertexStart + vertex * 12U + 10U] = 0;
         vertices_[vertexStart + vertex * 12U + 11U] = 0;
       }
@@ -1222,6 +1254,9 @@ void Renderer::renderScene() {
     if (textureChangeBatched && diagnostics_) ++stats_.spriteTextureChangesBatched;
   }
 
+  const auto drawingStarted = diagnostics_ ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+  if (diagnostics_) stats_.renderPreparationMs +=
+    std::chrono::duration<double, std::milli>(drawingStarted - preparationStarted).count();
   if (!vertices_.empty()) {
     glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer_);
     glBufferData(GL_ARRAY_BUFFER,
@@ -2304,7 +2339,7 @@ void Renderer::renderScene() {
     const bool directSprite = directEligible && !operation.appliesSpriteColor;
     const bool directSpriteColor = directEligible && !operation.paletteTable && operation.appliesSpriteColor;
     const bool simpleSprite = unfilteredSprite && !directSprite;
-    if (operation.multiTextureSprite && operation.textureCount > 1) {
+    if (operation.multiTextureSprite && (operation.textureCount > 1 || operation.mixedPremultiplication)) {
       ensurePixiPrograms();
       const auto& program = multiTextureSprite_;
       if (activeProgram != program.program) {
@@ -2317,19 +2352,21 @@ void Renderer::renderScene() {
       glUniform1i(program.targetYDown, targetYDown);
       glUniform1i(program.vertices, operation.spriteWorldVertices);
       glUniform1i(program.packing, operation.pixiSpritePacking);
-      glUniform1i(program.premultiplied, operation.premultipliedSpriteTexture);
       for (std::size_t slot = 0; slot < program.images.size(); ++slot) {
         const auto texture = operation.textures[
           std::min<std::size_t>(slot, operation.textureCount - 1)];
         glActiveTexture(GL_TEXTURE0 + static_cast<GLenum>(slot));
         glBindTexture(GL_TEXTURE_2D, texture);
+        if (diagnostics_) ++stats_.spriteBatchTextureBindings;
+        const bool slotNearest = operation.textureNearest[
+          std::min<std::size_t>(slot, operation.textureCount - 1)];
         const auto nearest = textureNearestState_.find(texture);
-        if (nearest == textureNearestState_.end() || nearest->second != operation.nearest) {
-          textureNearestState_[texture] = operation.nearest;
+        if (nearest == textureNearestState_.end() || nearest->second != slotNearest) {
+          textureNearestState_[texture] = slotNearest;
           glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
-            operation.nearest ? GL_NEAREST : GL_LINEAR);
+            slotNearest ? GL_NEAREST : GL_LINEAR);
           glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER,
-            operation.nearest ? GL_NEAREST : GL_LINEAR);
+            slotNearest ? GL_NEAREST : GL_LINEAR);
         }
         const auto repeat = textureRepeatState_.find(texture);
         if (repeat == textureRepeatState_.end() || repeat->second) {
@@ -2507,6 +2544,8 @@ void Renderer::renderScene() {
     }
   }
   if (scissorActive) glDisable(GL_SCISSOR_TEST);
+  if (diagnostics_) stats_.renderDrawingMs +=
+    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - drawingStarted).count();
   applyBlendMode(BlendMode::normal);
   if (diagnostics_) stats_.commands += frame_.commands.size();
   if (!offscreenRender_ && !filterIntermediateUsed_) {

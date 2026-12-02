@@ -614,6 +614,19 @@ napi_value rendererStats(napi_env env, napi_callback_info) try {
   check(env, napi_set_named_property(env, result, "spriteTextureChangesBatched",
     number(env, static_cast<double>(stats.spriteTextureChangesBatched))),
     "cannot set renderer batched sprite texture changes");
+  for (const auto& [name, value] : std::array{
+      std::pair{"spriteBatchPreparedAccepted", double(stats.spriteBatchPreparedAccepted)},
+      std::pair{"spriteBatchPreparedExcluded", double(stats.spriteBatchPreparedExcluded)},
+      std::pair{"spriteBatchEffectExcluded", double(stats.spriteBatchEffectExcluded)},
+      std::pair{"spriteBatchSamplingExcluded", double(stats.spriteBatchSamplingExcluded)},
+      std::pair{"spriteBatchSlotBreaks", double(stats.spriteBatchSlotBreaks)},
+      std::pair{"spriteBatchSamplingBreaks", double(stats.spriteBatchSamplingBreaks)},
+      std::pair{"spriteBatchStateBreaks", double(stats.spriteBatchStateBreaks)},
+      std::pair{"spriteBatchTextureBindings", double(stats.spriteBatchTextureBindings)},
+      std::pair{"renderPreparationMs", stats.renderPreparationMs},
+      std::pair{"renderDrawingMs", stats.renderDrawingMs}}) {
+    check(env, napi_set_named_property(env, result, name, number(env, value)), "cannot set sprite batching stats");
+  }
   check(env, napi_set_named_property(env, result, "effectSpriteDrawCalls",
     number(env, static_cast<double>(stats.effectSpriteDrawCalls))),
     "cannot set renderer effect sprite draws");
