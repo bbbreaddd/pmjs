@@ -33,7 +33,10 @@ try {
     sourceIdentity: native.assets.sourceIdentity('source.png') }]);
   const prepared = await native.images.loadAsync('source.png');
   native.beginFrame();
+  const cacheBefore = native.images.memory(0).preparedRegionCacheBytes;
   assert.equal(native.images.prepareGrayFrames(prepared.handle, [[0, 0, 8, 8], [8, 8, 8, 8]], -17), 2);
+  assert.equal(native.images.memory(0).preparedRegionCacheBytes - cacheBefore, 2 * 8 * 8 * 2,
+    'grayscale variants account for two stored channels per pixel');
   const builds = native.images.memory(0).preparedColorFrameBuilds;
   assert.equal(native.images.prepareGrayFrames(prepared.handle, [[0, 0, 8, 8], [8, 8, 8, 8]], -17), 2);
   assert.equal(native.images.memory(0).preparedColorFrameBuilds, builds, 'preparation reuses existing variants');
@@ -81,9 +84,12 @@ try {
     }
     draw(prepared.handle, 0, -17, true, 1, true, true, 1);
     assert.ok(native.images.memory().preparedColorRegions > 0, 'prepared color path activated');
+    draw(prepared.handle, 0, -17, true, 1, true, true, 1);
     const created = native.images.memory().textureCreates;
     draw(prepared.handle, 0, -17, true, 1, true, true, 1);
     assert.equal(native.images.memory().textureCreates, created, 'unchanged grayscale reuses the prepared color frame');
+    draw(prepared.handle, 0, -68, true, 1, true, true, 1);
+    assert.equal(native.images.memory().textureCreates, created, 'a transient offset retains the shader path');
     draw(prepared.handle, 0, -68, true, 1, true, true, 1);
     assert.ok(native.images.memory().textureCreates > created, 'a changed grayscale offset replaces the prepared color frame');
     const left = draw(prepared.handle, 0, -17, true, 1, false, true, 1);

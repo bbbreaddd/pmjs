@@ -888,25 +888,40 @@ void Renderer::renderScene() {
     const bool grayFrame = command.appliesSpriteColor && command.colorTone[3] == 1 &&
       command.colorTone[0] == command.colorTone[1] && command.colorTone[1] == command.colorTone[2] &&
       command.colorTone[0] <= 0 && command.blendColor[3] == 0 && command.standaloneBitmapRegion;
-    const bool derivedSampling = grayFrame || uniformPrepared || !command.nearest ||
+    const bool blendFrame = command.appliesSpriteColor &&
+      command.colorTone == std::array<float,4>{0,0,0,0} && command.blendColor[3] > 0 &&
+      std::all_of(command.blendColor.begin(), command.blendColor.end(),
+        [](float value) { return std::isfinite(value) && value >= 0 && value <= 1; });
+    const bool colorFrame = grayFrame || blendFrame;
+    std::optional<SpriteColorEffect> colorEffect;
+    if (grayFrame) colorEffect = SpriteColorEffect{SpriteColorEffect::Kind::grayscale,
+      {int(std::round(command.colorTone[0] * 255)),0,0,0}};
+    else if (blendFrame) colorEffect = SpriteColorEffect{SpriteColorEffect::Kind::blend,
+      {int(std::round(command.blendColor[0] * 255)), int(std::round(command.blendColor[1] * 255)),
+       int(std::round(command.blendColor[2] * 255)), 255 * int(std::floor(command.blendColor[3] * 256 + .5f)) / 256}};
+    const bool derivedSampling = colorFrame || uniformPrepared || !command.nearest ||
       (command.nearest && exactNearestDimensions);
     const bool frameEligible = command.primitive == RenderCommand::Primitive::sprite &&
       !command.repeat && !command.mipmap && !command.clampedTilingSampling &&
       !command.appliesColorMatrix &&
-      !command.appliesMeshPostTintOverlay && (!command.standaloneBitmapRegion || grayFrame) &&
+      !command.appliesMeshPostTintOverlay && (!command.standaloneBitmapRegion || colorFrame) &&
       command.blur <= 0 && command.maskImage == 0 && command.textureRotation == 0 &&
       // A constant texture needs no UV remapping in the inline effect sampler.
       (inlineMatrix == nullptr || uniformPrepared);
-    const bool derivedEligible = frameEligible && derivedSampling && (!command.appliesSpriteColor || !command.nearest || grayFrame);
+    const bool derivedEligible = frameEligible && derivedSampling && (!command.appliesSpriteColor || !command.nearest || colorFrame);
     const bool wholeSource = logicalInfo && command.source[0] == 0 && command.source[1] == 0 &&
       command.source[2] == logicalInfo->width && command.source[3] == logicalInfo->height;
-    const auto grayOffset = grayFrame ? std::optional<int>{int(std::round(command.colorTone[0] * 255))} : std::nullopt;
-    auto derived = !wholeSource && (!command.nearest || grayFrame) && frameEligible &&
-      ((paletteEligible && images_.hasPaletteStorage(command.image)) ||
+    auto derived = (!wholeSource || colorFrame) && (!command.nearest || colorFrame) && frameEligible &&
+      (colorEffect || (paletteEligible && images_.hasPaletteStorage(command.image)) ||
        images_.hasBlockStorage(command.image)) ? images_.resolveSpriteRegion(command.image,
         command.source[0], command.source[1], command.source[2], command.source[3],
-        grayFrame || (command.pixiSpritePacking && !command.premultipliedSpriteTexture), false, grayOffset) :
+        colorFrame || (command.pixiSpritePacking && !command.premultipliedSpriteTexture), false, colorEffect) :
       std::optional<SpriteImageRegion>{};
+    if (!derived && colorEffect && frameEligible) {
+      derived = images_.resolveSpriteRegion(command.image,
+        command.source[0], command.source[1], command.source[2], command.source[3],
+        command.pixiSpritePacking && !command.premultipliedSpriteTexture, false);
+    }
     auto palette = !derived && paletteEligible ? images_.resolvePaletteImage(command.image,
       command.atlasTilingSampling || (command.pixiSpritePacking && !command.premultipliedSpriteTexture)) :
       std::optional<PaletteImageRegion>{};
@@ -916,8 +931,8 @@ void Renderer::renderScene() {
     if (!palette && !block && !derived && derivedEligible) {
       derived = images_.resolveSpriteRegion(command.image,
         command.source[0], command.source[1], command.source[2], command.source[3],
-        grayFrame || (command.pixiSpritePacking && !command.premultipliedSpriteTexture),
-        !command.nearest && !uniformPrepared && !grayFrame, grayOffset);
+        colorFrame || (command.pixiSpritePacking && !command.premultipliedSpriteTexture),
+        !command.nearest && !uniformPrepared && !colorFrame, colorEffect);
     }
     const bool appliesSpriteColor = command.appliesSpriteColor && !(derived && derived->colorApplied);
     const bool privateColorFrame = derived && derived->colorApplied && derived->source == command.source &&

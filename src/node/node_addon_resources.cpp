@@ -584,6 +584,9 @@ napi_value imageMemory(napi_env env, napi_callback_info info) try {
   setProperty(result, "tileFallbacks", tileFallbacks);
   setProperty(result, "preparedHits", number(env, images.preparedHits()));
   setProperty(result, "preparedRegions", number(env, images.preparedRegions()));
+  setProperty(result, "preparedRegionCacheBytes", number(env, images.preparedRegionCacheBytes()));
+  setProperty(result, "preparedBlendRegions", number(env, images.preparedBlendRegions()));
+  setProperty(result, "preparedBlendFrameBuilds", number(env, images.preparedBlendFrameBuilds()));
   setProperty(result, "preparedColorRegions", number(env, images.preparedColorRegions()));
   setProperty(result, "preparedColorFrameBuilds", number(env, images.preparedColorFrameBuilds()));
   setProperty(result, "preparedMaterializations", number(env, images.preparedMaterializations()));

@@ -109,6 +109,13 @@ struct PreparedTileSet {
   std::vector<PreparedTileSource> sources;
 };
 
+struct SpriteColorEffect {
+  enum class Kind { grayscale, blend };
+  Kind kind;
+  std::array<int, 4> values{};
+  bool prepare = false;
+};
+
 struct SpriteImageRegion {
   ImageInfo image;
   std::array<float, 4> source{}, atlas{};
@@ -286,7 +293,7 @@ class ImageStore {
   std::optional<SpriteImageRegion> resolveSpriteRegion(
       ImageHandle handle, float x, float y, float width, float height,
       bool premultiplied = true, bool requireSafeLinearSampling = false,
-      std::optional<int> grayOffset = std::nullopt);
+      std::optional<SpriteColorEffect> colorEffect = std::nullopt);
   std::size_t prepareGrayFrames(ImageHandle handle,
       const std::vector<std::array<float, 4>>& frames, int offset);
   std::optional<PaletteImageRegion> resolvePaletteImage(ImageHandle handle, bool premultiplied);
@@ -401,6 +408,9 @@ class ImageStore {
   std::uint64_t textureUploadBytes() const { return textureUploadBytes_; }
   std::uint64_t preparedHits() const { return preparedHits_; }
   std::uint64_t preparedRegions() const { return preparedRegions_; }
+  std::size_t preparedRegionCacheBytes() const { return blockRegionCacheBytes_; }
+  std::uint64_t preparedBlendRegions() const { return preparedBlendRegions_; }
+  std::uint64_t preparedBlendFrameBuilds() const { return preparedBlendFrameBuilds_; }
   std::uint64_t preparedColorRegions() const { return preparedColorRegions_; }
   std::uint64_t preparedColorFrameBuilds() const { return preparedColorFrameBuilds_; }
   std::uint64_t preparedMaterializations() const { return preparedMaterializations_; }
@@ -615,7 +625,7 @@ class ImageStore {
     ImageHandle region = 0;
     std::size_t bytes = 0;
   };
-  static constexpr std::size_t maxBlockRegionCacheBytes = 8U * 1024U * 1024U;
+  static constexpr std::size_t maxBlockRegionCacheBytes = 12U * 1024U * 1024U;
   std::vector<BlockRegionEntry> recentBlockRegions_;
   std::size_t blockRegionCacheBytes_ = 0;
   std::unordered_map<std::string, ImageHandle> pathCache_;
@@ -644,6 +654,7 @@ class ImageStore {
   std::uint64_t textureRegionUpdates_ = 0;
   std::uint64_t textureUploadBytes_ = 0;
   std::uint64_t preparedHits_ = 0, preparedRegions_ = 0, preparedMaterializations_ = 0;
+  std::uint64_t effectFrameSerial_ = 0, preparedBlendRegions_ = 0, preparedBlendFrameBuilds_ = 0;
   std::uint64_t preparedColorRegions_ = 0, preparedColorFrameBuilds_ = 0;
   std::shared_ptr<std::atomic<std::uint64_t>> preparedPageDecodes_ =
       std::make_shared<std::atomic<std::uint64_t>>(0);
