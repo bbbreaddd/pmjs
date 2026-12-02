@@ -113,8 +113,12 @@ PMJS.methods.wrap({
         var blend = this._blendColor;
         var hasTone = tone && (tone[0] || tone[1] || tone[2] || tone[3]);
         var hasBlend = blend && blend[3] > 0;
+        var fullGray = tone && tone[3] === 255 && !hasBlend &&
+          tone[0] === tone[1] && tone[1] === tone[2] &&
+          Number.isInteger(tone[0]) && tone[0] >= -255 && tone[0] <= 0 &&
+          !(this._bitmap && this._bitmap.baseTexture && this._bitmap.baseTexture.mipmap);
         if ((hasTone || hasBlend) &&
-            (!hasTone || Object.getPrototypeOf(this) === Sprite.prototype)) {
+            (!hasTone || fullGray || Object.getPrototypeOf(this) === Sprite.prototype)) {
           this._colorTone = neutralTone;
           this._blendColor = neutralBlend;
           try {

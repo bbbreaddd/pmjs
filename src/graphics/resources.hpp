@@ -114,6 +114,7 @@ struct SpriteImageRegion {
   std::array<float, 4> source{}, atlas{};
   int logicalWidth = 0, logicalHeight = 0, halo = 0;
   std::uint32_t paletteTable = 0, paletteBlocks = 0, paletteResidual = 0;
+  bool colorApplied = false;
 };
 
 struct PaletteImageRegion {
@@ -284,7 +285,10 @@ class ImageStore {
   bool hasCpuPixels(ImageHandle handle) const;
   std::optional<SpriteImageRegion> resolveSpriteRegion(
       ImageHandle handle, float x, float y, float width, float height,
-      bool premultiplied = true, bool requireSafeLinearSampling = false);
+      bool premultiplied = true, bool requireSafeLinearSampling = false,
+      std::optional<int> grayOffset = std::nullopt);
+  std::size_t prepareGrayFrames(ImageHandle handle,
+      const std::vector<std::array<float, 4>>& frames, int offset);
   std::optional<PaletteImageRegion> resolvePaletteImage(ImageHandle handle, bool premultiplied);
   bool hasPaletteStorage(ImageHandle handle) const;
   bool hasBlockStorage(ImageHandle handle) const;
@@ -397,6 +401,8 @@ class ImageStore {
   std::uint64_t textureUploadBytes() const { return textureUploadBytes_; }
   std::uint64_t preparedHits() const { return preparedHits_; }
   std::uint64_t preparedRegions() const { return preparedRegions_; }
+  std::uint64_t preparedColorRegions() const { return preparedColorRegions_; }
+  std::uint64_t preparedColorFrameBuilds() const { return preparedColorFrameBuilds_; }
   std::uint64_t preparedMaterializations() const { return preparedMaterializations_; }
   std::uint64_t preparedPageDecodes() const { return preparedPageDecodes_->load(std::memory_order_relaxed); }
   std::uint64_t preparedSharedPageHits() const;
@@ -638,6 +644,7 @@ class ImageStore {
   std::uint64_t textureRegionUpdates_ = 0;
   std::uint64_t textureUploadBytes_ = 0;
   std::uint64_t preparedHits_ = 0, preparedRegions_ = 0, preparedMaterializations_ = 0;
+  std::uint64_t preparedColorRegions_ = 0, preparedColorFrameBuilds_ = 0;
   std::shared_ptr<std::atomic<std::uint64_t>> preparedPageDecodes_ =
       std::make_shared<std::atomic<std::uint64_t>>(0);
   std::uint64_t preparedSharedTextureHits_ = 0;

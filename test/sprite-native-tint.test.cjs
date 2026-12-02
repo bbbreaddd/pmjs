@@ -564,3 +564,38 @@ for (const disabled of [false, true]) {
     assert.equal(optedOut.executeTintCalls, 1);
   });
 }
+
+
+test('fully grayscale subclasses use texel tinting and return to Canvas for other tones', () => {
+  const ctx = setupEnvironment();
+  function Sprite_Base(bitmap) { ctx.Sprite.call(this, bitmap); }
+  Sprite_Base.prototype = Object.create(ctx.Sprite.prototype);
+  const sprite = new Sprite_Base(new ctx.Bitmap(32, 32));
+  for (const offset of [0, -17, -68, -255]) {
+    sprite._colorTone = [offset, offset, offset, 255];
+    sprite._refresh();
+    assert.equal(sprite.executeTintCalls, 0);
+    assert.equal(sprite.texture.baseTexture, sprite._bitmap.baseTexture);
+    assert.deepEqual(sprite._colorTone, [offset, offset, offset, 255]);
+  }
+  for (const tone of [[-17, -17, -17, 254], [-17, -16, -17, 255], [-17.5, -17.5, -17.5, 255]]) {
+    const before = sprite.executeTintCalls;
+    sprite._colorTone = tone;
+    sprite._refresh();
+    assert.equal(sprite.executeTintCalls, before + 1);
+    assert.equal(sprite.texture.baseTexture, sprite._tintTexture);
+  }
+  sprite._colorTone = [-17, -17, -17, 255];
+  sprite._blendColor = [255, 128, 128, 128];
+  const before = sprite.executeTintCalls;
+  sprite._refresh();
+  assert.equal(sprite.executeTintCalls, before + 1);
+  sprite._blendColor = [0, 0, 0, 0];
+  sprite._bitmap.baseTexture.mipmap = true;
+  sprite._refresh();
+  assert.equal(sprite.executeTintCalls, before + 2);
+  sprite._bitmap.baseTexture.mipmap = false;
+  sprite._pmjsNativeSpriteTint = false;
+  sprite._refresh();
+  assert.equal(sprite.executeTintCalls, before + 3);
+});

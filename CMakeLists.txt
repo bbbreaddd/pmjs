@@ -572,6 +572,7 @@ if(BUILD_TESTING)
     node-prepared-palette-metadata
     node-preparation-install
     node-sprite-byte-precision
+    node-sprite-gray-tone
     node-pixi4-clear
     node-window-layer-clears
     node-mask-pixels

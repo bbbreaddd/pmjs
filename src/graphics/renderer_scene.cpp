@@ -501,6 +501,12 @@ bool Renderer::queueScene(std::uint32_t version, const std::uint32_t* metadata,
                   frame_.commands.back().colorTone.begin());
       std::copy_n(values + valueOffset + 37, 4,
                   frame_.commands.back().blendColor.begin());
+      const auto& tone = frame_.commands.back().colorTone;
+      const auto& blend = frame_.commands.back().blendColor;
+      if (tone[3] == 1 && tone[0] == tone[1] && tone[1] == tone[2] &&
+          tone[0] <= 0 && blend[3] == 0) {
+        frame_.commands.back().standaloneBitmapRegion = true;
+      }
       if (frame_.commands.back().colorTone[3] < 0 ||
           frame_.commands.back().colorTone[3] > 1 ||
           frame_.commands.back().blendColor[3] < 0 ||

@@ -885,23 +885,27 @@ void Renderer::renderScene() {
     const bool exactNearestDimensions = logicalInfo && logicalInfo->width > 0 &&
       logicalInfo->height > 0 && (logicalInfo->width & (logicalInfo->width - 1)) == 0 &&
       (logicalInfo->height & (logicalInfo->height - 1)) == 0;
-    const bool derivedSampling = uniformPrepared || !command.nearest ||
+    const bool grayFrame = command.appliesSpriteColor && command.colorTone[3] == 1 &&
+      command.colorTone[0] == command.colorTone[1] && command.colorTone[1] == command.colorTone[2] &&
+      command.colorTone[0] <= 0 && command.blendColor[3] == 0 && command.standaloneBitmapRegion;
+    const bool derivedSampling = grayFrame || uniformPrepared || !command.nearest ||
       (command.nearest && exactNearestDimensions);
     const bool frameEligible = command.primitive == RenderCommand::Primitive::sprite &&
       !command.repeat && !command.mipmap && !command.clampedTilingSampling &&
       !command.appliesColorMatrix &&
-      !command.appliesMeshPostTintOverlay && !command.standaloneBitmapRegion &&
+      !command.appliesMeshPostTintOverlay && (!command.standaloneBitmapRegion || grayFrame) &&
       command.blur <= 0 && command.maskImage == 0 && command.textureRotation == 0 &&
       // A constant texture needs no UV remapping in the inline effect sampler.
       (inlineMatrix == nullptr || uniformPrepared);
-    const bool derivedEligible = frameEligible && derivedSampling && (!command.appliesSpriteColor || !command.nearest);
+    const bool derivedEligible = frameEligible && derivedSampling && (!command.appliesSpriteColor || !command.nearest || grayFrame);
     const bool wholeSource = logicalInfo && command.source[0] == 0 && command.source[1] == 0 &&
       command.source[2] == logicalInfo->width && command.source[3] == logicalInfo->height;
-    auto derived = !wholeSource && !command.nearest && frameEligible &&
+    const auto grayOffset = grayFrame ? std::optional<int>{int(std::round(command.colorTone[0] * 255))} : std::nullopt;
+    auto derived = !wholeSource && (!command.nearest || grayFrame) && frameEligible &&
       ((paletteEligible && images_.hasPaletteStorage(command.image)) ||
        images_.hasBlockStorage(command.image)) ? images_.resolveSpriteRegion(command.image,
         command.source[0], command.source[1], command.source[2], command.source[3],
-        command.pixiSpritePacking && !command.premultipliedSpriteTexture) :
+        grayFrame || (command.pixiSpritePacking && !command.premultipliedSpriteTexture), false, grayOffset) :
       std::optional<SpriteImageRegion>{};
     auto palette = !derived && paletteEligible ? images_.resolvePaletteImage(command.image,
       command.atlasTilingSampling || (command.pixiSpritePacking && !command.premultipliedSpriteTexture)) :
@@ -912,9 +916,15 @@ void Renderer::renderScene() {
     if (!palette && !block && !derived && derivedEligible) {
       derived = images_.resolveSpriteRegion(command.image,
         command.source[0], command.source[1], command.source[2], command.source[3],
-        command.pixiSpritePacking && !command.premultipliedSpriteTexture,
-        !command.nearest && !uniformPrepared);
+        grayFrame || (command.pixiSpritePacking && !command.premultipliedSpriteTexture),
+        !command.nearest && !uniformPrepared && !grayFrame, grayOffset);
     }
+    const bool appliesSpriteColor = command.appliesSpriteColor && !(derived && derived->colorApplied);
+    const bool privateColorFrame = derived && derived->colorApplied && derived->source == command.source &&
+      derived->atlas[0] == 0 && derived->atlas[1] == 0 &&
+      derived->atlas[2] == derived->image.width && derived->atlas[3] == derived->image.height;
+    const bool standaloneBitmapRegion = command.standaloneBitmapRegion && !privateColorFrame;
+    const bool derivedImage = derived.has_value() && !privateColorFrame;
     const std::uint32_t paletteTable = palette ? palette->table : derived ? derived->paletteTable : 0U;
     const std::uint32_t paletteBlocks = palette ? palette->blocks : derived ? derived->paletteBlocks : 0U,
       paletteResidual = palette ? palette->residual : derived ? derived->paletteResidual : 0U;
@@ -922,8 +932,8 @@ void Renderer::renderScene() {
       command.primitive == RenderCommand::Primitive::sprite &&
       command.source[2] > 0 && localWidth > 0 && localHeight > 0 &&
       !command.repeat && !command.mipmap && !command.clampedTilingSampling &&
-      !command.appliesColorMatrix && !command.appliesSpriteColor &&
-      !command.appliesMeshPostTintOverlay && !command.standaloneBitmapRegion &&
+      !command.appliesColorMatrix && !appliesSpriteColor &&
+      !command.appliesMeshPostTintOverlay && !standaloneBitmapRegion &&
       command.blur <= 0 && command.maskImage == 0 && command.textureRotation == 0 &&
       inlineMatrix == nullptr &&
       sceneProjection_ == std::array<float, 6>{1, 0, 0, 1, 0, 0} &&
@@ -939,8 +949,8 @@ void Renderer::renderScene() {
         command.mipmap ? "mipmaps" : command.repeat ? "repetition" :
         command.maskImage ? "mask" : command.blur > 0 ? "blur" :
         command.textureRotation ? "texture-rotation" :
-        command.appliesColorMatrix || command.appliesSpriteColor ||
-          command.appliesMeshPostTintOverlay || command.standaloneBitmapRegion ||
+        command.appliesColorMatrix || appliesSpriteColor ||
+          command.appliesMeshPostTintOverlay || standaloneBitmapRegion ||
           inlineMatrix ? "effects-or-sampler" :
         !derivedSampling ? (command.nearest ? "non-power-of-two-sampling" : "linear-sampling") :
         "unsupported-crop";
@@ -961,13 +971,13 @@ void Renderer::renderScene() {
          command.primitive == RenderCommand::Primitive::tilingSprite) &&
         command.blendMode == BlendMode::normal && preparingFilterDepth == 0 &&
         inlineMatrix == nullptr && command.blur <= 0 &&
-        command.maskImage == 0 && !command.appliesSpriteColor &&
-        !command.standaloneBitmapRegion && !command.appliesMeshPostTintOverlay) {
+        command.maskImage == 0 && !appliesSpriteColor &&
+        !standaloneBitmapRegion && !command.appliesMeshPostTintOverlay) {
       continue;
     }
-    const float textureWidth = (block || derived || compact) && logicalInfo ? static_cast<float>(logicalInfo->width) :
+    const float textureWidth = privateColorFrame ? derived->image.width : (block || derived || compact) && logicalInfo ? static_cast<float>(logicalInfo->width) :
       info ? static_cast<float>(info->width) : 1.0F;
-    const float textureHeight = (block || derived || compact) && logicalInfo ? static_cast<float>(logicalInfo->height) :
+    const float textureHeight = privateColorFrame ? derived->image.height : (block || derived || compact) && logicalInfo ? static_cast<float>(logicalInfo->height) :
       info ? static_cast<float>(info->height) : 1.0F;
     std::array<float, 4> derivedUvTransform{}, derivedSampleBounds{};
     std::array<float, 2> derivedAtlasOffset{};
@@ -1002,12 +1012,12 @@ void Renderer::renderScene() {
     std::array<std::array<float, 2>, 4> sourceCorners = {
       std::array<float, 2>{u0, v0}, {u1, v0}, {u1, v1}, {u0, v1}
     };
-    if (command.standaloneBitmapRegion) {
+    if (standaloneBitmapRegion || privateColorFrame) {
       sourceCorners = {{{0, 0}, {1, 0}, {1, 1}, {0, 1}}};
     }
     // GPU Bitmap views replace private textures; their storage atlas must not
     // introduce the atlas-wide uint16 UV rounding of an authored spritesheet.
-    if (command.pixiSpritePacking && !command.standaloneBitmapRegion && !command.floatSpriteUv) {
+    if (command.pixiSpritePacking && !standaloneBitmapRegion && !privateColorFrame && !command.floatSpriteUv) {
       const float packedU0 = packSpriteUv(double(command.source[0]) / textureWidth);
       const float packedV0 = packSpriteUv(double(command.source[1]) / textureHeight);
       const float packedU1 = packSpriteUv((double(command.source[0]) + command.source[2]) / textureWidth);
@@ -1053,15 +1063,15 @@ void Renderer::renderScene() {
     const auto vertex3 = project(p3);
     // Unblurred bitmap regions use the existing clamp attribute for texel bounds.
     // A flat shader input preserves each quad's frame while adjacent views batch.
-    const bool vertexBitmapFrame = command.standaloneBitmapRegion && command.blur <= 0 && !command.appliesSpriteColor;
+    const bool vertexBitmapFrame = standaloneBitmapRegion && command.blur <= 0 && !appliesSpriteColor;
     const auto sampleBounds = vertexBitmapFrame ? std::array<float, 4>{
       command.source[0], command.source[1], command.source[0] + command.source[2] - 1,
       command.source[1] + command.source[3] - 1} : std::array<float, 4>{u0, v0, u1, v1};
     const bool multiTextureSprite = command.primitive == RenderCommand::Primitive::sprite &&
         !command.repeat && !command.mipmap && !command.clampedTilingSampling &&
         !command.atlasTilingSampling && !command.maskImage && command.blur <= 0 &&
-        !command.appliesSpriteColor && !command.appliesColorMatrix &&
-        !command.appliesMeshPostTintOverlay && !command.standaloneBitmapRegion &&
+        !appliesSpriteColor && !command.appliesColorMatrix &&
+        !command.appliesMeshPostTintOverlay && !standaloneBitmapRegion &&
         !inlineMatrix && !palette && !derived && !block && !compact;
     const std::array<float, 72> vertices = {
       vertex0[0], vertex0[1], uv0[0], uv0[1], color[0], color[1], color[2], color[3], sampleBounds[0], sampleBounds[1], sampleBounds[2], sampleBounds[3],
@@ -1082,7 +1092,7 @@ void Renderer::renderScene() {
         operations.back().paletteBlocks == paletteBlocks && operations.back().paletteResidual == paletteResidual &&
         !block && !operations.back().block && !compact && !operations.back().compact &&
         operations.back().tileLayer == 0 &&
-        operations.back().derivedImage == derived.has_value() &&
+        operations.back().derivedImage == derivedImage &&
         operations.back().derivedUvTransform == derivedUvTransform &&
         operations.back().derivedSampleBounds == derivedSampleBounds &&
         operations.back().derivedAtlasOffset == derivedAtlasOffset &&
@@ -1098,13 +1108,13 @@ void Renderer::renderScene() {
         operations.back().blur == command.blur &&
         operations.back().maskImage == command.maskImage &&
         operations.back().maskTransform == command.maskTransform &&
-        operations.back().appliesSpriteColor == command.appliesSpriteColor &&
+        operations.back().appliesSpriteColor == appliesSpriteColor &&
         operations.back().pixiSpritePacking == command.pixiSpritePacking &&
-        operations.back().standaloneBitmapRegion == command.standaloneBitmapRegion &&
+        operations.back().standaloneBitmapRegion == standaloneBitmapRegion &&
         operations.back().multiTextureSprite == multiTextureSprite &&
         operations.back().spriteWorldVertices == worldVertices &&
         operations.back().premultipliedSpriteTexture == texturePremultiplied &&
-        !((command.appliesSpriteColor || command.standaloneBitmapRegion) && !vertexBitmapFrame &&
+        !((appliesSpriteColor || standaloneBitmapRegion) && !vertexBitmapFrame &&
           operations.back().spriteFrame != command.source) &&
         operations.back().colorTone == command.colorTone &&
         operations.back().blendColor == command.blendColor &&
@@ -1133,9 +1143,9 @@ void Renderer::renderScene() {
         static_cast<GLsizei>(vertices_.size() / 12U - 6U), 6, nullptr,
         operationClip, operationClipped, textureWidth, textureHeight,
         command.blur, command.maskImage, command.maskTransform});
-      operations.back().appliesSpriteColor = command.appliesSpriteColor;
+      operations.back().appliesSpriteColor = appliesSpriteColor;
       operations.back().pixiSpritePacking = command.pixiSpritePacking;
-      operations.back().standaloneBitmapRegion = command.standaloneBitmapRegion;
+      operations.back().standaloneBitmapRegion = standaloneBitmapRegion;
       operations.back().multiTextureSprite = multiTextureSprite;
       operations.back().textures[0] = texture;
       operations.back().textureCount = 1;
@@ -1153,7 +1163,7 @@ void Renderer::renderScene() {
       operations.back().blendColor = command.blendColor;
       operations.back().inlineMatrix = inlineMatrix;
       operations.back().primitive = command.primitive;
-      operations.back().derivedImage = derived.has_value();
+      operations.back().derivedImage = derivedImage;
       operations.back().derivedUvTransform = derivedUvTransform;
       operations.back().derivedSampleBounds = derivedSampleBounds;
       operations.back().derivedAtlasOffset = derivedAtlasOffset;
@@ -2326,11 +2336,15 @@ void Renderer::renderScene() {
       !operation.appliesSpriteColor && operation.premultipliedSpriteTexture &&
       !operation.derivedImage && !operation.paletteTable && !operation.block &&
       !operation.maskImage && !operation.inlineMatrix;
+    const bool graySprite = operation.appliesSpriteColor && operation.colorTone[3] == 1 &&
+      operation.colorTone[0] == operation.colorTone[1] && operation.colorTone[1] == operation.colorTone[2] &&
+      operation.colorTone[0] <= 0 && operation.blendColor[3] == 0 && operation.blur <= 0 &&
+      !operation.maskImage && !operation.inlineMatrix && !operation.block;
     const bool matrixSprite = operation.inlineMatrix && operation.blur <= 0 && !operation.maskImage &&
       !operation.appliesSpriteColor && !operation.standaloneBitmapRegion &&
       !operation.derivedImage && !operation.paletteTable && !operation.block;
     if (matrixSprite) ++stats_.colorMatrixSpriteDrawCalls;
-    const auto& spriteEffect = matrixSprite ? matrixSprite_ : directSprite ? directSprite_ :
+    const auto& spriteEffect = matrixSprite ? matrixSprite_ : graySprite ? graySprite_ : directSprite ? directSprite_ :
       directSpriteColor ? directSpriteColor_ :
       plainRegion ? plainBitmapRegion_ :
       operation.standaloneBitmapRegion && operation.blur <= 0 &&

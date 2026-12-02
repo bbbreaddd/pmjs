@@ -584,6 +584,8 @@ napi_value imageMemory(napi_env env, napi_callback_info info) try {
   setProperty(result, "tileFallbacks", tileFallbacks);
   setProperty(result, "preparedHits", number(env, images.preparedHits()));
   setProperty(result, "preparedRegions", number(env, images.preparedRegions()));
+  setProperty(result, "preparedColorRegions", number(env, images.preparedColorRegions()));
+  setProperty(result, "preparedColorFrameBuilds", number(env, images.preparedColorFrameBuilds()));
   setProperty(result, "preparedMaterializations", number(env, images.preparedMaterializations()));
   setProperty(result, "sceneryFullFallbacks", number(env, images.sceneryFullFallbacks()));
   setProperty(result, "preparedPageDecodes", number(env, images.preparedPageDecodes()));
@@ -722,6 +724,41 @@ napi_value exportResidentImage(napi_env env, napi_callback_info info) try {
   return result;
 } catch (const std::exception& error) { return throwException(env, error); }
 
+napi_value prepareGrayFrames(napi_env env, napi_callback_info info) try {
+  const auto args = arguments(env, info, 3);
+  if (args.size() != 3) throw std::invalid_argument("prepareGrayFrames requires image, rectangles and offset");
+  bool array = false;
+  check(env, napi_is_array(env, args[1], &array), "cannot inspect grayscale frames");
+  if (!array) throw std::invalid_argument("grayscale frames must be an array");
+  std::uint32_t count = 0;
+  check(env, napi_get_array_length(env, args[1], &count), "cannot read grayscale frame count");
+  if (count > 64) throw std::invalid_argument("too many grayscale frames");
+  std::vector<std::array<float, 4>> frames;
+  for (std::uint32_t i = 0; i < count; ++i) {
+    napi_value entry;
+    check(env, napi_get_element(env, args[1], i, &entry), "cannot read grayscale frame");
+    check(env, napi_is_array(env, entry, &array), "cannot inspect grayscale rectangle");
+    std::uint32_t length = 0;
+    if (!array) throw std::invalid_argument("grayscale rectangle must be an array");
+    check(env, napi_get_array_length(env, entry, &length), "cannot read grayscale rectangle size");
+    if (length != 4) throw std::invalid_argument("grayscale rectangle requires four components");
+    std::array<float, 4> frame;
+    for (std::uint32_t c = 0; c < 4; ++c) {
+      napi_value value;
+      check(env, napi_get_element(env, entry, c, &value), "cannot read grayscale coordinate");
+      const auto coordinate = asNumber(env, value);
+      if (!std::isfinite(coordinate) || std::floor(coordinate) != coordinate || coordinate < 0 || coordinate > 16384)
+        throw std::invalid_argument("invalid grayscale frame");
+      frame[c] = static_cast<float>(coordinate);
+    }
+    frames.push_back(frame);
+  }
+  const auto offset = asNumber(env, args[2]);
+  if (!std::isfinite(offset) || std::floor(offset) != offset || offset < -255 || offset > 0)
+    throw std::invalid_argument("invalid grayscale offset");
+  return number(env, host(env).images.prepareGrayFrames(asUint32(env, args[0]), frames, static_cast<int>(offset)));
+} catch (const std::exception& error) { return throwException(env, error); }
+
 void registerResourceBindings(napi_env env, napi_value exports) {
   napi_value images = moduleObject(env);
   method(env, images, "load", loadImage);
@@ -737,6 +774,7 @@ void registerResourceBindings(napi_env env, napi_value exports) {
   method(env, images, "unpin", unpinImage);
   method(env, images, "touch", touchImage);
   method(env, images, "memory", imageMemory);
+  method(env, images, "prepareGrayFrames", prepareGrayFrames);
   method(env, images, "pendingDecodeJobs", pendingDecodeJobs);
   method(env, images, "releaseCpuCaches", releaseCpuCaches);
   method(env, images, "exportResident", exportResidentImage);

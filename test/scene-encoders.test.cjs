@@ -2652,6 +2652,22 @@ test('picture renderer sprites keep floating-point texture coordinates', () => {
     [0, 131072, 131072]);
 });
 
+test('grayscale preparation resolves the current texture source without changing it', () => {
+  const { sandbox } = makeHarness();
+  let current = { handle: 41 }, calls = [];
+  const source = { _pmjsNativeTextureSource() { return current; } };
+  const texture = { baseTexture: { source } }, frames = [[0, 0, 8, 8]];
+  sandbox.NativeHost.images = { prepareGrayFrames(...args) { calls.push(args); return 1; } };
+  assert.equal(sandbox.PMJS.pixi4.prepareGrayFrames(texture, frames, -17), 1);
+  assert.equal(calls[0][0], 41);
+  assert.equal(calls[0][1], frames);
+  current = { handle: 42 };
+  sandbox.PMJS.pixi4.prepareGrayFrames(texture, frames, -17);
+  assert.equal(calls[1][0], 42);
+  assert.equal(texture.baseTexture.source, source);
+  assert.equal(sandbox.PMJS.pixi4.prepareGrayFrames(null, frames, -17), 0);
+});
+
 test('float matrix copies preserve live coefficients and general input fallback', () => {
   const {sandbox, sprite} = makeHarness();
   const node = sprite();

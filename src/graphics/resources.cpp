@@ -683,6 +683,7 @@ struct ImageStore::PreparedBacking {
   std::vector<Page> pages;
   std::vector<ImageHandle> cellImages;
   std::vector<std::size_t> recentCells;
+  std::vector<int> grayOffsets;
   std::size_t gpuBytes = 0;
   std::optional<bool> compactEligible;
   bool compactRealizationFailed = false;
@@ -2735,7 +2736,8 @@ std::optional<ImageInfo> ImageStore::installPreparedLoad(const ImageFileSource& 
   auto sourcePath = source.path();
   auto backing = std::move(load->backing);
   const auto& descriptor = backing->spec->descriptor;
-  backing->cellImages.assign(backing->spec->descriptor.cells.size() + 1, 0);
+  backing->cellImages.assign(2 * backing->spec->descriptor.cells.size() + 1, 0);
+  backing->grayOffsets.assign(backing->spec->descriptor.cells.size(), 1);
   std::size_t index = 0;
   while (index < slots_.size() && slots_[index].live) ++index;
   if (index >= indexMask) return std::nullopt;
@@ -3386,14 +3388,15 @@ std::optional<ImageInfo> ImageStore::preparedPage(Slot& slot, std::size_t index,
 }
 
 std::optional<SpriteImageRegion> ImageStore::resolveSpriteRegion(ImageHandle handle,
-    float x, float y, float width, float height, bool premultiplied, bool requireSafeLinearSampling) {
+    float x, float y, float width, float height, bool premultiplied, bool requireSafeLinearSampling, std::optional<int> grayOffset) {
+  if (grayOffset && (*grayOffset < -255 || *grayOffset > 0 || !premultiplied)) return std::nullopt;
   auto info = inspect(handle);
   if (!info || width <= 0 || height <= 0 || !std::isfinite(x) || !std::isfinite(y) ||
       !std::isfinite(width) || !std::isfinite(height) || x < 0 || y < 0 ||
       x + width > info->width || y + height > info->height) return std::nullopt;
   auto& slot = slots_[(handle & indexMask) - 1U];
   if (slot.tiles) {
-    if (requireSafeLinearSampling) return std::nullopt;
+    if (grayOffset || requireSafeLinearSampling) return std::nullopt;
     return resolveTileRegion(slot, x, y, width, height, premultiplied);
   }
   if (!slot.prepared) return std::nullopt;
@@ -3403,6 +3406,7 @@ std::optional<SpriteImageRegion> ImageStore::resolveSpriteRegion(ImageHandle han
   if (!framePages && !blockBacked && backing.requiresSourceSampling()) return std::nullopt;
   if (blockBacked && backing.spec->descriptor.cells.empty()) return std::nullopt;
   if (backing.spec->descriptor.uniform) {
+    if (grayOffset) return std::nullopt;
     auto& image = backing.cellImages.back();
     if (!image) {
       auto created = createRgba(1, 1, backing.spec->descriptor.uniform->data());
@@ -3423,7 +3427,7 @@ std::optional<SpriteImageRegion> ImageStore::resolveSpriteRegion(ImageHandle han
     const auto& cell = backing.spec->descriptor.cells[i]; const auto& r = cell.rect;
     if (x < r[0] || y < r[1] || x + width > r[0] + r[2] || y + height > r[1] + r[3]) continue;
     const bool zero = std::all_of(cell.fill.begin(), cell.fill.end(), [](std::uint8_t v) { return v == 0; });
-    if (zero && (!cell.crop[2] || !cell.crop[3]) && !backing.spec->descriptor.framePages) {
+    if (!grayOffset && zero && (!cell.crop[2] || !cell.crop[3]) && !backing.spec->descriptor.framePages) {
       auto& image = backing.cellImages.back();
       if (!image) {
         static constexpr std::array<std::uint8_t, 4> transparent{0, 0, 0, 0};
@@ -3436,7 +3440,7 @@ std::optional<SpriteImageRegion> ImageStore::resolveSpriteRegion(ImageHandle han
       ++preparedRegions_;
       return SpriteImageRegion{*physical, {x,y,width,height}, {0,0,1,1}, info->width, info->height};
     }
-    if (zero && cell.crop[2] && cell.crop[3] && !backing.spec->descriptor.framePages) {
+    if (!grayOffset && zero && cell.crop[2] && cell.crop[3] && !backing.spec->descriptor.framePages) {
       auto physical = preparedPage(slot, cell.page, premultiplied);
       if (!physical) return std::nullopt;
       ++preparedRegions_;
@@ -3449,13 +3453,29 @@ std::optional<SpriteImageRegion> ImageStore::resolveSpriteRegion(ImageHandle han
     if (requireSafeLinearSampling) return std::nullopt;
     if (blockBacked && backing.spec->descriptor.cells.size() <= 1 &&
         r[2] == info->width && r[3] == info->height) return std::nullopt;
-    const int halo = backing.spec->descriptor.halo;
+    const int halo = grayOffset ? 0 : backing.spec->descriptor.halo;
     const auto extent = checkedImageExtent(r[2] + 2 * halo, r[3] + 2 * halo);
     if (!extent) return std::nullopt;
-    const bool useGlobalBlockCache = blockBacked && !backing.spec->descriptor.framePages;
+    const auto cacheIndex = i + (grayOffset ? backing.spec->descriptor.cells.size() : 0);
+    if (grayOffset && backing.grayOffsets[i] != *grayOffset) {
+      auto& stale = backing.cellImages[cacheIndex];
+      if (stale) {
+        if (std::find(activePreparedFrames_.begin(), activePreparedFrames_.end(), stale) != activePreparedFrames_.end())
+          return std::nullopt;
+        std::erase_if(recentBlockRegions_, [&](const BlockRegionEntry& entry) {
+          if (entry.region != stale) return false;
+          blockRegionCacheBytes_ -= entry.bytes; return true;
+        });
+        std::erase(backing.recentCells, cacheIndex);
+        release(stale); stale = 0;
+      }
+      backing.grayOffsets[i] = *grayOffset;
+    }
+    const bool useGlobalBlockCache = (grayOffset && extent->rgbaBytes <= maxBlockRegionCacheBytes) ||
+      (blockBacked && !backing.spec->descriptor.framePages);
     if (useGlobalBlockCache && extent->rgbaBytes > maxBlockRegionCacheBytes) return std::nullopt;
     if (useGlobalBlockCache) {
-      auto& image = backing.cellImages[i];
+      auto& image = backing.cellImages[cacheIndex];
       if (!image) {
         while (blockRegionCacheBytes_ + extent->rgbaBytes > maxBlockRegionCacheBytes) {
           auto victim = std::find_if(recentBlockRegions_.begin(), recentBlockRegions_.end(),
@@ -3478,20 +3498,20 @@ std::optional<SpriteImageRegion> ImageStore::resolveSpriteRegion(ImageHandle han
         std::erase_if(recentBlockRegions_, [&](const BlockRegionEntry& entry) {
           return entry.region == image;
         });
-        recentBlockRegions_.push_back({handle, i, image, extent->rgbaBytes});
+        recentBlockRegions_.push_back({handle, cacheIndex, image, extent->rgbaBytes});
       }
     } else if (backing.spec->descriptor.framePages) {
       auto& recent = backing.recentCells;
-      std::erase(recent, i);
+      std::erase(recent, cacheIndex);
       while (recent.size() >= 4) {
         const auto oldest = recent.front();
         release(backing.cellImages[oldest]);
         backing.cellImages[oldest] = 0;
         recent.erase(recent.begin());
       }
-      recent.push_back(i);
+      recent.push_back(cacheIndex);
     }
-    auto& image = backing.cellImages[i];
+    auto& image = backing.cellImages[cacheIndex];
     if (image && !premultiplied) {
       const auto childIdx = (image & indexMask) - 1U;
       if (childIdx < slots_.size() && slots_[childIdx].live && slots_[childIdx].premultiplied) {
@@ -3503,14 +3523,14 @@ std::optional<SpriteImageRegion> ImageStore::resolveSpriteRegion(ImageHandle han
             return false;
           });
         } else if (backing.spec->descriptor.framePages) {
-          std::erase(backing.recentCells, i);
+          std::erase(backing.recentCells, cacheIndex);
         }
         release(image);
         image = 0;
       }
     }
     if (!image) {
-      if (premultiplied && blockBacked && compactSamplingEnabled_) {
+      if (!grayOffset && premultiplied && blockBacked && compactSamplingEnabled_) {
         if (!backing.channelAtlas) realizeSourceTexture(handle);
         if (backing.filteredTileSize == 16 && backing.channelAtlas && backing.channelTable) {
           if (auto gpuFrame = reconstructFilteredTileFrameOnGpu(
@@ -3519,7 +3539,7 @@ std::optional<SpriteImageRegion> ImageStore::resolveSpriteRegion(ImageHandle han
             image = gpuFrame->handle;
             ++pmtxGpuFrameReconstructions_;
             if (useGlobalBlockCache) {
-              recentBlockRegions_.push_back({handle, i, image, extent->rgbaBytes});
+              recentBlockRegions_.push_back({handle, cacheIndex, image, extent->rgbaBytes});
               blockRegionCacheBytes_ += extent->rgbaBytes;
             }
           }
@@ -3545,15 +3565,33 @@ std::optional<SpriteImageRegion> ImageStore::resolveSpriteRegion(ImageHandle han
         for (int column = leftPad + content->width; column < pixels.width; ++column)
           std::copy_n(destination + (leftPad + content->width - 1) * 4, 4, destination + column * 4);
       }
+      if (grayOffset) {
+        for (size_t pixel = 0; pixel < pixels.rgba.size(); pixel += 4) {
+          const unsigned alpha = pixels.rgba[pixel + 3];
+          if (!alpha) continue;
+          const unsigned red = pixels.rgba[pixel], green = pixels.rgba[pixel + 1], blue = pixels.rgba[pixel + 2];
+          const int gray = red == green && green == blue ? int(red + 255 - alpha) :
+            int(std::nearbyint(red * .30f + green * .59f + blue * .11f + float(255 - alpha)));
+          const unsigned color = std::clamp(gray + *grayOffset, 0, 255);
+          const auto value = static_cast<uint8_t>((color * alpha + 127) / 255);
+          pixels.rgba[pixel] = pixels.rgba[pixel + 1] = pixels.rgba[pixel + 2] = value;
+        }
+      }
+      if (grayOffset) {
+        ++preparedColorFrameBuilds_;
+        const char* diagnostics = std::getenv("PMJS_GRAPHICS_DIAGNOSTICS");
+        if (diagnostics && diagnostics[0] == '1') Log() << "[pmjs-images] gray-frame source=" << slot.sourcePath.string()
+          << " rect=" << r[0] << ',' << r[1] << ',' << r[2] << ',' << r[3] << " offset=" << *grayOffset;
+      }
       auto created = createRgba(pixels.width, pixels.height, pixels.rgba.data(), premultiplied);
       if (!created) return std::nullopt;
       image = created->handle;
       if (useGlobalBlockCache) {
-        recentBlockRegions_.push_back({handle, i, image, extent->rgbaBytes});
+        recentBlockRegions_.push_back({handle, cacheIndex, image, extent->rgbaBytes});
         blockRegionCacheBytes_ += extent->rgbaBytes;
       }
     }
-    if (backing.spec->descriptor.framePages &&
+    if ((backing.spec->descriptor.framePages || grayOffset) &&
         std::find(activePreparedFrames_.begin(), activePreparedFrames_.end(), image) == activePreparedFrames_.end()) {
       beginUse(image);
       activePreparedFrames_.push_back(image);
@@ -3561,12 +3599,34 @@ std::optional<SpriteImageRegion> ImageStore::resolveSpriteRegion(ImageHandle han
     auto physical = premultiplied ? lookupPremultiplied(image) : lookup(image);
     if (!physical) return std::nullopt;
     ++preparedRegions_;
-    return SpriteImageRegion{*physical,
-      {static_cast<float>(r[0]), static_cast<float>(r[1]), static_cast<float>(r[2]), static_cast<float>(r[3])},
-      {static_cast<float>(backing.spec->descriptor.halo),static_cast<float>(backing.spec->descriptor.halo),
-       static_cast<float>(r[2]),static_cast<float>(r[3])}, info->width, info->height, backing.spec->descriptor.halo};
+    SpriteImageRegion region{*physical,
+      {static_cast<float>(r[0]), static_cast<float>(r[1]),
+       static_cast<float>(r[2]), static_cast<float>(r[3])},
+      {static_cast<float>(halo),static_cast<float>(halo),
+       static_cast<float>(r[2]),static_cast<float>(r[3])}, info->width, info->height, halo};
+    region.colorApplied = grayOffset.has_value();
+    if (grayOffset) ++preparedColorRegions_;
+    return region;
   }
   return std::nullopt;
+}
+
+std::size_t ImageStore::prepareGrayFrames(ImageHandle handle,
+    const std::vector<std::array<float, 4>>& frames, int offset) {
+  if (offset < -255 || offset > 0) throw std::invalid_argument("invalid grayscale offset");
+  std::size_t bytes = 0;
+  for (const auto& frame : frames) {
+    if (!std::all_of(frame.begin(), frame.end(), [](float v) { return std::isfinite(v) && std::floor(v) == v; }) ||
+        frame[0] < 0 || frame[1] < 0 || frame[2] <= 0 || frame[3] <= 0 || frame[2] > 16384 || frame[3] > 16384)
+      throw std::invalid_argument("invalid grayscale frame");
+    const auto extent = checkedImageExtent(int(frame[2]), int(frame[3]));
+    if (!extent || extent->rgbaBytes > maxBlockRegionCacheBytes - bytes) return 0;
+    bytes += extent->rgbaBytes;
+  }
+  std::size_t prepared = 0;
+  for (const auto& frame : frames)
+    prepared += resolveSpriteRegion(handle, frame[0], frame[1], frame[2], frame[3], true, false, offset).has_value();
+  return prepared;
 }
 
 void ImageStore::setPreparedPageSplitThresholdBytes(std::size_t bytes) {

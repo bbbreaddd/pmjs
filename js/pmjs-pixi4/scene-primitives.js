@@ -239,6 +239,13 @@ function nativeTextureSource(source) {
 
 PMJS.pixi4.floatMatrixCopies = function() { return nativeFloatMatrixCopies; };
 
+PMJS.pixi4.prepareGrayFrames = function(texture, frames, offset) {
+  var base = texture && texture.baseTexture;
+  var source = base && nativeTextureSource(base.source);
+  if (!source || !NativeHost.images || typeof NativeHost.images.prepareGrayFrames !== 'function') return 0;
+  return NativeHost.images.prepareGrayFrames(source.handle, frames, offset);
+};
+
 function nativeBlankTile() {
   if (nativeBlankTileCanvas) {
     return nativeBlankTileCanvas._ensureNativeCanvas().handle;

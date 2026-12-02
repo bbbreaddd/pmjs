@@ -1528,6 +1528,17 @@ constexpr const char* spriteEffectFragmentSource = R"(#version 300 es
       paletteImage != 0 ? paletteColor((address + vec2(0.5)) / vec2(textureSize(image, 0))) :
       texelFetch(image, ivec2(address), 0);
     highp vec3 premultiplied = texturePremultiplied ? texel.rgb : texel.rgb * texel.a;
+    bool fullGray = spriteColorEnabled && spriteColorTone.a == 1.0 &&
+      spriteColorTone.r == spriteColorTone.g && spriteColorTone.g == spriteColorTone.b &&
+      spriteColorTone.r <= 0.0 && spriteBlendColor.a == 0.0;
+    if (fullGray) {
+      highp ivec3 bytes = ivec3(floor(premultiplied * 255.0 + 0.5));
+      highp int alphaByte = int(floor(texel.a * 255.0 + 0.5));
+      highp int grayByte = int(roundEven(dot(vec3(bytes), vec3(0.30, 0.59, 0.11)) + float(255 - alphaByte)));
+      highp int offsetByte = int(round(spriteColorTone.r * 255.0));
+      highp int colorByte = clamp(grayByte + offsetByte, 0, 255);
+      return vec4(vec3(float((colorByte * alphaByte + 127) / 255) / 255.0), texel.a);
+    }
     if (!spriteColorEnabled || spriteBlendColor.a <= 0.0) return vec4(premultiplied, texel.a);
     highp ivec3 sourceBytes = ivec3(floor(premultiplied * 255.0 + 0.5));
     highp ivec3 blendBytes = ivec3(floor(spriteBlendColor.rgb * 255.0 + 0.5));
@@ -1586,8 +1597,11 @@ constexpr const char* spriteEffectFragmentSource = R"(#version 300 es
     return vec4(sampled.a > 0.0 ? sampled.rgb / sampled.a : vec3(0.0), sampled.a);
   }
   void main() {
-    bool bitmapBlend = spriteColorEnabled && all(equal(spriteColorTone, vec4(0.0))) &&
-      spriteBlendColor.a > 0.0 && blurRadius <= 0.0;
+    bool fullGray = spriteColorEnabled && spriteColorTone.a == 1.0 &&
+      spriteColorTone.r == spriteColorTone.g && spriteColorTone.g == spriteColorTone.b &&
+      spriteColorTone.r <= 0.0 && spriteBlendColor.a == 0.0 && blurRadius <= 0.0;
+    bool bitmapBlend = fullGray || (spriteColorEnabled && all(equal(spriteColorTone, vec4(0.0))) &&
+      spriteBlendColor.a > 0.0 && blurRadius <= 0.0);
     highp vec4 sampleColor;
     bool bitmapSample = bitmapBlend || (standaloneBitmapRegion &&
       !spriteColorEnabled && blurRadius <= 0.0);
@@ -2116,7 +2130,7 @@ inline std::string plainBitmapRegionFragmentSource() {
     "#define PMJS_PLAIN_BITMAP_REGION\n");
   return source;
 }
-inline std::string directSpriteColorFragmentSource() {
+inline std::string directSpriteColorFragmentSource(bool gray = false) {
   std::string source(spriteEffectFragmentSource);
   source.replace(source.find("highp vec4 sampleBlockImage(highp vec2 coordinate);"),
     std::string("highp vec4 sampleBlockImage(highp vec2 coordinate);").size(),
@@ -2129,7 +2143,18 @@ inline std::string directSpriteColorFragmentSource() {
       std::pair{"uniform bool maskEnabled;", "const bool maskEnabled = false;"},
       std::pair{"uniform bool spriteColorEnabled;", "const bool spriteColorEnabled = true;"},
       std::pair{"uniform bool colorMatrixEnabled;", "const bool colorMatrixEnabled = false;"}}) {
+    if (gray && (std::string(replacement.first) == "uniform int paletteImage;" ||
+                 std::string(replacement.first) == "uniform bool derivedImage;")) continue;
     source.replace(source.find(replacement.first), std::string(replacement.first).size(), replacement.second);
+  }
+  if (gray) {
+    const std::string standalone = "const bool standaloneBitmapRegion = false;";
+    source.replace(source.find(standalone), standalone.size(), "const bool standaloneBitmapRegion = true;");
+    for (auto position = source.find("    bool fullGray ="); position != std::string::npos;
+         position = source.find("    bool fullGray =", position + 1)) {
+      const auto end = source.find(';', position);
+      source.replace(position, end - position + 1, "    const bool fullGray = true;");
+    }
   }
   source.insert(source.find("uniform bool nearestSampling;"), "const bool blockImage = false;\n");
   return source;

@@ -605,7 +605,7 @@ class Renderer {
     int matrixAlpha = -1;
   };
   SpriteEffectProgram spriteEffect_, bitmapRegion_, directSprite_, directSpriteColor_;
-  SpriteEffectProgram plainBitmapRegion_, matrixSprite_;
+  SpriteEffectProgram plainBitmapRegion_, graySprite_, matrixSprite_;
   std::uint32_t clearTriangleProgram_ = 0;
   int clearTrianglePointsUniform_ = -1;
   int clearTriangleNormalsUniform_ = -1;
