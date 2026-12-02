@@ -497,6 +497,49 @@ bool CanvasStore::drawAffineImage(CanvasHandle handle, uint32_t sourceHandle, co
     if (!source) return false;
     captured = source->content;
   }
+  const auto* sourceCanvas = captured ? captured.get() : findContentByImageHandle(sourceHandle);
+  const bool alignedReplacement = (!sourceCanvas || !sourceCanvas->mayHaveOverAlpha) &&
+    !destination->opaque && request.alpha == 1 &&
+    !request.paint && request.clips.empty() &&
+    (request.composite == CanvasComposite::copy || request.composite == CanvasComposite::destinationIn) &&
+    t[0] == 1 && t[1] == 0 && t[2] == 0 && t[3] == 1 &&
+    g[4] + t[4] == 0 && g[5] + t[5] == 0 &&
+    g[2] == destination->width && g[3] == destination->height &&
+    g[6] == g[2] && g[7] == g[3] &&
+    g[0] >= 0 && g[1] >= 0 && g[0] == std::floor(g[0]) && g[1] == std::floor(g[1]);
+  if (alignedReplacement) {
+    const auto info = images_.inspect(captured ? 0 : sourceHandle);
+    const int width = captured ? captured->width : info ? info->width : 0;
+    const int height = captured ? captured->height : info ? info->height : 0;
+    if (!width || g[0] + g[2] > width || g[1] + g[3] > height) return false;
+    Content sampled(*this);
+    sampled.width = destination->width; sampled.height = destination->height;
+    sampled.state = ContentState::Realizing;
+    sampled.setPixels(std::vector<uint8_t>(size_t(sampled.width) * sampled.height * 4, 0));
+    DrawImageCmd read{captured ? 0U : sourceHandle, captured, nullptr,
+      float(g[0]), float(g[1]), float(g[2]), float(g[3]),
+      0, 0, float(g[2]), float(g[3]), 1, request.smoothing};
+    if (!drawImageNow(sampled, read)) return false;
+    destination = writableContent(handle);
+    if (!destination) return false;
+    if (request.composite == CanvasComposite::copy) {
+      discardCommands(*destination);
+      destination->setPixels(sampled.takePixels());
+      destination->state = ContentState::Realized;
+      destination->mayHaveOverAlpha = sampled.mayHaveOverAlpha;
+      destination->knownAllZero = sampled.knownAllZero;
+    } else {
+      if (!realizeContent(*destination)) return false;
+      for (size_t index = 0; index < destination->pixels.size(); index += 4) {
+        const unsigned alpha = sampled.pixels[index + 3];
+        for (unsigned channel = 0; channel < 4; ++channel)
+          destination->pixels[index + channel] = (unsigned(destination->pixels[index + channel]) * alpha + 127) / 255;
+      }
+      destination->knownAllZero = false;
+    }
+    markDirty(*destination, 0, 0, destination->width, destination->height);
+    return true;
+  }
   destination = writableContent(handle);
   if (!destination || !realizeContent(*destination)) return false;
   std::optional<ImagePixels> region;

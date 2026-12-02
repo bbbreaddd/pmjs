@@ -405,6 +405,59 @@ try {
     } finally { native.canvas.release(retained.handle); }
   }
 
+  {
+    const source = context.document.createElement('canvas'); source.width = source.height = 64;
+    const rgba = new Uint8ClampedArray(64 * 64 * 4);
+    for (let pixel = 0; pixel < 64 * 64; ++pixel)
+      rgba.set([pixel * 37 % 256, pixel * 71 % 256, pixel * 13 % 256, pixel % 256], pixel * 4);
+    source.getContext('2d').putImageData(new context.ImageData(rgba, 64, 64), 0, 0);
+    const loaded = native.images.loadBytes(Buffer.from(source.toDataURL().split(',')[1], 'base64'));
+    try {
+      for (const smoothing of [false, true]) for (const operation of ['copy', 'destination-in'])
+        for (const kind of ['canvas', 'image', 'deferred', 'self']) {
+          const frames = [];
+          for (const clipped of [false, true]) {
+            const target = context.document.createElement('canvas'); target.width = target.height = 16;
+            const deferred = context.document.createElement('canvas'); deferred.width = deferred.height = 64;
+            try {
+              const drawing = target.getContext('2d');
+              drawing.drawImage(source, 5, 4, 16, 16, 0, 0, 16, 16);
+              drawing.imageSmoothingEnabled = smoothing;
+              if (clipped) { drawing.beginPath(); drawing.rect(0, 0, 16, 16); drawing.clip(); }
+              drawing.globalCompositeOperation = operation;
+              let input = source;
+              if (kind === 'image') input = { width: 64, height: 64, _nativeImage: loaded };
+              if (kind === 'deferred') {
+                deferred.getContext('2d').drawImage({ width: 64, height: 64, _nativeImage: loaded }, 0, 0);
+                input = deferred;
+              }
+              if (kind === 'self') input = target;
+              const before = native.canvas.memory().imageViewRegionReads;
+              drawing.drawImage(input, kind === 'self' ? 0 : 7, kind === 'self' ? 0 : 8, 16, 16, 0, 0, 16, 16);
+              if (kind === 'deferred' && !clipped)
+                assert.ok(native.canvas.memory().imageViewRegionReads > before, 'aligned image-backed crop avoids full source realization');
+              frames.push(native.canvas.readPremultipliedPixels(target._nativeCanvas.handle, 0, 0, 16, 16));
+            } finally { target._releaseNativeCanvas(); deferred._releaseNativeCanvas(); }
+          }
+          assert.deepEqual(frames[0], frames[1], 'aligned replacement pixels: ' + operation + '/' + smoothing + '/' + kind);
+        }
+    } finally { native.images.release(loaded.handle); source._releaseNativeCanvas(); }
+  }
+
+  for (const operation of ['copy', 'destination-in']) {
+    const source = native.canvas.create(8, 8), retained = native.canvas.create(8, 8), replacement = native.canvas.create(8, 8);
+    try {
+      native.canvas.fillRect(source.handle, 0, 0, 8, 8, 0x0000ffff);
+      native.canvas.drawImage(retained.handle, source.handle, 0, 0, 8, 8, 0, 0, 8, 8, 1);
+      native.canvas.fillRect(replacement.handle, 0, 0, 8, 8, 0xff000080);
+      native.canvas.drawAffineImage(source.handle, replacement.handle, { geometry: [0, 0, 8, 8, 0, 0, 8, 8],
+        transform: [1, 0, 0, 1, 0, 0], globalAlpha: 1, smoothing: true, composite: operation, clips: [] });
+      native.canvas.release(source.handle);
+      assert.deepEqual(Array.from(native.canvas.readPremultipliedPixels(retained.handle, 4, 4, 1, 1)),
+        [0, 0, 255, 255], 'retained content survives aligned replacement: ' + operation);
+    } finally { native.canvas.release(retained.handle); native.canvas.release(replacement.handle); }
+  }
+
   const handle = canvas._ensureNativeCanvas().handle;
   const frozen = native.canvas.readPremultipliedPixels(handle, 0, 0, 8, 8);
   assert.throws(() => native.canvas.compositePixels(handle, 0, 0, 1, 1, new Uint8Array(3), new Uint8Array(1), 'copy', 1), RangeError);
