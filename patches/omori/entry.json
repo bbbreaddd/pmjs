@@ -19,6 +19,7 @@
     "picture-handoffs.js",
     "follower-actor.js",
     "gamepad-tips.js",
-    "video-preload.js"
+    "video-preload.js",
+    "plain-text-codes.js"
   ]
 }
