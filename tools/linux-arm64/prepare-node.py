@@ -10,6 +10,15 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+if (ROOT.parent / 'runtime_artifact.py').is_file():
+    import sys
+    if str(ROOT.parent) not in sys.path:
+        sys.path.insert(0, str(ROOT.parent))
+    from runtime_artifact import cached_digest, read_digest_cache, write_digest_cache
+else:
+    cached_digest = None
+    read_digest_cache = None
+    write_digest_cache = None
 
 
 def digest(file):
@@ -17,14 +26,23 @@ def digest(file):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def inventory(root):
-    return {str(file.relative_to(root)): digest(file) for file in sorted(root.rglob('*'))
-            if file.is_file() and file.name != 'pmjs-node.json'}
+def inventory(root, *, expected=None, stat_cache=None):
+    result = {}
+    for file in sorted(root.rglob('*')):
+        if not file.is_file() or file.name == 'pmjs-node.json':
+            continue
+        rel = str(file.relative_to(root))
+        if stat_cache is not None and expected is not None and cached_digest is not None:
+            result[rel] = cached_digest(file, stat_cache, key=rel, expected=expected.get(rel))
+        else:
+            result[rel] = digest(file)
+    return result
 
 
-def verify(root, spec):
+def verify(root, spec, *, stat_cache=None):
     record = json.loads((root / 'pmjs-node.json').read_text())
-    if record.get('layout') != 'runtime-sdk' or record['source'] != spec or record['files'] != inventory(root):
+    expected = record.get('files') if isinstance(record.get('files'), dict) else None
+    if record.get('layout') != 'runtime-sdk' or record['source'] != spec or expected != inventory(root, expected=expected, stat_cache=stat_cache):
         raise ValueError('Node SDK identity mismatch; run prepare-node.py to restore it')
     for name in ['bin/node', 'include/node/node_api.h', 'LICENSE']:
         if not (root / name).is_file():
@@ -32,12 +50,17 @@ def verify(root, spec):
 
 
 def prepare(root, cache, spec):
+    stat_file = root.parent / (root.name + '.stat-cache.json')
+    stat_cache = read_digest_cache(stat_file) if read_digest_cache is not None else {}
+    before = dict(stat_cache)
     try:
-        verify(root, spec)
+        verify(root, spec, stat_cache=stat_cache)
+        if write_digest_cache is not None and stat_cache != before:
+            write_digest_cache(stat_file, stat_cache)
         print('Node SDK verified:', root)
         return
     except (OSError, ValueError, KeyError):
-        pass
+        stat_cache = {}
     cache.mkdir(parents=True, exist_ok=True)
     archive = cache / spec['artifact']
     if not archive.is_file() or digest(archive) != spec['sha256']:

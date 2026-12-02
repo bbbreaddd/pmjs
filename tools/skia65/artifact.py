@@ -37,7 +37,7 @@ def configuration(arch, ar):
         "extra_cflags": flags, "extra_cflags_cc": ["-fvisibility-inlines-hidden"]}
 
 
-def validate(directory, arch, toolchain=None, *, mask_test=False):
+def validate(directory, arch, toolchain=None, *, mask_test=False, library_digest=None):
     try:
         manifest = json.loads((directory / "manifest.json").read_text())
         lock = json.loads(LOCK.read_text())
@@ -63,7 +63,8 @@ def validate(directory, arch, toolchain=None, *, mask_test=False):
                 not re.fullmatch(r"(?:18|19|20)\.\d+\.\d+", version)):
             raise RuntimeError("unsupported strip version")
         library = directory / "libpmjs-skia65.so"
-        if digest(library) != manifest["librarySha256"] or library.stat().st_size != manifest["libraryBytes"]:
+        actual_digest = library_digest(library) if library_digest is not None else digest(library)
+        if actual_digest != manifest["librarySha256"] or library.stat().st_size != manifest["libraryBytes"]:
             raise RuntimeError("library checksum or size changed")
         with library.open("rb") as stream:
             header = stream.read(20)

@@ -16,6 +16,7 @@ from provision import ROOT, LOCK, digest
 from artifact import configuration, source_hashes, validate
 from raster import build_raster, recipe, reusable
 from llvm_tools import llvm_strip
+from runtime_artifact import cached_digest, read_digest_cache, write_digest_cache
 
 
 def run(arguments, **kwargs):
@@ -40,6 +41,11 @@ def build_locked(options, cache):
     sdk = options.sdk.resolve() if options.sdk else None
     if sdk and options.arch != "arm64":
         raise RuntimeError("--sdk is only supported for the ARM64 cross-build")
+    stat_file = cache / "stat-cache.json"
+    stat_cache = read_digest_cache(stat_file) if options.reuse else None
+    before_cache = dict(stat_cache) if stat_cache is not None else None
+    def file_digest(path):
+        return cached_digest(path, stat_cache)
     if options.arch == "arm64":
         if not sdk:
             raise RuntimeError("ARM64 requires --sdk with the prepared portable SDK")
@@ -63,16 +69,19 @@ def build_locked(options, cache):
     strip = pathlib.Path(strip_path)
     compiler_commands = [sdk / "bin/cc", sdk / "bin/c++"] if sdk else [pathlib.Path(c_compiler), compiler]
     args = configuration(options.arch, str(sdk / "bin/ar") if sdk else "llvm-ar-20")
-    toolchain = {"compilerSha256": digest(compiler.resolve()), "compilerVersion": compiler_version,
-        "drivers": [digest(command.resolve()) for command in compiler_commands],
-        "sdk": str(sdk) if sdk else None, "configuration": args, "stripSha256": digest(strip.resolve())}
+    toolchain = {"compilerSha256": file_digest(compiler), "compilerVersion": compiler_version,
+        "drivers": [file_digest(command) for command in compiler_commands],
+        "sdk": str(sdk) if sdk else None, "configuration": args, "stripSha256": file_digest(strip)}
     destination = options.output.resolve()
     explain = getattr(options, "explain", False)
     if options.reuse or explain:
         try:
-            validate(destination, options.arch, toolchain, mask_test=options.mask_test)
+            library_digest = (lambda lib: file_digest(lib)) if stat_cache is not None else None
+            validate(destination, options.arch, toolchain, mask_test=options.mask_test, library_digest=library_digest)
             tests = ["pmjs-skia65-mask-test", "pmjs-skia65-raster-test"] if options.mask_test else []
             if all((destination / name).is_file() for name in tests):
+                if stat_cache is not None and stat_cache != before_cache:
+                    write_digest_cache(stat_file, stat_cache)
                 print("Skia65: unchanged verified component" if explain else destination / "libpmjs-skia65.so")
                 return
         except RuntimeError as error:

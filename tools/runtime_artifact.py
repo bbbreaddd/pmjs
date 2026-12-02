@@ -17,12 +17,46 @@ def digest(file):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
+def stat_token(file):
+    stat = file.stat()
+    return [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_mode]
+
+
+def read_digest_cache(file):
+    if not file.is_file():
+        return {}
+    try:
+        data = json.loads(file.read_text())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_digest_cache(file, cache):
+    write_json(file, cache)
+
+
+def cached_digest(file, cache=None, *, key=None, expected=None):
+    resolved = file.resolve()
+    if cache is None:
+        return digest(resolved)
+    cache_key = str(resolved) if key is None else key
+    token = stat_token(file)
+    entry = cache.get(cache_key)
+    if (isinstance(entry, list) and len(entry) == 2 and entry[0] == token and
+            isinstance(entry[1], str) and (expected is None or entry[1] == expected)):
+        return entry[1]
+    checksum = digest(resolved)
+    cache[cache_key] = [token, checksum]
+    return checksum
+
+
 def write_json(file, value):
     payload = json.dumps(value, indent=2, sort_keys=True) + '\n'
     if file.exists() and file.read_text() == payload:
         return
     file.parent.mkdir(parents=True, exist_ok=True)
-    temporary = file.with_suffix(file.suffix + '.tmp')
+    temporary = file.with_name(file.name + f'.tmp-{os.getpid()}')
     temporary.write_text(payload)
     temporary.replace(file)
 

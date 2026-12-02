@@ -25,6 +25,7 @@ class SdkCache(unittest.TestCase):
         self.tools.mkdir(parents=True)
         for name in ('prepare-sdk.py', 'sdk-recipes.json', 'sdk-packages.json'):
             shutil.copy2(ROOT / 'tools/linux-arm64' / name, self.tools / name)
+        shutil.copy2(ROOT / 'tools/runtime_artifact.py', self.root / 'tools/runtime_artifact.py')
         toolchains = self.root / 'cmake/toolchains'
         toolchains.mkdir(parents=True)
         (toolchains / 'portable-arm64.cmake').write_text('set(CMAKE_SYSTEM_NAME Linux)\n')
@@ -65,6 +66,21 @@ class SdkCache(unittest.TestCase):
         result = subprocess.check_output([sys.executable, '-c',
             'import ctypes,sys; print(ctypes.CDLL(sys.argv[1]).value())', str(file)], text=True)
         return int(result)
+
+    def test_cached_output_detects_preserved_mtime_and_strict_checks_ignore_cache(self):
+        file = self.sdk / 'bin/fixture'
+        file.write_bytes(b'AAAA')
+        recipe = {'version': 1}
+        self.builder.complete(self.sdk, 'fixture', recipe, [file])
+        record = self.builder.read_record(self.sdk, 'fixture')
+        cache = {}
+        self.assertIsNone(self.builder.cache_reason(self.sdk, record, recipe, stat_cache=cache))
+        stat = file.stat()
+        file.write_bytes(b'BBBB')
+        os.utime(file, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        self.assertEqual(self.builder.cache_reason(self.sdk, record, recipe, stat_cache=cache),
+                         'changed output bin/fixture')
+        self.assertEqual(self.builder.cache_reason(self.sdk, record, recipe), 'changed output bin/fixture')
 
     def test_download_recovers_from_dns_failure_and_reuses_verified_archive(self):
         expected = self.root / 'expected'

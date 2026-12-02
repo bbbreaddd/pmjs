@@ -1,3 +1,6 @@
+import os
+import json
+import shutil
 import pathlib
 import sys
 import tempfile
@@ -7,6 +10,7 @@ from types import SimpleNamespace
 
 import build
 import dependencies
+import runtime_artifact
 
 
 class BuildTests(unittest.TestCase):
@@ -50,6 +54,44 @@ class BuildTests(unittest.TestCase):
                     self.assertIn("PMJS_SKIA65_COMPONENT_DIR", configure[2]["env"])
                 self.assertTrue(output.is_dir())
 
+    def test_rebuild_repairs_payload_permissions_and_changed_bundled_library(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            source, output = root / "source", root / "runtime"
+            payload = {"bin/pmjs": "launcher", "lib/pmjs_native.node": "addon",
+                       "share/pmjs/tools/pmjs.mjs": "entry", "share/pmjs/js/graphics.js": "graphics",
+                       "lib/libfixture.so": "library-v1", "build-info.json": json.dumps({"schema": 1})}
+            for name, text in payload.items():
+                file = source / name
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text(text)
+            (source / "bin/pmjs").chmod(0o755)
+            configured = []
+
+            def run(*args, **kwargs):
+                if args[:2] == ("cmake", "--preset"):
+                    configured.append(args)
+                if args[:2] == ("cmake", "--install"):
+                    stage = pathlib.Path(args[args.index("--prefix") + 1])
+                    shutil.copytree(source, stage, dirs_exist_ok=True)
+
+            with patch.object(sys, "argv", ["build.py", "--output", str(output)]), \
+                 patch.object(build, "require"), \
+                 patch.object(build.subprocess, "run", return_value=SimpleNamespace(returncode=0)), \
+                 patch.object(build, "run", side_effect=run):
+                build.main()
+                (output / "share/pmjs/js/graphics.js").unlink()
+                (output / "lib/libfixture.so").write_text("corrupt")
+                (output / "bin/pmjs").chmod(0o644)
+                build.main()
+                self.assertEqual((output / "share/pmjs/js/graphics.js").read_text(), "graphics")
+                self.assertEqual((output / "lib/libfixture.so").read_text(), "library-v1")
+                self.assertTrue(os.access(output / "bin/pmjs", os.X_OK))
+                (source / "lib/libfixture.so").write_text("library-v2")
+                build.main()
+                self.assertEqual((output / "lib/libfixture.so").read_text(), "library-v2")
+                self.assertEqual(len(configured), 3)
+
     def test_preparation_failure_preserves_existing_installation(self):
         with tempfile.TemporaryDirectory() as directory:
             output = pathlib.Path(directory) / "runtime"
@@ -65,6 +107,29 @@ class BuildTests(unittest.TestCase):
                 prepare.assert_called_once_with(3)
                 run.assert_not_called()
             self.assertEqual(marker.read_text(), "original")
+
+    def test_shared_digest_cache_detects_same_size_mtime_restore_and_symlink_target_edit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            target = root / "target.bin"
+            link = root / "link.bin"
+            target.write_bytes(b"AAAA")
+            link.symlink_to(target)
+            cache = {}
+
+            first = runtime_artifact.cached_digest(target, cache, key="target")
+            first_link = runtime_artifact.cached_digest(link, cache, key="link")
+            self.assertEqual(first, first_link)
+
+            stat = target.stat()
+            target.write_bytes(b"BBBB")
+            os.utime(target, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+
+            self.assertNotEqual(runtime_artifact.cached_digest(target, cache, key="target"), first)
+            self.assertNotEqual(runtime_artifact.cached_digest(link, cache, key="link"), first_link)
+            with patch.object(runtime_artifact, 'digest', wraps=runtime_artifact.digest) as digest:
+                self.assertEqual(runtime_artifact.cached_digest(target, None), runtime_artifact.digest(target))
+                self.assertEqual(digest.call_count, 2)
 
 
 if __name__ == "__main__":

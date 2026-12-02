@@ -17,6 +17,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 TOOLCHAIN = ROOT.parent.parent / "cmake/toolchains/portable-arm64.cmake"
+if (ROOT.parent / "runtime_artifact.py").is_file():
+    import sys
+    if str(ROOT.parent) not in sys.path:
+        sys.path.insert(0, str(ROOT.parent))
+    from runtime_artifact import cached_digest, read_digest_cache, write_digest_cache
+else:
+    read_digest_cache = None
+    write_digest_cache = None
+    cached_digest = None
 
 
 def digest(file):
@@ -103,7 +112,7 @@ def read_record(sdk, name):
     return json.loads(file.read_text()) if file.exists() else None
 
 
-def cache_reason(sdk, record, recipe):
+def cache_reason(sdk, record, recipe, *, stat_cache=None):
     if not record:
         return "no completed recipe"
     if record["recipe"] != recipe:
@@ -113,7 +122,13 @@ def cache_reason(sdk, record, recipe):
         file = sdk / name
         if not file.is_file() and not file.is_symlink():
             return "missing " + name
-        actual = {"link": os.readlink(file)} if file.is_symlink() else {"sha256": digest(file), "mode": file.stat().st_mode & 0o777}
+        if file.is_symlink():
+            actual = {"link": os.readlink(file)}
+        else:
+            mode = file.stat().st_mode & 0o777
+            sha = (cached_digest(file, stat_cache, key=name, expected=expected.get("sha256"))
+                   if cached_digest is not None else digest(file))
+            actual = {"sha256": sha, "mode": mode}
         if actual != expected:
             return "changed output " + name
     return None
@@ -296,11 +311,14 @@ def prepare_locked(sdk, jobs, explain=False, verify=False):
     desired = recipes(sdk, spec)
     if not explain and not verify:
         sdk.mkdir(parents=True, exist_ok=True)
+    cache_file = sdk / "records/.stat-cache.json"
+    stat_cache = read_digest_cache(cache_file) if (not verify and read_digest_cache is not None) else None
+    before_cache = dict(stat_cache) if stat_cache is not None else None
     dirty = set()
     for name, recipe in desired.items():
         started = time.monotonic()
         record = read_record(sdk, name)
-        reason = cache_reason(sdk, record, recipe)
+        reason = cache_reason(sdk, record, recipe, stat_cache=stat_cache)
         if name == "toolchain" and reason is None:
             if any((sdk / "bin" / driver).read_text() != text for driver, text in compiler_drivers(sdk, spec).items()):
                 reason = "compiler wrapper paths or arguments changed"
@@ -321,6 +339,8 @@ def prepare_locked(sdk, jobs, explain=False, verify=False):
         print(f"SDK {name}: {(time.monotonic() - started):.2f}s", flush=True)
     if explain:
         return
+    if stat_cache is not None and write_digest_cache is not None and stat_cache != before_cache:
+        write_digest_cache(cache_file, stat_cache)
     metadata = sdk_metadata(sdk, verify)
     for file, text in metadata.items():
         if verify:
@@ -348,12 +368,13 @@ def sdk_metadata(sdk, verify):
         if not verify:
             write_changed(file, text)
     env = {**os.environ, "PKG_CONFIG_PATH": "", "PKG_CONFIG_LIBDIR": str(pc_dir), "PKG_CONFIG_SYSROOT_DIR": ""}
-    lock = []
-    for name, package in {"SDL2": "sdl2", "EGL": "egl", "GLES": "glesv2", "PNG": "libpng", "WEBP": "libwebp", "ZLIB": "zlib",
-                          "JPEG": "libjpeg", "FREETYPE": "freetype2", "HARFBUZZ": "harfbuzz", "AVFORMAT": "libavformat",
-                          "AVCODEC": "libavcodec", "AVUTIL": "libavutil", "SWRESAMPLE": "libswresample", "SWSCALE": "libswscale"}.items():
-        value = subprocess.check_output(["pkg-config", "--modversion", package], env=env, text=True).strip()
-        lock.append(f"set(PMJS_LOCK_{name} {value})")
+    packages = {"SDL2": "sdl2", "EGL": "egl", "GLES": "glesv2", "PNG": "libpng", "WEBP": "libwebp", "ZLIB": "zlib",
+                "JPEG": "libjpeg", "FREETYPE": "freetype2", "HARFBUZZ": "harfbuzz", "AVFORMAT": "libavformat",
+                "AVCODEC": "libavcodec", "AVUTIL": "libavutil", "SWRESAMPLE": "libswresample", "SWSCALE": "libswscale"}
+    versions = subprocess.check_output(["pkg-config", "--modversion", *packages.values()], env=env, text=True).splitlines()
+    if len(versions) != len(packages):
+        raise ValueError("Unexpected pkg-config --modversion output")
+    lock = [f"set(PMJS_LOCK_{name} {value.strip()})" for name, value in zip(packages, versions)]
     result[sdk / "dependencies.cmake"] = "\n".join(lock) + "\n"
     return result
 

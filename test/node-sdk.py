@@ -1,6 +1,7 @@
 """Prepare a minimal verified Node SDK from a local pinned distribution archive."""
 import importlib.util
 import json
+import os
 from pathlib import Path
 import tarfile
 import tempfile
@@ -47,6 +48,16 @@ class NodeSdk(unittest.TestCase):
         node.prepare(self.output, self.cache, self.spec)
         node.verify(self.output, self.spec)
         self.assertEqual((self.output / 'include/node/node_api.h').read_text(), 'include/node/node_api.h')
+
+        node.prepare(self.output, self.cache, self.spec)
+        header = self.output / 'include/node/node_api.h'
+        stat = header.stat()
+        header.write_text('X' * len(header.read_text()))
+        os.utime(header, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        with self.assertRaisesRegex(ValueError, 'identity mismatch'):
+            node.verify(self.output, self.spec)
+        node.prepare(self.output, self.cache, self.spec)
+        self.assertEqual(header.read_text(), 'include/node/node_api.h')
 
     def test_bad_download_does_not_replace_a_working_sdk(self):
         node.prepare(self.output, self.cache, self.spec)
