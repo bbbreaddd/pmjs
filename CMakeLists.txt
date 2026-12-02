@@ -639,6 +639,7 @@ if(BUILD_TESTING)
     node-video-color
     # Platform
     node-desktop
+    node-platform-signals
     node-mv-error-overlay
     node-mz-host-contracts)
     if(NOT PMJS_ENABLE_SKIA65 AND PMJS_NODE_TEST STREQUAL "node-mz-canvas-pixels")

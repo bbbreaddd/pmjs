@@ -345,6 +345,7 @@ Platform::Platform(int width, int height, std::string title) {
   SDL_SetHintWithPriority("SDL_VIDEO_X11_FORCE_EGL", "1", SDL_HINT_DEFAULT);
   // Older SDL versions select EGL for ES contexts through this hint instead.
   SDL_SetHintWithPriority(SDL_HINT_OPENGL_ES_DRIVER, "1", SDL_HINT_DEFAULT);
+  SDL_SetHintWithPriority(SDL_HINT_NO_SIGNAL_HANDLERS, "1", SDL_HINT_DEFAULT);
   Log() << "[pmjs-platform] stage=sdl-init begin\n";
   if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER | SDL_INIT_AUDIO) != 0) {
     const std::string error = SDL_GetError();

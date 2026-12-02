@@ -2,6 +2,7 @@
 
 #include <SDL.h>
 
+#include <csignal>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -29,6 +30,18 @@ int main(int argc, char** argv) {
     }
   }
   pmjs::Platform platform(64, 64, "pmjs input test");
+  const char* noSignalHandlers = SDL_GetHint(SDL_HINT_NO_SIGNAL_HANDLERS);
+  if (!noSignalHandlers || std::strcmp(noSignalHandlers, "1") != 0) {
+    std::cerr << "SDL_HINT_NO_SIGNAL_HANDLERS was not defaulted to 1\n";
+    return 1;
+  }
+  for (const int sig : {SIGINT, SIGTERM}) {
+    struct sigaction action{};
+    if (sigaction(sig, nullptr, &action) != 0 || action.sa_handler != SIG_DFL) {
+      std::cerr << "SDL installed a POSIX signal handler for signal " << sig << '\n';
+      return 1;
+    }
+  }
   if (!platform.fullscreen()) return 1;
   platform.setFullscreen(false);
   if (platform.fullscreen()) return 1;
