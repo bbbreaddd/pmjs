@@ -20,6 +20,7 @@
     "follower-actor.js",
     "gamepad-tips.js",
     "video-preload.js",
-    "plain-text-codes.js"
+    "plain-text-codes.js",
+    "defeat-preparation.js"
   ]
 }
