@@ -45,11 +45,12 @@
           for (var i = 0; i < length; i++) {
             var code = Yanfly.MsgMacroArr[i];
             if (!code) continue;
-            var literal = code instanceof RegExp ? patterns.get(code) : null;
-            if (literal === undefined) {
+            var cached = code instanceof RegExp ? patterns.get(code) : null;
+            var literal = cached && cached.source === code.source && cached.flags === code.flags ? cached.literal : null;
+            if (code instanceof RegExp && (!cached || cached.source !== code.source || cached.flags !== code.flags)) {
               literal = code.flags === 'gi' && code.source.charAt(0) === '\x1b' &&
                 /^[a-z0-9 _-]*$/i.test(code.source.slice(1)) ? code.source.toLowerCase() : null;
-              patterns.set(code, literal);
+              patterns.set(code, { source:code.source, flags:code.flags, literal:literal });
             }
             if (literal !== null && code.exec === RegExp.prototype.exec &&
                 code[Symbol.replace] === RegExp.prototype[Symbol.replace] && lower.indexOf(literal) < 0) {

@@ -86,3 +86,14 @@ test('extra message converters skip absent prefixes and delegate matching codes'
     assert.equal(ordinary('calls'), 1);
   }
 });
+
+test('in-place RegExp compilation invalidates cached macro literals and flags', () => {
+  const run = fixture();
+  run('window.convertMacroText("plain")');
+  for (const [pattern, flags, text] of [['\x1bCHANGED', 'gi', '\x1bCHANGED'],
+    ['\x1bHELLO', 'g', '\x1bhello'], ['\x1bHELLO', 'gi', '\x1bHELLO']]) {
+    run(`Yanfly.MsgMacroArr[1].compile(${JSON.stringify(pattern)}, ${JSON.stringify(flags)})`);
+    assert.equal(run(`window.convertMacroText(${JSON.stringify(text)})`),
+      run(`reference.call(window, ${JSON.stringify(text)})`));
+  }
+});
