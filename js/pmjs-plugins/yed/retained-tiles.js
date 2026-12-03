@@ -145,19 +145,24 @@
   // The window's cells of one tile layer, row by row, with cell()'s values. Without wrapping this
   // reads layer.data directly: the check runs on every frame for every visible cell.
   var cellScratch = [];
-  function readCells(map, layer, x, y, size) {
+  function readCells(map, layer, x, y, size, expected, offset) {
     var width = map._mapWidth, height = map._mapHeight, data = layer.data, count = 0;
     var wraps = map.horizontalWrap || map.verticalWrap;
-    cellScratch.length = size[0] * size[1];
+    var same = true;
+    if (!expected) cellScratch.length = size[0] * size[1];
     for (var row = 0; row < size[1]; row++) {
       var cy = y + row, inside = cy >= 0 && cy < height, base = cy * width;
       for (var column = 0; column < size[0]; column++) {
         var cx = x + column;
-        cellScratch[count++] = wraps ? cell(map, layer, cx, cy) :
+        var value = wraps ? cell(map, layer, cx, cy) :
           inside && cx >= 0 && cx < width ? data[base + cx] || 0 : 0;
+        if (expected) {
+          if (expected[offset + count] !== value) same = false;
+        } else cellScratch[count] = value;
+        count++;
       }
     }
-    return cellScratch;
+    return expected ? same : cellScratch;
   }
 
   function source(map, material) {
@@ -370,10 +375,8 @@
           }
         },
         function(target, layer, cx, cy, size) {
-          var values = readCells(target, layer, cx, cy, size);
-          for (var index = 0; index < values.length; index++) {
-            if (state.values[cursor++] !== values[index]) same = false;
-          }
+          if (!readCells(target, layer, cx, cy, size, state.values, cursor)) same = false;
+          cursor += size[0] * size[1];
         });
       if (cursor !== state.values.length) same = false;
       map._layers.forEach(function(layer, index) {
