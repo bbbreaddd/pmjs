@@ -459,7 +459,10 @@ function ensureNativeRectTileLayer(layer) {
     }
     handles.push(textureHandle);
   }
-  var textureSignature = handles.join(':');
+  var composite = layer.parent;
+  var overflowAtlas = !!(handles.length === 16 && composite && composite.texPerChild === 16 &&
+    composite.children.length > 1 && composite.children[0] === layer);
+  var textureSignature = handles.join(':') + '/' + overflowAtlas;
 
   var usePersistentCache = PMJS.optimizations.isEnabled('tilemap.persistent-layer-cache');
   var pointsUnchanged = usePersistentCache && layer._pmjsNativeLayer &&
@@ -485,9 +488,7 @@ function ensureNativeRectTileLayer(layer) {
         }
         transferredPoints = staging;
       }
-      var composite = layer.parent;
-      if (handles.length === 16 && composite && composite.texPerChild === 16 &&
-          composite.children.length > 1 && composite.children[0] === layer) {
+      if (overflowAtlas) {
         // The legacy shader sends sampler indices above three to its last atlas.
         for (var index = 8; index < points.length; index += 9) {
           var packedIndex = points[index];

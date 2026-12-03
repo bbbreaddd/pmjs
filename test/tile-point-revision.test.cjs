@@ -48,3 +48,24 @@ test('legacy composite overflow selects the last atlas without changing authored
     assert.equal(builds.length, 1);
   }
 });
+
+test('composite changes invalidate cached atlas selection without point changes', () => {
+  const { layer, builds, makeTexture, draw } = fixture();
+  layer.textures = Array.from({ length: 16 }, () => makeTexture(32, 32));
+  layer.pointsBuf[8] = 16;
+  const composite = layer.parent = { texPerChild: 16, children: [layer] };
+  draw(); assert.equal(builds.at(-1)[8], 16);
+  composite.children.push({});
+  draw(); assert.equal(builds.length, 2); assert.equal(builds.at(-1)[8], 12);
+  composite.children.reverse();
+  draw(); assert.equal(builds.length, 3); assert.equal(builds.at(-1)[8], 16);
+  composite.children.reverse();
+  draw(); assert.equal(builds.at(-1)[8], 12);
+  composite.texPerChild = 4;
+  draw(); assert.equal(builds.at(-1)[8], 16);
+  layer.parent = { texPerChild: 16, children: [layer, {}] };
+  draw(); assert.equal(builds.at(-1)[8], 12);
+  layer.parent = null;
+  draw(); assert.equal(builds.at(-1)[8], 16);
+  assert.equal(layer.pointsBuf[8], 16);
+});
