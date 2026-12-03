@@ -5,7 +5,10 @@
   "imageCacheMaxPixels": 8388608,
   "imageWarmCacheBytes": 0,
   "v8SemiSpaceMiB": 8,
-  "v8TurboInlining": false,
+  "v8TurboInlining": true,
+  "v8Arguments": [
+    "--invocation-count-for-turbofan=100"
+  ],
   "preparedFrameCacheBytes": 8388608,
   "fonts": {
     "OMORI_GAME": "fonts/OMORI_GAME.ttf",

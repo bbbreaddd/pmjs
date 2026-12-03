@@ -68,13 +68,15 @@ for (const policy of [
     const options = { saveRoot: path.join(directory, 'saves') };
     if (policy.configured !== false) {
       options.config = path.join(directory, 'config.json');
-      fs.writeFileSync(options.config, JSON.stringify({ v8SemiSpaceMiB: 8, v8TurboInlining: false }));
+      fs.writeFileSync(options.config, JSON.stringify({ v8SemiSpaceMiB: 8, v8TurboInlining: false, v8Arguments: ['--invocation-count-for-turbofan=100', '--minimum-invocations-after-ic-update=50'] }));
     }
     const result = await require('../runner/supervisor.cjs').runSupervised(options, { worker });
     assert.equal(result.code, 0);
     const child = JSON.parse(fs.readFileSync(resultFile, 'utf8'));
     assert.equal(child.args.includes('--max-semi-space-size=8'), policy.injected);
     assert.equal(child.args.includes('--no-turbo-inlining'), policy.configured !== false);
+    assert.equal(child.args.includes('--invocation-count-for-turbofan=100'), policy.configured !== false);
+    assert.equal(child.args.includes('--minimum-invocations-after-ic-update=50'), policy.configured !== false);
     if (policy.args.includes('--turbo-inlining'))
       assert.ok(child.args.indexOf('--turbo-inlining') > child.args.indexOf('--no-turbo-inlining'));
     for (const argument of policy.args) assert.ok(child.args.includes(argument));

@@ -439,6 +439,18 @@ test('worker young-generation size is opt-in and validates game configuration', 
     assert.throws(() => resolveDefaults({ v8SemiSpaceMiB: value }), /positive safe integer/);
 });
 
+test('worker V8 arguments honor configuration and explicit overrides', () => {
+  const options = fixture('globalThis.__pmjsTick=()=>{};');
+  const config = path.join(path.dirname(options.bootstrap), 'v8-arguments.json');
+  assert.equal(resolveDefaults({}).v8Arguments, undefined);
+  const flags = ['--invocation-count-for-turbofan=100'];
+  fs.writeFileSync(config, JSON.stringify({ v8Arguments: flags }));
+  assert.deepEqual(resolveDefaults({ ...options, config }).v8Arguments, flags);
+  assert.deepEqual(resolveDefaults({ ...options, config, v8Arguments: [] }).v8Arguments, []);
+  for (const value of [false, '--flag', [1], [''], ['script.js']])
+    assert.throws(() => resolveDefaults({ v8Arguments: value }), /array of flags/);
+});
+
 test('image palettization defaults off and passes explicit opt-in to rendering and preparation', async () => {
   const options = fixture('globalThis.__pmjsTick=()=>{}; globalThis.__pmjsRender=()=>{};');
   options.assetPreparation = 'off';

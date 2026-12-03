@@ -313,7 +313,7 @@ async function runSupervised(prepare, { worker = path.join(__dirname, 'session.c
     for (;;) {
       const options = typeof prepare === 'function' ? await prepare() : prepare;
       if (signal) return { code: null, signal };
-      const { memoryReducer, v8SemiSpaceMiB, v8TurboInlining } = resolveDefaults(options);
+      const { memoryReducer, v8SemiSpaceMiB, v8TurboInlining, v8Arguments = [] } = resolveDefaults(options);
       const log = openSessionLog(options, ++sequence);
       const limiter = createOutputLimiter(log);
       let workerCgroup = null;
@@ -535,6 +535,7 @@ async function runSupervised(prepare, { worker = path.join(__dirname, 'session.c
         const defaults = memoryReducer === false ? ['--no-memory-reducer'] : [];
         if (v8TurboInlining !== undefined)
           defaults.push(v8TurboInlining ? '--turbo-inlining' : '--no-turbo-inlining');
+        defaults.push(...v8Arguments);
         if (v8SemiSpaceMiB !== undefined &&
             !process.execArgv.some(argument => /^--max[-_]semi[-_]space[-_]size(?:=|$)/.test(argument)) &&
             !/(?:^|\s|")--max[-_]semi[-_]space[-_]size(?:=|\s|")/.test(environment.NODE_OPTIONS || ''))

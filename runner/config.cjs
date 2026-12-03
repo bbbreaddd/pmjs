@@ -19,6 +19,7 @@ function resolveDefaults(input) {
   let memoryReducer = input.memoryReducer;
   let v8SemiSpaceMiB = input.v8SemiSpaceMiB;
   let v8TurboInlining = input.v8TurboInlining;
+  let v8Arguments = input.v8Arguments;
   let preparationFonts = [];
   let virtualFiles = input.virtualFiles;
   let gamePreparation = input.gamePreparation;
@@ -58,6 +59,7 @@ function resolveDefaults(input) {
     if (memoryReducer === undefined) memoryReducer = cfg.memoryReducer;
     if (v8SemiSpaceMiB === undefined) v8SemiSpaceMiB = cfg.v8SemiSpaceMiB;
     if (v8TurboInlining === undefined) v8TurboInlining = cfg.v8TurboInlining;
+    if (v8Arguments === undefined) v8Arguments = cfg.v8Arguments;
   }
 
   if (input.gameRoot) {
@@ -141,6 +143,9 @@ function resolveDefaults(input) {
   }
   if (v8TurboInlining !== undefined && typeof v8TurboInlining !== 'boolean')
     throw new Error('v8TurboInlining must be a boolean');
+  if (v8Arguments !== undefined && (!Array.isArray(v8Arguments) ||
+      v8Arguments.some(argument => typeof argument !== 'string' || !argument.startsWith('--'))))
+    throw new Error('v8Arguments must be an array of flags');
   if (v8SemiSpaceMiB !== undefined && (!Number.isSafeInteger(v8SemiSpaceMiB) || v8SemiSpaceMiB <= 0))
     throw new Error('v8SemiSpaceMiB must be a positive safe integer');
   return { ...input, width, height, title, assetPreparation, assetPolicyOverrides: policyOverrides, preparationFonts, virtualFiles, gamePreparation,
@@ -148,7 +153,8 @@ function resolveDefaults(input) {
     preparedFrameCacheBytes, preparedPageSplitThresholdBytes, preparedCompactSampling, preparedCropUploads, imagePalettization, memoryReducer,
     ...(imageWarmCacheBytes === undefined ? {} : { imageWarmCacheBytes }),
     ...(v8SemiSpaceMiB === undefined ? {} : { v8SemiSpaceMiB }),
-    ...(v8TurboInlining === undefined ? {} : { v8TurboInlining }) };
+    ...(v8TurboInlining === undefined ? {} : { v8TurboInlining }),
+    ...(v8Arguments === undefined ? {} : { v8Arguments: v8Arguments.slice() }) };
 }
 
 function validate(input) {
