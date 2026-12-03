@@ -59,11 +59,15 @@ function fixture(options = {}) {
   }
   if (options.unknown) Guest.prototype[options.unknown] = function() { this.calls.push('unknown'); };
   const operations = [];
+  const transformPreparations = [];
   const warnings = [];
   const context = { console: { ...console, warn(message) {
     if (message.includes('tilemap.yed-indexed-')) warnings.push(message);
   } },
     __pmjsBuiltinRequire: require, TiledTilemap: Guest,
+    pmjsPixiRenderPreflight: { registerTransformPreparation(method, prepare, verify) {
+      transformPreparations.push({ method, prepare, verify });
+    } },
     Spriteset_Map: function() {}, Game_CharacterBase: function() {}, Game_Map: function() {}, PIXI: { Container: { prototype: {
       updateTransform() { this.calls.push('container'); }
     } } }, PMJS: { maps: {}, yedPriorityUpdates: { canDefer: () => true }, yedRetainedTiles: {
@@ -95,7 +99,7 @@ function fixture(options = {}) {
   vm.runInContext(source, context);
   context.PMJS.plugins.execute('YED_Tiled', function() {});
   context.PMJS.phases.emit('afterGuestPlugins');
-  return { context, Guest, original, operations, warnings };
+  return { context, Guest, original, operations, warnings, transformPreparations };
 }
 
 const painting = 'tilemap.yed-indexed-paint-loops';
@@ -325,6 +329,26 @@ test('native preparation hook returns false for unsupported instance', () => {
   assert.equal(map.poolRestored, true);
   assert.deepEqual(operations, [['invalidate']]);
   assert.deepEqual(map.calls, []);
+});
+
+test('native planning defers data checks and preparation falls back after a live data change', () => {
+  const { context, Guest, operations, transformPreparations } = fixture();
+  const map = new Guest(), registration = transformPreparations[0];
+  let checks = 0;
+  context.PMJS.yedRetainedTiles.supported = value => { checks++; return value.supported !== false; };
+  assert.equal(registration.verify(map), true);
+  assert.equal(checks, 0);
+  map.supported = false;
+  delete map.origin;
+  context.PMJS.pixi4 = {};
+  vm.runInContext(fs.readFileSync(path.join(runtime, 'js/pmjs-pixi4/scene-prepare.js'), 'utf8'), context);
+  const plan = new WeakMap([[map, { method: map.updateTransform, nativePreparation: true,
+    equivalent: { kind: 'container', prepare: registration.prepare, verify: registration.verify } }]]);
+  context.PMJS.pixi4.scenePreparation.transforms(plan, map);
+  assert.equal(checks, 1);
+  assert.deepEqual(map.calls, ['updateTransform']);
+  assert.deepEqual(operations, [['invalidate']]);
+  assert.equal(map.poolRestored, true);
 });
 
 test('qualification reports the specific changed method without splitting eligibility', () => {

@@ -193,7 +193,7 @@
         var containerUpdateTransform = PIXI.Container.prototype.updateTransform;
         pmjsPixiRenderPreflight.registerTransformPreparation(effective.updateTransform,
           prepare, function(instance) { return PIXI.Container.prototype.updateTransform === containerUpdateTransform &&
-            eligible(instance) && names.every(function(name) {
+            methodsEligible(instance) && names.every(function(name) {
             return prototype[name] === effective[name];
           }); });
       }
