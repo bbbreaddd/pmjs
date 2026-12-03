@@ -37,18 +37,20 @@
     }
     Scene_Battle.prototype.update = function() {
       var result = update.apply(this, arguments);
-      var definition = $gameTroop.troop(), state = states.get(this);
-      if (!definition || !this._spriteset || !this._spriteset._enemySprites) return result;
-      if (!state || state.definition !== definition || state.troop !== $gameTroop) {
-        state = { definition:definition, troop:$gameTroop, eligible:!!eligible(definition), pending:[],
-          expected:0, prepared:0, elapsedMs:0, soundPrepared:false, done:false };
-        if (state.eligible) state.pending = this._spriteset._enemySprites.slice();
-        else state.done = true;
-        states.set(this, state);
-      }
-      if (state.done) return result;
-      var started = NativeHost.runtime.monotonicNow();
+      var state = states.get(this), started;
       try {
+        var definition = $gameTroop.troop();
+        if (!definition || !this._spriteset || !this._spriteset._enemySprites) return result;
+        if (!state || state.definition !== definition || state.troop !== $gameTroop) {
+          state = { definition:definition, troop:$gameTroop, eligible:false, pending:[],
+            expected:0, prepared:0, elapsedMs:0, soundPrepared:false, done:false };
+          states.set(this, state);
+          state.eligible = !!eligible(definition);
+          if (state.eligible) state.pending = this._spriteset._enemySprites.slice();
+          else state.done = true;
+        }
+        if (state.done) return result;
+        started = NativeHost.runtime.monotonicNow();
         if (!state.soundPrepared) {
           AudioManager.loadSe($dataCommonEvents[331].list[0].parameters[0].name);
           state.soundPrepared = true;
@@ -63,9 +65,9 @@
         }
         state.done = state.pending.length === 0;
       } catch (error) {
-        state.pending.length = 0; state.done = true;
-        PMJS.optimizations.reportFallback(id, 'defeat resource preparation unavailable', String(error.message || error));
-      } finally { state.elapsedMs += NativeHost.runtime.monotonicNow() - started; }
+        if (state) { state.pending.length = 0; state.done = true; }
+        PMJS.optimizations.reportFallback(id, 'defeat resource preparation unavailable', String(error && error.message || error));
+      } finally { if (started !== undefined) state.elapsedMs += NativeHost.runtime.monotonicNow() - started; }
       return result;
     };
     PMJS.omoriDefeatPreparation = { diagnostics:function(scene) {

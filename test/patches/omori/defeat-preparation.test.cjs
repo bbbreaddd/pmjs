@@ -75,3 +75,17 @@ test('preparation errors fall back once and replacing the troop resets ownership
   assert.equal(run('fallbacks.length'), 2);
   assert.equal(run('sounds.length'), 2);
 });
+
+test('eligibility errors fall back once while scene updates continue', () => {
+  for (const setup of ['definition.pages=null', 'PMJS.methods.fingerprint=()=>{throw Error("hash failed")}',
+    'Object.defineProperty(scene._spriteset._enemySprites, "slice", {value(){throw Error("snapshot failed")}})']) {
+    const run = fixture();
+    run(setup);
+    assert.equal(run('scene.update()'), 7);
+    assert.equal(run('scene.update()'), 7);
+    assert.equal(run('updates'), 2);
+    assert.equal(run('fallbacks.length'), 1);
+    assert.equal(run('prepared.length'), 0);
+    assert.equal(run('PMJS.omoriDefeatPreparation.diagnostics(scene).done'), true);
+  }
+});
