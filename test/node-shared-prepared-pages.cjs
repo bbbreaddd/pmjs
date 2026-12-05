@@ -47,8 +47,9 @@ test('different prepared source paths share storage and retain independent snaps
       if (effect) values.set([0.75, 0.25, 0.5, 0.3], 37);
       if (effect === 2) values.set([0.1, -0.05, 0.04, 0.3], 33);
       native.beginFrame();
+      // NPOT repeat sampling requires full-image fallback, including colored draws.
       native.scene.submit(schema.version, new Uint32Array([1, 0xffffffff, image.handle,
-        0xffffff, 0, (1 << 17) | (effect ? 16 : 0), 0]), values, 1);
+        0xffffff, 0, (1 << 17) | (1 << 18) | (effect ? 16 : 0), 0]), values, 1);
       native.renderScene();
       return Buffer.from(native.canvas.captureSceneRawPremultiplied());
     }

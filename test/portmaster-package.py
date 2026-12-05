@@ -263,9 +263,12 @@ class PortMasterPackage(unittest.TestCase):
             self.assertEqual({name for name in names if name.startswith('minimalgame/licenses/')},
                              {'minimalgame/licenses/LICENSE.license.txt',
                               'minimalgame/licenses/LICENSE.share_pmjs_notices_v8_license.txt',
+                              'minimalgame/licenses/LICENSE.share_pmjs_js_pmjs_web_fallback_font_license.txt',
                               'minimalgame/licenses/LICENSE.additional_patch_license.txt'})
             self.assertEqual(package.read('minimalgame/licenses/LICENSE.share_pmjs_notices_v8_license.txt'),
                              (ROOT / 'third_party/v8.LICENSE').read_bytes())
+            self.assertEqual(package.read('minimalgame/licenses/LICENSE.share_pmjs_js_pmjs_web_fallback_font_license.txt'),
+                             (self.stage / 'share/pmjs/js/pmjs-web/fallback-font.LICENSE').read_bytes())
             self.assertEqual(package.read('minimalgame/licenses/LICENSE.additional_patch_license.txt'),
                              extra_notice.read_bytes())
             for notice in ('LICENSE', 'THIRD_PARTY_NOTICES.md', 'share/pmjs/notices/Node.LICENSE',
