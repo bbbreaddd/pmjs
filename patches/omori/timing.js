@@ -17,6 +17,7 @@
       }
       var debt = 0;
       var lastTime = null;
+      var clamps = 0, discardedTicks = 0;
       PMJS.methods.wrap({
         key: 'SceneManager.determineRepeatNumber', id: id,
         getTarget: function() { return manager; }, method: 'determineRepeatNumber',
@@ -25,6 +26,9 @@
             PMJS.optimizations.refuse(id, 'repeat timing changed after plugin setup');
             return original;
           }
+          PMJS.omoriLogicTiming = { diagnostics: function() {
+            return { debtTicks: debt, clamps: clamps, discardedTicks: discardedTicks };
+          } };
           return function(deltaTime) {
             if (!Number.isFinite(deltaTime) || deltaTime < 0) {
               debt = 0;
@@ -35,6 +39,9 @@
             var total = debt + deltaTime;
             // Pixi caps deltaTime before dispatch; wall time still exposes long stalls.
             if ((lastTime !== null && now - lastTime >= 250) || total >= 15) {
+              clamps++;
+              discardedTicks += Math.max(0, total - 2);
+              globalThis.__pmjsOverloadDiscontinuities = (globalThis.__pmjsOverloadDiscontinuities || 0) + 1;
               total = Math.min(total, 2);
             }
             lastTime = now;

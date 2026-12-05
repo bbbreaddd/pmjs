@@ -34,13 +34,28 @@ function fixture({ enabled = true, qualified = true, resume = true, lateChange =
   const refusals = context.PMJS.optimizations.dump()
     .filter(entry => entry.refusalReason)
     .map(entry => entry.refusalReason);
-  return { manager, guestRepeat, refusals, fallbackCalls,
+  return { context, manager, guestRepeat, refusals, fallbackCalls,
     step(delta, elapsed = delta * 1000 / 60) {
       now += elapsed;
       return manager.determineRepeatNumber(delta);
     }
   };
 }
+
+test('timing diagnostics expose retained debt and actual overload discontinuities', () => {
+  const f = fixture();
+  assert.equal(f.step(1.5), 1);
+  assert.equal(f.context.PMJS.omoriLogicTiming.diagnostics().debtTicks, 0.5);
+  assert.equal(f.step(6, 500), 2);
+  const state = f.context.PMJS.omoriLogicTiming.diagnostics();
+  assert.equal(state.debtTicks, 0);
+  assert.equal(state.clamps, 1);
+  assert.equal(state.discardedTicks, 4.5);
+  assert.equal(f.context.__pmjsOverloadDiscontinuities, 1);
+  f.step(1.5); f.manager.resume();
+  assert.equal(f.context.PMJS.omoriLogicTiming.diagnostics().debtTicks, 0);
+  assert.equal(f.context.PMJS.omoriLogicTiming.diagnostics().clamps, 1);
+});
 
 test('fractional frame rates retain 60 logic updates per second', () => {
   for (const fps of [30, 35, 45, 50, 55, 60, 120]) {
