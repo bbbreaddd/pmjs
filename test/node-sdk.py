@@ -3,6 +3,8 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -68,6 +70,14 @@ class NodeSdk(unittest.TestCase):
                 node.prepare(self.output, self.cache, changed)
         self.assertEqual((self.output / 'pmjs-node.json').read_bytes(), before)
         node.verify(self.output, self.spec)
+
+    def test_cli_verifies_the_explicit_distribution_specification(self):
+        node.prepare(self.output, self.cache, self.spec)
+        manifest = self.root / 'local-node.json'
+        manifest.write_text(json.dumps(self.spec))
+        subprocess.run([sys.executable, str(ROOT / 'tools/linux-arm64/prepare-node.py'),
+                        '--spec', str(manifest), '--output', str(self.output), '--verify'],
+                       check=True, capture_output=True, text=True)
 
 
 if __name__ == '__main__':

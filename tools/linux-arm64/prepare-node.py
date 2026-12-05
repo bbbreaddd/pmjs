@@ -95,10 +95,11 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, default=ROOT.parent.parent / '.cache/linux-arm64/node')
     parser.add_argument('--cache', type=Path, default=ROOT.parent.parent / '.cache/linux-arm64/downloads')
+    parser.add_argument('--spec', type=Path, default=ROOT / 'node.json')
     parser.add_argument('--verify', action='store_true')
     args = parser.parse_args()
-    spec = json.loads((ROOT / 'node.json').read_text())
     try:
+        spec = json.loads(args.spec.read_text())
         if args.verify:
             verify(args.output.resolve(), spec)
         else:
