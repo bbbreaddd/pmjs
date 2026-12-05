@@ -887,8 +887,10 @@ async function runSession(input, diagnostics, setNative) {
 async function run(input, hooks = {}) {
   // Shared scene walks encounter many display-object subclass shapes.
   const v8 = require('node:v8');
-  v8.setFlagsFromString('--max-valid-polymorphic-map-count=128');
-  console.log('[pmjs] v8 polymorphic_maps=128 cached_data_tag=' + v8.cachedDataVersionTag());
+  const mapLimitFlag = hostProcess.execArgv.slice().reverse().find(argument => /^--max[-_]valid[-_]polymorphic[-_]map[-_]count=/.test(argument));
+  if (!mapLimitFlag) v8.setFlagsFromString('--max-valid-polymorphic-map-count=128');
+  const mapLimit = mapLimitFlag ? mapLimitFlag.slice(mapLimitFlag.indexOf('=') + 1) : '128';
+  console.log('[pmjs] v8 polymorphic_maps=' + mapLimit + ' cached_data_tag=' + v8.cachedDataVersionTag());
   let runtimeNative = null;
   const diagnostics = createDiagnostics({ getNative: () => runtimeNative,
     onHeartbeat: heartbeat => {

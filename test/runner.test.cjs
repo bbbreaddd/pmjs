@@ -1130,3 +1130,19 @@ test('program cache uses the writable preparation root during native initializat
       path.join(options.assetCacheRoot || path.join(options.saveRoot, 'asset-cache'), 'programs'));
   }
 });
+
+test('explicit V8 map limits retain their code-cache identity when starting the runner', () => {
+  const runner = JSON.stringify(path.resolve(__dirname, '../runner/index.cjs'));
+  for (const flags of [['--max-valid-polymorphic-map-count=16'],
+    ['--max-valid-polymorphic-map-count=4', '--max_valid_polymorphic_map_count=16']]) {
+    const output = childProcess.execFileSync(process.execPath, [...flags, '-e', `
+    const assert = require('node:assert/strict'), v8 = require('node:v8');
+    const before = v8.cachedDataVersionTag();
+    require(${runner}).run({}).then(() => { throw new Error('invalid runtime input accepted'); }, error => {
+      assert.match(error.message, /required|addon/);
+      assert.equal(v8.cachedDataVersionTag(), before, 'explicit V8 limit must survive runtime defaults');
+    });
+  `], {encoding:'utf8'});
+    assert.match(output, /polymorphic_maps=16 /);
+  }
+});
