@@ -12,6 +12,7 @@
     "autorun-index.js",
     "event-mini-label.js",
     "update-scheduler.js",
+    "movement-routes.js",
     "battle-pixi-transforms.js",
     "empty-character-sprites.js",
     "tileset-loading.js",
