@@ -16,6 +16,7 @@
     "movement-routes.js",
     "map-windows.js",
     "priority-pool.js",
+    "reflection-sprites.js",
     "battle-pixi-transforms.js",
     "empty-character-sprites.js",
     "tileset-loading.js",

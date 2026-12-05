@@ -241,9 +241,8 @@
           else if (!park && parent === state.holder) spriteset._tilemap.addChild(sprite);
         }
       }
-      prototype.createCharacters = function() {
-        var result = create.apply(this, arguments);
-        var sprites = this._characterSprites.filter(function(sprite) {
+      function register(spriteset) {
+        var sprites = spriteset._characterSprites.filter(function(sprite) {
           return PMJS.methods.matchesSource(sprite.update, 'b9bd26e3c58172344a22d937c65c0d79dd2c8832149c89907be766bab18f695d') &&
             PMJS.methods.matchesSource(sprite.updateReflect, 'ecf3960b4fb2252991db3e8e1594db1df648062a46daeaee1c1317131f892fd9') &&
             PMJS.methods.matchesSource(sprite.updatePosition, 'cae2b6425843e61373801fec2a0ed932315e9d727568ff4fddbf105236836a3f');
@@ -253,13 +252,19 @@
         if (sprites.length) {
           var holder = new PIXI.Container();
           holder.visible = false;
-          this.addChild(holder);
+          spriteset.addChild(holder);
           var state = { map: globalThis.$gameMap, holder: holder, sprites: sprites };
-          states.set(this, state);
-          reconcile(this, state);
+          states.set(spriteset, state);
+          reconcile(spriteset, state);
         }
+      }
+      PMJS.plugins.yedReflectionSprites = { register: register };
+      prototype.createCharacters = function() {
+        var result = create.apply(this, arguments);
+        register(this);
         return result;
       };
+
       prototype.update = function() {
         var state = states.get(this);
         if (state) reconcile(this, state);
