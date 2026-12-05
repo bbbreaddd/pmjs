@@ -17,6 +17,7 @@
     "map-windows.js",
     "priority-pool.js",
     "reflection-sprites.js",
+    "tag-faces.js",
     "battle-pixi-transforms.js",
     "empty-character-sprites.js",
     "tileset-loading.js",
