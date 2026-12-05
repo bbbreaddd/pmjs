@@ -15,6 +15,7 @@
     "update-scheduler.js",
     "movement-routes.js",
     "map-windows.js",
+    "priority-pool.js",
     "battle-pixi-transforms.js",
     "empty-character-sprites.js",
     "tileset-loading.js",
