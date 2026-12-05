@@ -6,6 +6,7 @@
     "event-array-storage.js",
     "plugins.js",
     "source-contract.js",
+    "numeric-helpers.js",
     "menu-background.js",
     "timing.js",
     "search-limit.js",
