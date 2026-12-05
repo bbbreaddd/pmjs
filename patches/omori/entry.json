@@ -7,6 +7,7 @@
     "plugins.js",
     "source-contract.js",
     "numeric-helpers.js",
+    "tiled-collision.js",
     "menu-background.js",
     "timing.js",
     "search-limit.js",
