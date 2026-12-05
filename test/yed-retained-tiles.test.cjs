@@ -30,7 +30,7 @@ function fixture(tracked = false) {
   map.children = sprites.slice();
   map.addChild = Container.prototype.addChild; map.removeChild = Container.prototype.removeChild;
   for (const sprite of sprites) sprite.parent = map;
-  return { api: context.PMJS.yedRetainedTiles, map, rect, sprites };
+  return { api: context.PMJS.yedRetainedTiles, map, rect, sprites, context };
 }
 
 test('animation support ownership rejects replaced hooks without invoking accessors', () => {
@@ -398,4 +398,20 @@ test('parked priority sprites remain owned by recursive tilemap destruction', ()
   assert.equal(map.children.length, 1);
   Container.prototype.destroy.call(map, { children: true });
   assert.ok(sprites.every(sprite => sprite.destroyed));
+});
+
+test('first paint uses qualified square writes with identical geometry and retains foreign producers',()=>{
+  const optimized=fixture(true),ordinary=fixture();
+  for(const f of [optimized,ordinary])assert.equal(f.api.prepare(f.map,0,0),true);
+  assert.deepEqual(optimized.rect.pointsBuf,ordinary.rect.pointsBuf);assert.equal(optimized.rect.calls,1);assert.equal(ordinary.rect.calls,4);assert.equal(optimized.rect.hasAnim,false);
+  const foreign=fixture(true);foreign.context.PMJS.pixi4.tilePointRevision=()=>-1;foreign.api.prepare(foreign.map,0,0);assert.equal(foreign.rect.calls,4);
+  const mixed=fixture(true);mixed.map.tiledData.tilesets.push({firstgid:2,columns:4,tilewidth:32,tileheight:16});mixed.map._getTextureId=gid=>gid===2?1:0;mixed.map.bitmaps.push({});
+  mixed.api.prepare(mixed.map,0,0);assert.equal(mixed.rect.calls,3,'rectangular tiles retain producer even after a square tile');
+});
+
+test('paint clips empty rows and columns while wrapped cells retain their coordinates',()=>{
+  const f=fixture();f.api.paint(f.map,-1,-1);assert.deepEqual(f.rect.pointsBuf,[0,0,16,16,16,16,0,0,0]);
+  f.map.horizontalWrap=true;f.api.paint(f.map,-1,-1);assert.deepEqual(f.rect.pointsBuf,[16,0,0,16,16,16,0,0,0,0,0,16,16,16,16,0,0,0]);
+  f.map.verticalWrap=true;f.api.paint(f.map,-1,-1);assert.equal(f.rect.pointsBuf.length,36);
+  f.map.horizontalWrap=f.map.verticalWrap=false;f.map.tiledData.layers[0].data.NaN=1;f.api.paint(f.map,NaN,0);assert.equal(f.rect.pointsBuf.length,36);
 });

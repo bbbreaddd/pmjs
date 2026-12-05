@@ -183,7 +183,7 @@
         return !rect.pointsBuf.length || revision(rect, rect.pointsBuf) >= 0;
       });
     var state = { x: x, y: y, values: [], records: [], materials: [], dependencies: Object.create(null), generations: [], grid: revision ? [] : null, columns: size[0], rows: size[1] };
-    var candidates = [], materials = Object.create(null);
+    var candidates = [], materials = Object.create(null), fastRects = new WeakSet();
     function collect(gid, layerId, rect, dx, dy, priority, retained) {
       if (!gid) return true;
       if (!Number.isInteger(gid) || gid < 0 || gid >= 0x10000000) return false;
@@ -264,15 +264,20 @@
         activatePriorityTile(map, sprite);
       } else {
         record.offset = record.rect.pointsBuf.length;
-        if (candidate.reused) {
+        if (candidate.reused || set.tilewidth === set.tileheight && fastRects.has(record.rect)) {
           var points = record.rect.pointsBuf, offset = record.offset;
+          record.rect.hasAnim = record.rect.hasAnim || false;
           points[offset] = uv[0]; points[offset + 1] = uv[1];
           points[offset + 2] = record.dx; points[offset + 3] = record.dy;
           points[offset + 4] = set.tilewidth; points[offset + 5] = set.tileheight;
           points[offset + 6] = 0; points[offset + 7] = 0; points[offset + 8] = material.texture;
           record.rect._pmjsNativeGeneration = (record.rect._pmjsNativeGeneration || 0) + 1;
-        } else record.rect.addRect(material.texture, uv[0], uv[1], record.dx, record.dy,
-          set.tilewidth, set.tileheight);
+        } else {
+          record.rect.addRect(material.texture, uv[0], uv[1], record.dx, record.dy,
+            set.tilewidth, set.tileheight);
+          if (set.tilewidth === set.tileheight && revision && revision(record.rect, record.rect.pointsBuf) >= 0)
+            fastRects.add(record.rect);
+        }
         record.length = record.rect.pointsBuf.length - record.offset;
       }
       record.uv = uv;
