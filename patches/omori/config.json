@@ -7,7 +7,7 @@
   "v8SemiSpaceMiB": 8,
   "v8TurboInlining": true,
   "v8Arguments": [
-    "--invocation-count-for-turbofan=100"
+    "--invocation-count-for-turbofan=10000"
   ],
   "preparedFrameCacheBytes": 8388608,
   "fonts": {
