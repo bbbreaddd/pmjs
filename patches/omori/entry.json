@@ -3,6 +3,7 @@
     "v1-compatibility.js",
     "legacy-array-sort.js",
     "oneloader.js",
+    "event-array-storage.js",
     "plugins.js",
     "menu-background.js",
     "timing.js",

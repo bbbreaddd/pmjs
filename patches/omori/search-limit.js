@@ -6,6 +6,8 @@
   var contains = Array.prototype.contains, indexOf = Array.prototype.indexOf;
   var species = Object.getOwnPropertyDescriptor(Array, Symbol.species).get;
   var lowerCase = String.prototype.toLowerCase;
+  var hasOwn = Object.hasOwn;
+  var isProxy = __pmjsBuiltinRequire('node:util').types.isProxy;
 
   PMJS.plugins.installOptimization('GALV_EventDetectors', {
     id: id, owner: 'pmjs-omori', fallback: 'complete bounded search',
@@ -140,6 +142,17 @@
         }
         return field(value, '_addedHitboxUp') === undefined || known(value, ['isWithinHitboxes']);
       }
+      function eventFields(events) {
+        for (var i = 0; i < events.length; i++) {
+          if (!hasOwn(events, i)) {
+            if (i in events) return false;
+            continue;
+          }
+          var event = field(events, i);
+          if (event && (!character(event) || !known(event, ['isNormalPriority']) || !Number.isFinite(field(event, '_priorityType')))) return false;
+        }
+        return true;
+      }
       function followersReady(player, actorLookup) {
         var followers = field(player, '_followers'), data = field(followers, '_data');
         if (!known(player, ['followers', 'isCollided']) || !known(followers, ['isSomeoneCollided', 'visibleFollowers', 'isVisible']) ||
@@ -212,11 +225,8 @@
         if (!Number.isInteger(field(tileData, 'width')) || !Number.isInteger(field(tileData, 'height')) ||
             !Number.isInteger(level) || !Number.isInteger(field(gameMap, '_mapId'))) return reject('map-data');
         var events = field(gameMap, '_events'), vehicles = field(gameMap, '_vehicles');
-        if (!array(events) || !array(vehicles) || !character($gamePlayer) || !followersReady($gamePlayer, actorLookup)) return reject('party-or-collections');
-        for (var i = 0; i < events.length; i++) {
-          var event = field(events, i);
-          if (event && (!character(event) || !known(event, ['isNormalPriority']) || !Number.isFinite(field(event, '_priorityType')))) return reject('event-fields');
-        }
+        if (isProxy(events) || !array(events) || !array(vehicles) || !character($gamePlayer) || !followersReady($gamePlayer, actorLookup)) return reject('party-or-collections');
+        if (!eventFields(events)) return reject('event-fields');
         for (var i = 0; i < 2; i++) {
           var vehicle = field(vehicles, i);
           if (!character(vehicle) || !Number.isInteger(field(vehicle, '_mapId'))) return reject('vehicle-fields');
