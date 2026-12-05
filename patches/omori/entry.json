@@ -20,6 +20,7 @@
     "map-windows.js",
     "priority-pool.js",
     "reflection-sprites.js",
+    "character-frames.js",
     "tag-faces.js",
     "battle-pixi-transforms.js",
     "empty-character-sprites.js",
