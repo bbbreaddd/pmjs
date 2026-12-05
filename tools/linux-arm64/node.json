@@ -1,6 +1,6 @@
 {
-  "version": "26.12.1",
-  "artifact": "node-v26.12.1-linux-arm64.tar.xz",
-  "url": "https://nodejs.org/dist/v26.12.1/node-v26.12.1-linux-arm64.tar.xz",
-  "sha256": "42aa04922591ee5d4dbc7740d452621acf28508239daa512f5ee8c47ee224fdb"
+  "version": "27.0.0-alpha.0.2.0",
+  "artifact": "node-v27.0.0-alpha.0.2.0-linux-arm64.tar.xz",
+  "url": "https://nodejs.org/dist/v27.0.0-alpha.0.2.0/node-v27.0.0-alpha.0.2.0-linux-arm64.tar.xz",
+  "sha256": "ec7a5644ec2e6aa4fa2012425ba7255752369da0569fe84b995fbc6ea3c6f495"
 }
