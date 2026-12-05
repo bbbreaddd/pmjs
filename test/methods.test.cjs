@@ -358,3 +358,22 @@ test('unavailable hashing refuses fingerprints while preserving exact function-s
     assert.equal(ctx.PMJS.methods.matchesSource(reviewed, source), true);
   }
 });
+
+test('reviewed function fingerprints are reused while replacements and changed accepted sources are rechecked', () => {
+  const crypto = require('node:crypto');
+  let hashes = 0;
+  const ctx = context({ __pmjsBuiltinRequire(name) {
+    const module = require(name);
+    return name === 'crypto' ? { createHash(...args) { hashes++; return module.createHash(...args); } } : module;
+  } });
+  const fn = vm.runInContext('(function reviewed() { return 1; })', ctx);
+  const digest = crypto.createHash('sha256').update(fn.toString()).digest('hex');
+  const accepted = [digest];
+  for (let i=0;i<100;i++) assert.equal(ctx.PMJS.methods.matchesSource(fn, accepted), true);
+  assert.equal(hashes, 1);
+  accepted[0] = 'unreviewed';
+  assert.equal(ctx.PMJS.methods.matchesSource(fn, accepted), false);
+  const replacement = vm.runInContext('(function reviewed() { return 2; })', ctx);
+  assert.equal(ctx.PMJS.methods.matchesSource(replacement, digest), false);
+  assert.equal(hashes, 2);
+});

@@ -3,6 +3,7 @@
 (function() {
   var sourceOf = Function.prototype.call.bind(Function.prototype.toString);
   var methods = Object.create(null);
+  var reviewedSources = new WeakMap();
   var order = [];
   var installed = false;
   var installationError = null;
@@ -110,13 +111,17 @@
     }
   }
 
-  function matchesReviewedSource(source, expected, allowExact) {
+  function matchesReviewedSource(source, expected, allowExact, record) {
     if (typeof source !== 'string') return false;
     var accepted = Array.isArray(expected) ? expected : [expected];
     if (allowExact && accepted.some(function(value) {
       return typeof value === 'string' && canonicalSource(value) === canonicalSource(source);
     })) return true;
-    var digest = fingerprint(source);
+    var digest = record && typeof globalThis.__pmjsBuiltinRequire === 'function' ? record.digest : undefined;
+    if (digest === undefined || digest === null) {
+      digest = fingerprint(source);
+      if (record && digest !== null) record.digest = digest;
+    }
     return digest !== null && accepted.includes(digest);
   }
 
@@ -127,8 +132,13 @@
     fingerprint: fingerprint,
 
     matchesSource: function(fn, expected) {
-      return typeof fn === 'function' &&
-        matchesReviewedSource(sourceOf(fn), expected, true);
+      if (typeof fn !== 'function') return false;
+      var record = reviewedSources.get(fn);
+      if (!record) {
+        record = { source: canonicalSource(sourceOf(fn)) };
+        reviewedSources.set(fn, record);
+      }
+      return matchesReviewedSource(record.source, expected, true, record);
     },
 
     matchesText: function(source, expected) {
