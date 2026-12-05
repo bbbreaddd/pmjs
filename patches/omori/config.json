@@ -3,7 +3,7 @@
   "gamePreparation": "patches/omori/oneloader.cjs",
   "title": "OMORI",
   "imageCacheMaxPixels": 8388608,
-  "imageWarmCacheBytes": 0,
+  "imageWarmCacheBytes": 16777216,
   "v8SemiSpaceMiB": 8,
   "v8TurboInlining": true,
   "v8Arguments": [
