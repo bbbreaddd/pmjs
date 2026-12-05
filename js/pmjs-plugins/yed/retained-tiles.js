@@ -209,9 +209,16 @@
       if (!meta || !layer.children[0] || typeof layer.children[0].addRect !== 'function') return false;
       var grid = state.grid && (state.grid[i] = new Array(size[0] * size[1]));
       if (meta.type !== 'tilelayer' || !meta.visible) continue;
+      var priority = map._isPriorityTile(layer.layerId);
+      var width = map._mapWidth, height = map._mapHeight, data = meta.data;
+      var wraps = map.horizontalWrap || map.verticalWrap;
       for (var row = 0; row < size[1]; row++) {
+        var cy = y + row, outsideY = cy < 0 || cy >= height, base = cy * width;
         for (var column = 0; column < size[0]; column++) {
-          var gid = cell(map, meta, x + column, y + row), priority = map._isPriorityTile(layer.layerId);
+          var cx = x + column;
+          var gid = wraps ? cell(map, meta, cx, cy) :
+            outsideY || cx < 0 || cx >= width ? 0 : data[base + cx] || 0;
+          if (!gid) continue;
           var retained = null;
           if (reuse && previous.grid[i] && !priority) {
             var oldX = column + x - previous.x, oldY = row + y - previous.y;
