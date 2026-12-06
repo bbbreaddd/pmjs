@@ -601,7 +601,7 @@ bool Renderer::prepareFourTileBatches(TileLayerResource& layer) {
     auto* batch = &layer.fourBatches.back();
     int slot = 0;
     while (slot < batch->textureCount && batch->textures[slot].texture != run.texture) ++slot;
-    if (slot == 4) {
+    if (slot == tileBatchTextureLimit_) {
       layer.fourBatches.emplace_back(); batch = &layer.fourBatches.back(); slot = 0;
     }
     if (slot == batch->textureCount) batch->textures[batch->textureCount++] = run;

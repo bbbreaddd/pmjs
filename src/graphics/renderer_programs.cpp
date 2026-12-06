@@ -141,9 +141,10 @@ Renderer::Renderer(int width, int height, ImageStore& images)
   const auto* graphicsRenderer = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
   softwareSceneDepth_ = graphicsRenderer && std::string(graphicsRenderer).find("llvmpipe") != std::string::npos;
   const char* tileTextures = std::getenv("PMJS_TILE_BATCH_TEXTURES");
-  if (tileTextures && std::string(tileTextures) != "1" && std::string(tileTextures) != "4")
-    throw std::runtime_error("PMJS_TILE_BATCH_TEXTURES must be 1 or 4");
-  fourTileTextures_ = tileTextures && std::string(tileTextures) == "4";
+  if (tileTextures && std::string(tileTextures) != "1" && std::string(tileTextures) != "2" && std::string(tileTextures) != "4")
+    throw std::runtime_error("PMJS_TILE_BATCH_TEXTURES must be 1, 2 or 4");
+  tileBatchTextureLimit_ = tileTextures ? std::stoi(tileTextures) : 2;
+  fourTileTextures_ = tileBatchTextureLimit_ > 1;
   const char* nearestTile = std::getenv("PMJS_TILE_NEAREST_SHADER");
   if (nearestTile && std::string(nearestTile) != "0" && std::string(nearestTile) != "1")
     throw std::runtime_error("PMJS_TILE_NEAREST_SHADER must be 0 or 1");
@@ -449,6 +450,7 @@ void Renderer::createPixiPrograms(const std::string& precision) {
       std::string vertex(tileVertexSource), fragment(tileFragmentSource);
       vertex.insert(vertex.find('\n') + 1, "#define PMJS_FOUR_TILE_TEXTURES\n");
       fragment.insert(fragment.find('\n') + 1, "#define PMJS_FOUR_TILE_TEXTURES\n");
+      if (tileBatchTextureLimit_ == 2) fragment.insert(fragment.find('\n') + 1, "#define PMJS_TWO_TILE_TEXTURES\n");
       fourTile = linkPixiProgram(vertex.c_str(), fragment.c_str());
     }
     if (nearestTileShader_) {
@@ -460,6 +462,7 @@ void Renderer::createPixiPrograms(const std::string& precision) {
           std::string fragment(nearestTileFragmentSource);
           vertex.insert(vertex.find('\n') + 1, "#define PMJS_FOUR_TILE_TEXTURES\n");
           fragment.insert(fragment.find('\n') + 1, "#define PMJS_FOUR_TILE_TEXTURES\n");
+          if (tileBatchTextureLimit_ == 2) fragment.insert(fragment.find('\n') + 1, "#define PMJS_TWO_TILE_TEXTURES\n");
           nearestFourTile = linkPixiProgram(vertex.c_str(), fragment.c_str());
         }
       } catch (const std::exception& error) {
@@ -587,13 +590,13 @@ void Renderer::createPixiPrograms(const std::string& precision) {
   if (nearestFourTileProgram_) {
     nearestFourTileUniforms_ = queryTileProgramUniforms(nearestFourTileProgram_);
     glUseProgram(nearestFourTileProgram_);
-    for (int slot = 0; slot < 4; ++slot)
+    for (int slot = 0; slot < tileBatchTextureLimit_; ++slot)
       glUniform1i(glGetUniformLocation(nearestFourTileProgram_, ("tileImage" + std::to_string(slot)).c_str()), slot);
   }
   if (fourTileProgram_) {
     fourTileUniforms_ = queryTileProgramUniforms(fourTileProgram_);
     glUseProgram(fourTileProgram_);
-    for (int slot = 0; slot < 4; ++slot)
+    for (int slot = 0; slot < tileBatchTextureLimit_; ++slot)
       glUniform1i(glGetUniformLocation(fourTileProgram_, ("tileImage" + std::to_string(slot)).c_str()), slot);
   }
   meshPostTintOverlayProgram_ = meshOverlay;

@@ -2118,7 +2118,7 @@ void Renderer::renderScene() {
       const bool usesOverlay = command.appliesMeshPostTintOverlay || triangleMaterial || bitmapMaterial;
       const bool canvasTriangleBitmap = triangleMaterial &&
         triangleMaterial->rasterRule == TriangleBitmapMaterial::RasterRule::canvasFourSample;
-      const bool fourTextures = fourTileTextures_ && !usesOverlay && !command.maskImage &&
+      const bool fourTextures = fourTileTextures_ && layer->second.batches.size() > 1 && !usesOverlay && !command.maskImage &&
         command.primitive == RenderCommand::Primitive::tileLayer && prepareFourTileBatches(layer->second);
       // Integer unit-scale rasterization places fragments at source texel centers.
       const auto integral = [](float value, float limit) {
@@ -2204,7 +2204,7 @@ void Renderer::renderScene() {
       }
       if (fourTextures) {
         for (const auto& batch : layer->second.fourBatches) {
-          for (int slot = 0; slot < 4; ++slot) {
+          for (int slot = 0; slot < tileBatchTextureLimit_; ++slot) {
             const auto texture = batch.textures[slot < batch.textureCount ? slot : 0].texture;
             glActiveTexture(GL_TEXTURE0 + slot); glBindTexture(GL_TEXTURE_2D, texture);
             const auto nearest = textureNearestState_.find(texture);
@@ -2217,6 +2217,7 @@ void Renderer::renderScene() {
           glDrawArrays(GL_TRIANGLES, batch.first, batch.count);
           if (diagnostics_) {
             ++stats_.drawCalls; ++stats_.tileDrawCalls;
+            if (tileBatchTextureLimit_ == 2) ++stats_.twoTextureTileDrawCalls;
             if (nearestTile) ++stats_.nearestTileShaderDrawCalls;
             else if (nearestTileShader_) ++stats_.nearestTileShaderFallbackDrawCalls;
           }

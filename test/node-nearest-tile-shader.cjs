@@ -2,15 +2,16 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
+const { temporaryDirectory } = require('./helpers/temp.cjs');
 const path = require('node:path');
 const {spawnSync} = require('node:child_process');
 const {png} = require('./helpers/png.cjs');
 
 if (!process.argv.includes('--worker')) {
-  const output = fs.mkdtempSync(path.join(os.tmpdir(), 'pmjs-nearest-comparison-'));
+  const output = temporaryDirectory('pmjs-nearest-comparison-');
   try {
-    for (const textures of [1, 4]) {
+    let reference;
+    for (const textures of [1, 2, 4]) {
       const results = [0, 1].map(enabled => {
         const directory = path.join(output, `${textures}-${enabled}`); fs.mkdirSync(directory);
         const child = spawnSync(process.execPath, [__filename, process.argv[2], '--worker', directory], {
@@ -19,13 +20,20 @@ if (!process.argv.includes('--worker')) {
             SDL_AUDIODRIVER: process.env.SDL_AUDIODRIVER || 'dummy'}, encoding: 'utf8', maxBuffer: 1024 * 1024
         });
         assert.equal(child.status, 0, `${child.stderr}\n${child.signal || ''} ${child.error || ''}`);
-        return {...JSON.parse(child.stdout.trim().split('\n').at(-1)), directory};
+        return {...JSON.parse(child.stdout.trim().split('\n').find(line => line.startsWith('{"frames":'))), directory};
       });
       assert.deepEqual(results[0].frames.map(frame => frame.name), results[1].frames.map(frame => frame.name));
       for (let index = 0; index < results[0].frames.length; ++index)
         assert.ok(fs.readFileSync(path.join(results[0].directory, results[0].frames[index].file)).equals(
           fs.readFileSync(path.join(results[1].directory, results[1].frames[index].file))),
         `pixels: textures=${textures}, case=${results[0].frames[index].name}`);
+      if (reference) {
+        for (let index = 0; index < reference.frames.length; ++index)
+          assert.ok(fs.readFileSync(path.join(reference.directory, reference.frames[index].file)).equals(
+            fs.readFileSync(path.join(results[1].directory, results[1].frames[index].file))),
+          `batching pixels: textures=${textures}, case=${reference.frames[index].name}`);
+      } else reference = results[1];
+      if (textures === 2) assert.ok(results[1].two > 0, 'two-texture shader actually draws');
       assert.equal(results[0].draws, results[1].draws, 'shader selection preserves physical batching');
       assert.equal(results[0].filters, results[1].filters, 'shader selection preserves filter passes');
       assert.equal(results[0].filterTargets, results[1].filterTargets, 'shader selection preserves filter targets');
@@ -41,7 +49,7 @@ if (!process.argv.includes('--worker')) {
 
 async function main() {
   const native = require(path.resolve(process.argv[2]));
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pmjs-nearest-tiles-'));
+  const root = temporaryDirectory('pmjs-nearest-tiles-');
   const frames = [], layers = [], canvases = [], images = [], plans = [];
   const width = 816, height = 624;
   const enabled = process.env.PMJS_TILE_NEAREST_SHADER === '1';
@@ -208,7 +216,7 @@ async function main() {
     native.canvas.writePremultipliedPixels(sources[0].handle, 0, 0, 32, 32, new Uint8Array(32 * 32 * 4).fill(255));
     assert.notDeepEqual(frame('filtered canvas after write', mutable, {filter: paddedFilter}), filteredWritten);
     const stats = native.render.stats();
-    console.log(JSON.stringify({frames, draws: stats.tileDrawCalls,
+    console.log(JSON.stringify({frames, draws: stats.tileDrawCalls, two: stats.twoTextureTileDrawCalls,
       active: stats.nearestTileShaderDrawCalls, fallback: stats.nearestTileShaderFallbackDrawCalls,
       filters: stats.filterDrawCalls, filterTargets: stats.filterTargetAcquires,
       filterClears: stats.filterTargetClears}));

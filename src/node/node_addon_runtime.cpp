@@ -623,6 +623,7 @@ napi_value rendererStats(napi_env env, napi_callback_info) try {
       std::pair{"spriteBatchSamplingBreaks", double(stats.spriteBatchSamplingBreaks)},
       std::pair{"spriteBatchStateBreaks", double(stats.spriteBatchStateBreaks)},
       std::pair{"spriteBatchTextureBindings", double(stats.spriteBatchTextureBindings)},
+      std::pair{"twoTextureTileDrawCalls", double(stats.twoTextureTileDrawCalls)},
       std::pair{"tileBatchUniformUpdates", double(stats.tileBatchUniformUpdates)},
       std::pair{"tileBatchUniformUpdatesSkipped", double(stats.tileBatchUniformUpdatesSkipped)},
       std::pair{"renderPreparationMs", stats.renderPreparationMs},

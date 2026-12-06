@@ -153,6 +153,7 @@ struct RendererStats {
   std::uint64_t effectSpriteDrawCalls = 0;
   std::uint64_t colorMatrixSpriteDrawCalls = 0;
   std::uint64_t tileDrawCalls = 0;
+  std::uint64_t twoTextureTileDrawCalls = 0;
   std::uint64_t tileBatchUniformUpdates = 0;
   std::uint64_t tileBatchUniformUpdatesSkipped = 0;
   std::uint64_t nearestTileShaderDrawCalls = 0;
@@ -416,6 +417,7 @@ class Renderer {
 
   bool prepareFourTileBatches(TileLayerResource& layer);
   bool fourTileTextures_ = false;
+  int tileBatchTextureLimit_ = 2;
   bool nearestTileShader_ = false;
   bool softwareSceneDepth_ = false;
   std::uint32_t fourTileProgram_ = 0;

@@ -1063,13 +1063,20 @@ constexpr const char* nearestTileFragmentSource = R"(#version 300 es
   in highp vec2 logicalUv;
 #ifdef PMJS_FOUR_TILE_TEXTURES
   flat in highp vec4 tileTextureInfo;
-  uniform highp sampler2D tileImage0, tileImage1, tileImage2, tileImage3;
+  uniform highp sampler2D tileImage0, tileImage1;
+#ifndef PMJS_TWO_TILE_TEXTURES
+  uniform highp sampler2D tileImage2, tileImage3;
+#endif
   #define texturePremultiplied (tileTextureInfo.w > 0.5)
   highp vec4 tileSample(highp vec2 uv) {
     if (tileTextureInfo.x < 0.5) return texture(tileImage0, uv);
+#ifdef PMJS_TWO_TILE_TEXTURES
+    return texture(tileImage1, uv);
+#else
     if (tileTextureInfo.x < 1.5) return texture(tileImage1, uv);
     if (tileTextureInfo.x < 2.5) return texture(tileImage2, uv);
     return texture(tileImage3, uv);
+#endif
   }
 #else
   uniform highp sampler2D image;
@@ -1717,19 +1724,30 @@ constexpr const char* tileFragmentSource = R"(#version 300 es
   uniform highp vec4 color;
 #ifdef PMJS_FOUR_TILE_TEXTURES
   flat in highp vec4 tileTextureInfo;
-  uniform highp sampler2D tileImage0, tileImage1, tileImage2, tileImage3;
+  uniform highp sampler2D tileImage0, tileImage1;
+#ifndef PMJS_TWO_TILE_TEXTURES
+  uniform highp sampler2D tileImage2, tileImage3;
+#endif
   #define texturePremultiplied (tileTextureInfo.w > 0.5)
   highp vec4 tileSample(highp vec2 uv) {
     if (tileTextureInfo.x < 0.5) return texture(tileImage0, uv);
+#ifdef PMJS_TWO_TILE_TEXTURES
+    return texture(tileImage1, uv);
+#else
     if (tileTextureInfo.x < 1.5) return texture(tileImage1, uv);
     if (tileTextureInfo.x < 2.5) return texture(tileImage2, uv);
     return texture(tileImage3, uv);
+#endif
   }
   highp vec4 tileFetch(ivec2 pixel) {
     if (tileTextureInfo.x < 0.5) return texelFetch(tileImage0, pixel, 0);
+#ifdef PMJS_TWO_TILE_TEXTURES
+    return texelFetch(tileImage1, pixel, 0);
+#else
     if (tileTextureInfo.x < 1.5) return texelFetch(tileImage1, pixel, 0);
     if (tileTextureInfo.x < 2.5) return texelFetch(tileImage2, pixel, 0);
     return texelFetch(tileImage3, pixel, 0);
+#endif
   }
   #define imageDimensions tileTextureInfo.yz
   ivec2 tileDimensions() { return ivec2(tileTextureInfo.yz); }
