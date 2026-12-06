@@ -153,6 +153,8 @@ struct RendererStats {
   std::uint64_t effectSpriteDrawCalls = 0;
   std::uint64_t colorMatrixSpriteDrawCalls = 0;
   std::uint64_t tileDrawCalls = 0;
+  std::uint64_t tileBatchUniformUpdates = 0;
+  std::uint64_t tileBatchUniformUpdatesSkipped = 0;
   std::uint64_t nearestTileShaderDrawCalls = 0;
   std::uint64_t nearestTileShaderFallbackDrawCalls = 0;
   std::uint64_t filterDrawCalls = 0;

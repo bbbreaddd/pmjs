@@ -2224,13 +2224,22 @@ void Renderer::renderScene() {
         glActiveTexture(GL_TEXTURE0);
         continue;
       }
+      int textureWidth = -1, textureHeight = -1, premultiplied = -1;
       for (const auto& batch : layer->second.batches) {
-        glUniform1i(uniforms.texturePremultiplied, batch.premultiplied);
-        if (bitmapMaterial) glUniform1i(uniforms.mvPremultipliedInput,
-          batch.premultiplied || bitmapMaterial->alphaMode == AlphaMode::premultiplied);
-        glUniform2f(uniforms.textureSize,
-                    static_cast<float>(batch.textureWidth),
-                    static_cast<float>(batch.textureHeight));
+        if (premultiplied != batch.premultiplied) {
+          premultiplied = batch.premultiplied;
+          glUniform1i(uniforms.texturePremultiplied, premultiplied);
+          if (bitmapMaterial) glUniform1i(uniforms.mvPremultipliedInput,
+            premultiplied || bitmapMaterial->alphaMode == AlphaMode::premultiplied);
+          if (diagnostics_) stats_.tileBatchUniformUpdates += bitmapMaterial ? 2 : 1;
+        } else if (diagnostics_) stats_.tileBatchUniformUpdatesSkipped += bitmapMaterial ? 2 : 1;
+        if (textureWidth != batch.textureWidth || textureHeight != batch.textureHeight) {
+          textureWidth = batch.textureWidth;
+          textureHeight = batch.textureHeight;
+          glUniform2f(uniforms.textureSize, static_cast<float>(textureWidth),
+                      static_cast<float>(textureHeight));
+          if (diagnostics_) ++stats_.tileBatchUniformUpdates;
+        } else if (diagnostics_) ++stats_.tileBatchUniformUpdatesSkipped;
         glBindTexture(GL_TEXTURE_2D, batch.texture);
         const auto nearest = textureNearestState_.find(batch.texture);
         if (nearest == textureNearestState_.end() ||
