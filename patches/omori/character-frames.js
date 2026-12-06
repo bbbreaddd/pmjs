@@ -21,7 +21,7 @@
       characterBlockY:'20953a88f0212e8821f2ed3cc0e3557ecf2988c1082a7c3dbc6444f89cea6de6',
       characterPatternX:'d8367f4faa2dd88f43d512d35c9c2af9873798f219bac91f4589c9d88f1c6b95',
       characterPatternY:'d82f8f1ef9c986740a1d6e0aed4c655f17a2847ddfe3305a5737859694d8c59d'};
-    var names=Object.keys(hashes),aliases=[];
+    var names=Object.keys(hashes),aliases={};
     if(identity.digest!=='48c9f0905ec88a61d0650a12135dfaad95b5757315362f29a381eaf7c33e7d0a' || !custom || !base || !emf ||
         !PMJS.methods.matchesSource(original,'61f013f3e685102f24712e68f58e322320f9d8eeff9a2829c9f892eca7385b61') ||
         !PMJS.methods.matchesSource(base.Sprite_Character_updateCharacterFrame,'cad75eb891c406dd62c3020730a506d6d3e18677989b51047e86162c58b102dd') ||
@@ -29,16 +29,28 @@
         !names.every(function(key){return PMJS.methods.matchesSource(p[key],hashes[key]) && PMJS.methods.matchesSource(custom['Sprite_Character_'+key],stock[key]);})){
       PMJS.optimizations.refuse(id,'unrecognized character frame composition');return;
     }
-    var methods={};names.forEach(function(key){methods[key]=p[key];aliases.push([custom,'Sprite_Character_'+key,custom['Sprite_Character_'+key]]);});
-    aliases.push([base,'Sprite_Character_updateCharacterFrame',base.Sprite_Character_updateCharacterFrame],
-      [emf,'SpriteCharacter_patternWidth',emf.SpriteCharacter_patternWidth]);
+    var methods={};names.forEach(function(key){methods[key]=p[key];aliases[key]=custom['Sprite_Character_'+key];});
+    var baseFrame=base.Sprite_Character_updateCharacterFrame,emfWidth=emf.SpriteCharacter_patternWidth;
     var stats={compiled:0,fallback:0};
     PMJS.omoriCharacterFrames={diagnostics:function(){return Object.assign({},stats);}};
     p.updateCharacterFrame=function(){
       var valid=this.constructor===Sprite_Character && this._character && this.bitmap &&
         !(identity.mods && !identity.mods.valid) && _TDS_.CustomCharacterRectangles===custom && _TDS_.OmoriBASE===base && ModernAlgebra.EMF===emf;
-      for(var i=0;valid && i<names.length;i++)valid=this[names[i]]===methods[names[i]];
-      for(var i=0;valid && i<aliases.length;i++)valid=aliases[i][0][aliases[i][1]]===aliases[i][2];
+      valid=valid &&
+        this.patternWidth===methods.patternWidth &&
+        this.patternHeight===methods.patternHeight &&
+        this.characterBlockX===methods.characterBlockX &&
+        this.characterBlockY===methods.characterBlockY &&
+        this.characterPatternX===methods.characterPatternX &&
+        this.characterPatternY===methods.characterPatternY &&
+        custom.Sprite_Character_patternWidth===aliases.patternWidth &&
+        custom.Sprite_Character_patternHeight===aliases.patternHeight &&
+        custom.Sprite_Character_characterBlockX===aliases.characterBlockX &&
+        custom.Sprite_Character_characterBlockY===aliases.characterBlockY &&
+        custom.Sprite_Character_characterPatternX===aliases.characterPatternX &&
+        custom.Sprite_Character_characterPatternY===aliases.characterPatternY &&
+        base.Sprite_Character_updateCharacterFrame===baseFrame &&
+        emf.SpriteCharacter_patternWidth===emfWidth;
       if(!valid){stats.fallback++;return original.apply(this,arguments);}
       stats.compiled++;
       var c=this._character;

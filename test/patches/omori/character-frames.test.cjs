@@ -42,3 +42,19 @@ test('foreign helpers, changed alias owners, source invalidation and subclasses 
   }
   const unknown=fixture(false);unknown.sprite.updateCharacterFrame();assert.equal(unknown.sprite.fallback,1);
 });
+
+test('every replaced frame helper and alias returns to ordinary dispatch',()=>{
+  for(const key of ['patternWidth','patternHeight','characterBlockX','characterBlockY','characterPatternX','characterPatternY']){
+    for(const alias of [false,true]){
+      const f=fixture();
+      if(alias)f.custom['Sprite_Character_'+key]=()=>0;
+      else f.sprite[key]=()=>0;
+      f.sprite.updateCharacterFrame();
+      assert.equal(f.sprite.fallback,1,key+(alias?' alias':' helper'));
+      assert.equal(f.sprite.frames.length,0);
+    }
+  }
+  for(const edit of [f=>{f.base.Sprite_Character_updateCharacterFrame=()=>0;},f=>{f.emf.SpriteCharacter_patternWidth=()=>0;}]){
+    const f=fixture();edit(f);f.sprite.updateCharacterFrame();assert.equal(f.sprite.fallback,1);
+  }
+});
