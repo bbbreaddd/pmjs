@@ -2,7 +2,7 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const {loadPmjsRuntime,runModule}=require('../../helpers/runtime-context.cjs');
 function fixture(installed=true,qualified=true,qte=false){
-  const yf={};
+  const yf={}, reservations=[];let reservationId=0;
   const calls={message:0,scroll:0,name:0,skip:0},message={busy:false,scroll:false,isBusy(){return this.busy;},scrollMode(){return this.scroll;}},temp={};
   class Container{
     constructor(name){this.name=name;this.children=[];}
@@ -19,7 +19,7 @@ function fixture(installed=true,qualified=true,qte=false){
     isClosing(){return false;}
   }
   const system={show:false,enable:false,initChoiceShow(){if(!this.show){this.show=true;this.choices=[];}},initChoiceEnable(){if(!this.enable){this.enable=true;this.disabled=[];}}};
-  class Scene_Base extends Container{isBusy(){return false;}}
+  class Scene_Base extends Container{constructor(name){super(name);this._imageReservationId=++reservationId;}isBusy(){return false;}}
   class Scene_Map extends Scene_Base{
     constructor(){super('scene');this.addChild(new Container('sprites'));this._windowLayer=new Container('layer');this.addChild(this._windowLayer);}
     addWindow(window){this._windowLayer.addChild(window);}
@@ -37,13 +37,13 @@ function fixture(installed=true,qualified=true,qte=false){
   Scene_Map.prototype.createQTEWindows=function(){for(const key of ["_QTEWindowSmash","_QTEWindowStopTheArrow","_QTEWindowHitTheMark"]){this[key]=new Qte();this.addChild(this[key]);}};
   function baseAll(){this.createMessageWindow();this.createScrollTextWindow();this.createNameInputWindows();}
   class Skip extends Window{constructor(){super('skip');calls.skip++;}}
-  const c=loadPmjsRuntime({Scene_Map,Scene_Base,Window_SkipCutscene:Skip,Window_OmoriMapQTESmash:Qte,Window_OmoriStopTheArrow:Qte,Window_OmoriHitTheMark:Qte,PIXI:{Container},$gameSystem:system,$gameMessage:message,$gameTemp:temp,
+  const c=loadPmjsRuntime({ImageManager:{reserveSystem(name,hue,id){reservations.push({name,hue,id});}},Scene_Map,Scene_Base,Window_SkipCutscene:Skip,Window_OmoriMapQTESmash:Qte,Window_OmoriStopTheArrow:Qte,Window_OmoriHitTheMark:Qte,PIXI:{Container},$gameSystem:system,$gameMessage:message,$gameTemp:temp,
     Yanfly:yf,Olivia:{SkipCutscene:{___Scene_Map_createAllWindows___:baseAll}},_TDS_:{OmoriBASE:{Scene_Map_createMessageWindow:Scene_Map.prototype.createMessageWindow}},
     $plugins:[],readGameBytes:()=>Buffer.from(''),__pmjsBuiltinRequire(name){return name==='node:crypto'?{createHash:()=>({update(){return this;},digest:()=> '48c9f0905ec88a61d0650a12135dfaad95b5757315362f29a381eaf7c33e7d0a'})}:require(name);},
     PMJS:{methods:{matchesSource:()=>qualified},optimizations:{register(){},isEnabled:()=>true,refuse(){}},phases:{on(_phase,_id,fn){fn();}}}},[]);
   if(installed){runModule(c,'patches/omori/source-contract.js');runModule(c,'patches/omori/map-windows.js');}
   if(installed && qualified){const initial=new Scene_Map();initial.createMessageWindow();if(qte)initial.createQTEWindows();calls.message=0;qteCalls.length=0;}
-  const scene=new Scene_Map();scene.createAllWindows();if(qte)scene.createQTEWindows();c.SceneManager={_scene:scene,isCurrentSceneStarted:()=>true};return {scene,calls,message,temp,system,c,qteCalls};
+  const scene=new Scene_Map();scene.createAllWindows();if(qte)scene.createQTEWindows();c.SceneManager={_scene:scene,isCurrentSceneStarted:()=>true};return {scene,calls,message,temp,system,c,qteCalls,reservations};
 }
 test('closed windows remain deferred through ordinary map ticks and materialize in eager child order on access',()=>{
   const f=fixture(),reference=fixture(false);
@@ -81,6 +81,8 @@ test('QTE windows construct individually on interpreter access with ordinary set
   const f=fixture(true,true,true),reference=fixture(false,true,true);
   for(let i=0;i<8;i++)f.scene.update();
   assert.equal(f.qteCalls.length,0);
+  assert.deepEqual(f.reservations.map(entry=>entry.name),['QTE Smash Background','QTE Arrow','QTE_OMORI_ATLAS','ACSArrows']);
+  assert.ok(f.reservations.every(entry=>entry.id===f.scene._imageReservationId && entry.hue===0));
   f.scene._QTEWindowStopTheArrow.setup('left');
   assert.equal(f.qteCalls.length,1);assert.equal(f.scene._QTEWindowStopTheArrow.value,'left');
   assert.equal(f.scene._QTEWindowStopTheArrow._animationCount,0);
@@ -89,4 +91,13 @@ test('QTE windows construct individually on interpreter access with ordinary set
   for(const key of ['_messageWindow','_scrollTextWindow','_nameInputLetterWindow','_skipCutsceneWindow'])void f.scene[key];
   assert.deepEqual(f.scene.children.map(c=>c.name),reference.scene.children.map(c=>c.name));
   f.scene.update();assert.equal(f.scene._QTEWindowStopTheArrow._animationCount,1);
+});
+
+test('QTE construction stays eager when scene-owned image reservations are unavailable',()=>{
+  const f=fixture(true,true,true);
+  delete f.c.ImageManager.reserveSystem;
+  const scene=new f.c.Scene_Map();
+  scene.createQTEWindows();
+  assert.equal(f.qteCalls.length,3);
+  assert.equal(Object.getOwnPropertyDescriptor(scene,'_QTEWindowSmash').get,undefined);
 });

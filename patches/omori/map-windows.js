@@ -118,8 +118,16 @@
         PMJS.methods.matchesSource(qte,'ad6fe683520208fb4f59d19b53081adf051791d3eb398502082bf64f18b8ec4b')) {
       var firstQte=true;
       p.createQTEWindows=function() {
-        // Load QTE assets on initial entry as before; later maps retain on-demand windows.
+        // Preserve ordinary first-entry construction.
         if(firstQte){firstQte=false;return qte.apply(this,arguments);}
+        if(!globalThis.ImageManager || typeof ImageManager.reserveSystem!=='function' ||
+            this._imageReservationId===undefined) {
+          return qte.apply(this,arguments);
+        }
+        // Scene readiness must include these assets even while their windows are deferred.
+        ['QTE Smash Background','QTE Arrow','QTE_OMORI_ATLAS','ACSArrows'].forEach(function(name){
+          ImageManager.reserveSystem(name,0,this._imageReservationId);
+        },this);
         var scene=this;
         [['_QTEWindowSmash',Window_OmoriMapQTESmash],
           ['_QTEWindowStopTheArrow',Window_OmoriStopTheArrow],
