@@ -14,6 +14,8 @@ sudo apt install build-essential cmake ninja-build pkg-config python3 git binuti
 
 The first build downloads and prepares the target compiler, libraries, and Node.js. Binary will by default be placed in `dist/pmjs-arm64/`.
 
+Use `--jobs N` to set the number of parallel jobs or `--output PATH` to choose another output directory.
+
 Some game configurations require newer V8 options than the system Node provides.
 The pinned Linux x64 SDK can be prepared without replacing the system installation:
 
@@ -22,8 +24,6 @@ python3 tools/linux-arm64/prepare-node.py --spec tools/linux-x64/node.json --out
 ```
 
 Use its `bin/node` when running those configurations locally.
-
-Use `--jobs N` to set the number of parallel jobs or `--output PATH` to choose another output directory.
 
 To package the default ARM64 build, run `python3 tools/release.py package`. Use `--format squashfs` or `--format all` to include SquashFS (`sudo apt install squashfs-tools`).
 
