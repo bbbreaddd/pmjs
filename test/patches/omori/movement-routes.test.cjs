@@ -57,23 +57,6 @@ test('active commands, foreign routes, plugin fields and replaced serializers re
   }
 });
 
-test('scheduler installation retains its materialization boundary and later serializer replacements fall back',()=>{
-  const c=fixture();
-  vm.runInContext(`
-    var materializations=0;
-    function materialize(){materializations++;}
-    PMJS.mv={eventUpdateSchedule:{materialize:materialize}};
-    (function(original){JsonEx.stringify=function () {
-              materialize();
-              return original.apply(this, arguments);
-            };})(JsonEx.stringify);
-    new Scene_Map().start();event.setMoveRoute(route);
-  `,c);
-  assert.equal(c.copies,0);assert.equal(c.materializations,1);
-  vm.runInContext('JsonEx.stringify=function(value){return JSON.stringify(value);};event.setMoveRoute(route)',c);
-  assert.equal(c.copies,1);
-});
-
 test('non-enumerable route entries preserve serializer counter fallback',()=>{
   const c=fixture();vm.runInContext('Object.defineProperty(route.list,"0",{enumerable:false});copy.call(JsonEx,route);var wantedId=JsonEx._id;event.setMoveRoute(route);',c);
   assert.equal(c.copies,1);assert.equal(c.JsonEx._id,c.wantedId);

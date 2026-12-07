@@ -14,18 +14,6 @@
     var copied=0;
     PMJS.omoriEmptyMovementRoutes={diagnostics:function(){return {copied:copied};}};
     var methods=Object.keys(JsonEx).filter(function(key){return typeof JsonEx[key]==='function';}).map(function(key){return [key,JsonEx[key]];});
-    var materialize=null, startMap=Scene_Map.prototype.start;
-    var start=Scene_Map.prototype.start=function() {
-      var value=startMap.apply(this,arguments);
-      if (Scene_Map.prototype.start===start) Scene_Map.prototype.start=startMap;
-      var schedule=PMJS.mv && PMJS.mv.eventUpdateSchedule;
-      if (schedule && PMJS.methods.matchesSource(JsonEx.stringify,
-          '0a90f39fff668da635b525db91165deb0d52f64775ea61f50c477fa37d3ad68a')) {
-        methods=methods.map(function(entry){return entry[0]==='stringify' ? ['stringify',JsonEx.stringify] : entry;});
-        materialize=schedule.materialize;
-      }
-      return value;
-    };
     function plain(value,keys) {
       if (!value || isProxy(value) || Object.getPrototypeOf(value)!==Object.prototype) return false;
       var names=Reflect.ownKeys(value);
@@ -57,7 +45,6 @@
       // Preserve the serializer's observable ID counter without building its graph.
       var counter=Object.getOwnPropertyDescriptor(JsonEx,'_id');
       if (!counter || !counter.writable || typeof counter.value!=='number') return original.apply(this,arguments);
-      if (materialize) materialize();
       JsonEx._id=5;
       copied++;
       assign.call(this,{list:[{code:0,parameters:[]}],repeat:route.repeat,skippable:route.skippable,wait:route.wait});

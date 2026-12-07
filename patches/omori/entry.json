@@ -14,7 +14,6 @@
     "tile-point-revisions.js",
     "autorun-index.js",
     "event-mini-label.js",
-    "update-scheduler.js",
     "map-prefetch.js",
     "movement-routes.js",
     "map-windows.js",
