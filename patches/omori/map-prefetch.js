@@ -15,7 +15,9 @@
     var stats={requested:0,loaded:0,released:0,failed:0,bytes:0,maps:[],readyImages:[]};
     PMJS.omoriMapPrefetch={diagnostics:function(){return Object.assign({},stats,{maps:stats.maps.slice(),readyImages:stats.readyImages.slice()});}};
     function release(image){NativeHost.images.release(image.handle);stats.released++;}
-    function clear(){generation++;held.forEach(release);held=[];bytes=stats.bytes=0;}
+    function clear(){generation++;held.forEach(release);held=[];bytes=stats.bytes=0;stats.readyImages=[];stats.maps=[];current=undefined;}
+    function relevant(token,owner){return token===generation && current===owner && owner===globalThis.$dataMap &&
+      !(identity.mods && !identity.mods.valid) && !(PMJS.tasks && PMJS.tasks.stopped);}
     if(PMJS.tasks && PMJS.tasks.onStop)PMJS.tasks.onStop(clear);
     function neighbors(){
       var ids=new Set();
@@ -35,10 +37,10 @@
       return Array.from(ids).filter(function(mapId){return Number.isInteger(mapId) && mapId>0 && mapId!==$gameMap.mapId();}).slice(0,2);
     }
     function prepare(){
+      if(identity.mods && !identity.mods.valid || PMJS.tasks && PMJS.tasks.stopped){clear();return;}
       if(current===$dataMap)return;
-      clear();current=$dataMap;stats.readyImages=[];
-      if(identity.mods && !identity.mods.valid)return;
-      var token=generation,queue=[],seen=new Set();stats.maps=neighbors();
+      clear();current=$dataMap;
+      var token=generation,owner=current,queue=[],seen=new Set();stats.maps=neighbors();
       stats.maps.forEach(function(mapId){
         var entry=NativeHost.assets.preparedMapIndex && NativeHost.assets.preparedMapIndex[mapId];
         if(!entry || entry.renderer!=='tiled' || !entry.identity || !Array.isArray(entry.sources))return;
@@ -49,7 +51,8 @@
         });
       });
       function next(){
-        if(token!==generation || identity.mods && !identity.mods.valid || PMJS.tasks && PMJS.tasks.stopped || !queue.length || held.length>=4)return;
+        if(!relevant(token,owner)){if(token===generation)clear();return;}
+        if(!queue.length || held.length>=4)return;
         var entry=queue.shift(),source=entry.source,load;
         try{
           var retain=PMJS.images.shouldRetainPixels(source);
@@ -59,13 +62,14 @@
           else {next();return;}
           stats.requested++;
         }catch(error){stats.failed++;next();return;}
-        Promise.resolve(load).then(function(image){
+        function complete(image){
+          if(!relevant(token,owner)){if(token===generation)clear();if(image)release(image);return;}
           if(!image){stats.failed++;next();return;}
-          if(token!==generation || PMJS.tasks && PMJS.tasks.stopped){release(image);return;}
           var size=image.width*image.height*4;
-          if(!Number.isSafeInteger(size) || size<0 || bytes+size>budget){release(image);return;}
+          if(!Number.isSafeInteger(size) || size<0 || bytes+size>budget){release(image);next();return;}
           held.push(image);stats.readyImages.push({source:source,identity:entry.identity,handle:image.handle});bytes+=size;stats.bytes=bytes;stats.loaded++;next();
-        },function(){stats.failed++;next();});
+        }
+        Promise.resolve(load).then(complete,function(){complete(null);});
       }
       if(PMJS.tasks && PMJS.tasks.enqueue)PMJS.tasks.enqueue(next);else next();
     }

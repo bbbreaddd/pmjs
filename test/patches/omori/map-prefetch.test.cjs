@@ -26,7 +26,7 @@ test('encrypted hints use logical-source decryption and oversized images release
   const encrypted=fixture({encrypted:true});new encrypted.Scene().start();await new Promise(setImmediate);
   assert.equal(encrypted.loads[0].path,'img/tilesets/tile0.rpgmvp');assert.equal(encrypted.loads[0].identity,'map95');
   const large=fixture({loader:()=>Promise.resolve({handle:99,width:4096,height:4096})});new large.Scene().start();await new Promise(setImmediate);
-  assert.deepEqual(large.released,[99]);assert.equal(large.loads.length,1);assert.equal(large.c.PMJS.omoriMapPrefetch.diagnostics().bytes,0);
+  assert.deepEqual(large.released,[99,99,99,99,99,99]);assert.equal(large.loads.length,6);assert.equal(large.c.PMJS.omoriMapPrefetch.diagnostics().bytes,0);
 });
 test('map changes discard late completions and invalidated or unknown sources issue no new requests',async()=>{
   const resolutions=[],f=fixture({loader:()=>new Promise(resolve=>resolutions.push(resolve))});new f.Scene().start();
@@ -34,4 +34,32 @@ test('map changes discard late completions and invalidated or unknown sources is
   assert.deepEqual(f.released,[44]);assert.equal(f.c.PMJS.omoriMapPrefetch.diagnostics().bytes,0);
   f.mods.valid=false;f.c.$dataMap=f.data;new f.Scene().start();assert.equal(f.loads.length,1);
   const unknown=fixture({unknown:true});new unknown.Scene().start();assert.equal(unknown.loads.length,0);
+});
+
+test('source invalidation discards a pending image and clears current ownership diagnostics',async()=>{
+  let resolve;const f=fixture({loader:()=>new Promise(r=>resolve=r)});
+  new f.Scene().start();f.mods.valid=false;resolve({handle:77,width:512,height:512});
+  await new Promise(setImmediate);
+  assert.deepEqual(f.released,[77]);assert.equal(f.loads.length,1);
+  const stats=f.c.PMJS.omoriMapPrefetch.diagnostics();assert.equal(stats.bytes,0);
+  assert.deepEqual(Array.from(stats.readyImages),[]);assert.deepEqual(Array.from(stats.maps),[]);
+});
+test('an oversized result does not starve smaller following images and stop releases held ownership',async()=>{
+  let count=0;const f=fixture({loader:()=>Promise.resolve({handle:++count,width:count===1?4096:512,height:count===1?4096:512})});
+  new f.Scene().start();await new Promise(setImmediate);
+  assert.equal(f.loads.length,5);assert.deepEqual(f.released,[1]);
+  f.stop();assert.deepEqual(f.released,[1,2,3,4,5]);
+  assert.equal(f.c.PMJS.omoriMapPrefetch.diagnostics().readyImages.length,0);
+});
+test('shutdown discards a pending completion exactly once',async()=>{
+  let resolve;const f=fixture({loader:()=>new Promise(r=>resolve=r)});
+  new f.Scene().start();f.c.PMJS.tasks.stopped=true;f.stop();resolve({handle:5,width:512,height:512});
+  await new Promise(setImmediate);assert.deepEqual(f.released,[5]);assert.equal(f.loads.length,1);
+});
+
+test('an invalidated rejected load releases earlier completed ownership',async()=>{
+ let reject,attempt=0;const f=fixture({loader:()=>++attempt===1?Promise.resolve({handle:1,width:512,height:512}):new Promise((_resolve,r)=>reject=r)});
+ new f.Scene().start();await new Promise(setImmediate);f.mods.valid=false;reject(Error('load'));
+ await new Promise(setImmediate);assert.deepEqual(f.released,[1]);
+ assert.equal(f.c.PMJS.omoriMapPrefetch.diagnostics().readyImages.length,0);
 });
