@@ -55,7 +55,7 @@ function createFixture(options = {}) {
     Bitmap,
     Input: {
       keyMapper: { 90: 'ok' },
-      _updateGamepadState() {},
+      _updateGamepadState: options.updateGamepadState || function() {},
       _onKeyDown() {}
     },
     Scene_OmoriTitleScreen,
@@ -166,4 +166,43 @@ test('stale and disconnected controller indices resolve the connected vendor', (
     assert.equal(new f.scope.Bitmap().determineVendorRect(), 72);
     assert.equal(f.scope.Input._lastGamepad, 1);
   }
+});
+
+test('switching controller input refreshes cached title hints even when gamepad tips stay enabled', () => {
+  const pads = [
+    { index: 0, connected: true, id: 'Sony (Vendor: 054c)', mapping: 'standard', buttons: [{ pressed: true }], axes: [] },
+    { index: 1, connected: true, id: 'Xbox', mapping: 'standard', buttons: [{ pressed: true }], axes: [] }
+  ];
+  const f = createFixture({ gamepads: pads, updateGamepadState(gamepad) { this._lastGamepad = gamepad.index; } });
+  f.scope.Input._lastGamepad = 0;
+  f.scope.ConfigManager.applyData({ gamepadTips: true });
+  f.scene.refreshCommandHints();
+  f.scope.Input._updateGamepadState(pads[1]);
+  assert.equal(f.scope.ConfigManager.gamepadTips, true);
+  assert.equal(f.scope.Input._lastGamepad, 1);
+  assert.equal(f.getHintRefreshes(), 2);
+  f.scope.Input._updateGamepadState(pads[1]);
+  assert.equal(f.getHintRefreshes(), 2);
+});
+
+test('controller connection and active-controller removal refresh vendor hints without changing saved preference', () => {
+  const sony = { index: 0, connected: true, id: 'Sony (Vendor: 054c)', mapping: 'standard' };
+  const xbox = { index: 1, connected: true, id: 'Xbox', mapping: 'standard' };
+  const f = createFixture({ gamepads: [sony, xbox] });
+  f.scope.Input._lastGamepad = 0;
+  f.scope.ConfigManager.applyData({ gamepadTips: true });
+  f.scene.refreshCommandHints();
+  f.emit('gamepadconnected', { gamepad: xbox });
+  assert.equal(f.getHintRefreshes(), 2);
+  f.setGamepads([sony, null]);
+  f.emit('gamepaddisconnected', { gamepad: xbox });
+  assert.equal(f.scope.Input._lastGamepad, 0);
+  assert.equal(f.getHintRefreshes(), 3);
+  f.setGamepads([]);
+  f.emit('gamepaddisconnected', { gamepad: sony });
+  assert.equal(f.scope.ConfigManager.gamepadTips, true);
+  assert.equal(f.getHintRefreshes(), 4);
+  f.setGamepads([sony]);
+  f.emit('gamepadconnected', { gamepad: sony });
+  assert.equal(f.getHintRefreshes(), 5);
 });

@@ -41,10 +41,10 @@
     return false;
   }
 
-  function setGamepadTips(enabled) {
+  function setGamepadTips(enabled, refresh) {
     if (typeof ConfigManager === 'undefined') return;
     var next = !!enabled;
-    if (ConfigManager.gamepadTips === next) return;
+    if (ConfigManager.gamepadTips === next && !refresh) return;
     ConfigManager.gamepadTips = next;
     var scene = globalThis.SceneManager && SceneManager._scene;
     if (scene && typeof scene.refreshCommandHints === 'function' && scene._commandHints) {
@@ -153,10 +153,10 @@
       if (typeof Input._updateGamepadState === 'function') {
         var updateGamepadState = Input._updateGamepadState;
         Input._updateGamepadState = function(gamepad) {
+          var previousIndex = Input._lastGamepad;
           var result = updateGamepadState.apply(this, arguments);
           if (hasActivePadInput(gamepad)) {
-            if (gamepad && gamepad.index !== undefined) Input._lastGamepad = gamepad.index;
-            if (manualPreference !== false) setGamepadTips(true);
+            if (manualPreference !== false) setGamepadTips(true, Input._lastGamepad !== previousIndex);
           }
           return result;
         };
@@ -180,12 +180,16 @@
             typeof Input !== 'undefined') {
           Input._lastGamepad = event.gamepad.index;
         }
-        if (manualPreference !== false) setGamepadTips(true);
+        if (manualPreference !== false) setGamepadTips(true, !!(event && event.gamepad));
       });
       globalThis.addEventListener('gamepaddisconnected', function() {
-        if (manualPreference === null &&
-            !activeGamepad(typeof Input !== 'undefined' ? Input._lastGamepad : undefined)) {
+        var previousIndex = globalThis.Input && Input._lastGamepad;
+        var pad = activeGamepad(previousIndex);
+        if (globalThis.Input && pad && pad.index !== undefined) Input._lastGamepad = pad.index;
+        if (manualPreference === null && !pad) {
           setGamepadTips(false);
+        } else if (typeof ConfigManager !== 'undefined' && ConfigManager.gamepadTips) {
+          setGamepadTips(true, !pad || pad.index !== previousIndex);
         }
       });
     }
