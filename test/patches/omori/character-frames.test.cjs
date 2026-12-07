@@ -16,7 +16,7 @@ function fixture(qualified=true){
   const custom={};for(const key of ['patternWidth','patternHeight','characterBlockX','characterBlockY','characterPatternX','characterPatternY']){Sprite.prototype[key]=function(){throw new Error('composed helper called');};custom['Sprite_Character_'+key]=function(){};}
   const base={Sprite_Character_updateCharacterFrame(){}},emf={SpriteCharacter_patternWidth(){}};
   const c=loadPmjsRuntime({Sprite_Character:Sprite,_TDS_:{CustomCharacterRectangles:custom,OmoriBASE:base},ModernAlgebra:{EMF:emf},$gameMap:{tileWidth:()=>32,tileHeight:()=>48},
-    PMJS:{omori:{sourceIdentity:()=>({digest:qualified?'48c9f0905ec88a61d0650a12135dfaad95b5757315362f29a381eaf7c33e7d0a':'unknown',mods})},methods:{matchesSource:()=>true},optimizations:{register(){},isEnabled:()=>true,refuse(){}},phases:{on(_p,_id,fn){fn();}}}},[]);
+    PMJS:{omori:{sourceIdentity:()=>({reviewed:qualified,digest:qualified?'48c9f0905ec88a61d0650a12135dfaad95b5757315362f29a381eaf7c33e7d0a':'unknown',mods})},methods:{matchesSource:()=>true},optimizations:{register(){},isEnabled:()=>true,refuse(){}},phases:{on(_p,_id,fn){fn();}}}},[]);
   runModule(c,'patches/omori/character-frames.js');return {c,mods,calls,custom,base,emf,Sprite,sprite:new Sprite()};
 }
 test('compiled character frames retain ordinary, big, extra-frame, custom and single-frame coordinates',()=>{

@@ -14,7 +14,7 @@
     try { identity = PMJS.omori.sourceIdentity(); } catch (_) {}
     policies.forEach(function(policy) {
       if (!PMJS.optimizations.isEnabled(policy.id)) return;
-      if (!identity || identity.digest !== '48c9f0905ec88a61d0650a12135dfaad95b5757315362f29a381eaf7c33e7d0a') {
+      if (!identity || !identity.reviewed) {
         PMJS.optimizations.refuse(policy.id, 'unrecognized sprite writer sources');
         return;
       }

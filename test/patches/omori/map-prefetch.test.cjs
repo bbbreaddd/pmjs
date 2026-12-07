@@ -11,7 +11,7 @@ function fixture(options={}){
     Decrypter:{hasEncryptedImages:true,extToEncryptExt:s=>s.replace('.png','.rpgmvp')},
     NativeHost:{assets:{mapPreparationEnabled:true,preparedMapIndex:{95:{renderer:'tiled',identity:'map95',sources}}},fs:{exists:()=>!options.encrypted},
       images:{loadAsync(path,retain,identity){loads.push({path,retain,identity});return options.loader?options.loader():Promise.resolve({handle:++handle,width:512,height:512});},loadEncryptedAsync(path,key,retain,identity){loads.push({path,key,retain,identity});return Promise.resolve({handle:++handle,width:512,height:512});},release(h){released.push(h);}}},
-    PMJS:{omori:{sourceIdentity:()=>({digest:options.unknown?'unknown':'48c9f0905ec88a61d0650a12135dfaad95b5757315362f29a381eaf7c33e7d0a',mods})},images:{shouldRetainPixels:()=>false},
+    PMJS:{omori:{sourceIdentity:()=>({reviewed:!options.unknown,digest:options.unknown?'unknown':'48c9f0905ec88a61d0650a12135dfaad95b5757315362f29a381eaf7c33e7d0a',mods})},images:{shouldRetainPixels:()=>false},
       tasks:{stopped:false,enqueue(fn){fn();},onStop(fn){stop=fn;}},optimizations:{register(){},isEnabled:()=>true,refuse(){}},phases:{on(_p,_id,fn){fn();}}}},[]);
   runModule(c,'patches/omori/map-prefetch.js');return {c,mods,Scene,data,loads,released,stop:()=>stop()};
 }

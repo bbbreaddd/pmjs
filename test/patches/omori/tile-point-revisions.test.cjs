@@ -66,15 +66,17 @@ test('recognized writers advance revisions without replacing guest arrays', () =
   assert.equal(revision(layer, points), 3);
 });
 
-test('the qualified original source graph supports decoded files and revision invalidation', () => {
-  const { context, install, RectTileLayer, refused } = fixture({
-    digest: 'b2d4ded21ef340df9c7f4ccc802134bab0dd297c1be392957a6a4f24ef53b300' });
-  install();
-  assert.deepEqual(refused, []);
-  const layer = new RectTileLayer(); layer.addRect(1);
-  assert.equal(context.PMJS.pixi4.tilePointRevision(layer, layer.pointsBuf), 1);
-  layer.pointsBuf = [2];
-  assert.equal(context.PMJS.pixi4.tilePointRevision(layer, layer.pointsBuf), -1);
+test('qualified V1 and multilingual source graphs support decoded files and revision invalidation', () => {
+  for(const digest of ['b2d4ded21ef340df9c7f4ccc802134bab0dd297c1be392957a6a4f24ef53b300',
+    '4eff9ae0718375f9c16b15ad75bab21d275ab592ea438351c44ccd2b6e041686']){
+    const { context, install, RectTileLayer, refused } = fixture({digest});
+    install();
+    assert.deepEqual(refused, []);
+    const layer = new RectTileLayer(); layer.addRect(1);
+    assert.equal(context.PMJS.pixi4.tilePointRevision(layer, layer.pointsBuf), 1);
+    layer.pointsBuf = [2];
+    assert.equal(context.PMJS.pixi4.tilePointRevision(layer, layer.pointsBuf), -1);
+  }
 });
 
 test('replacement arrays and changed methods decline the shortcut', () => {

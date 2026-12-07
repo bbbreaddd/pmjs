@@ -6,7 +6,7 @@ function fixture({ qualified = true, disabled = [], available = true } = {}) {
   const mods = { valid: true }, callbacks = [], refused = [], diagnostics = { diagnostics: () => ({}) };
   const owner = available ? { deferCreation(eligible) { callbacks.push(eligible); return diagnostics; } } : null;
   const context = loadPmjsRuntime({ PMJS: {
-    omori: { sourceIdentity: () => ({ digest: qualified ? '48c9f0905ec88a61d0650a12135dfaad95b5757315362f29a381eaf7c33e7d0a' : 'unknown', mods }) },
+    omori: { sourceIdentity: () => ({ reviewed:qualified,digest: qualified ? '48c9f0905ec88a61d0650a12135dfaad95b5757315362f29a381eaf7c33e7d0a' : 'unknown', mods }) },
     yedPriorityUpdates: owner, plugins: { yedReflectionSprites: owner },
     optimizations: { register() {}, isEnabled: id => !disabled.includes(id), refuse: id => refused.push(id) },
     phases: { on(_phase,_id,install) { install(); } }

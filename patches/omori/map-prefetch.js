@@ -6,7 +6,7 @@
     if(!PMJS.optimizations.isEnabled(id))return;
     var identity;
     try{identity=PMJS.omori.sourceIdentity();}catch(error){PMJS.optimizations.refuse(id,'map sources unavailable');return;}
-    if(identity.digest!=='48c9f0905ec88a61d0650a12135dfaad95b5757315362f29a381eaf7c33e7d0a' ||
+    if(!identity.reviewed ||
         !NativeHost.assets || !NativeHost.assets.mapPreparationEnabled ||
         typeof NativeHost.images.loadAsync!=='function' || typeof NativeHost.images.loadEncryptedAsync!=='function'){
       PMJS.optimizations.refuse(id,'prepared map image loading unavailable');return;

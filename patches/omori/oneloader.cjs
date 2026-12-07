@@ -30,7 +30,14 @@ function prepare(options) {
   const createLayer = () => output || (output = options.createLayer('omori-files'));
   const files = createGameFiles(options);
   const logicalKey = name => files.canonical(name).replace(/[A-Z]/g, letter => letter.toLowerCase());
-  const hasOneLoader = native.fs.exists('modloader/early_loader.js');
+  const html = native.fs.exists('index.html') ? read('index.html').toString('utf8') : '';
+  const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)].map(match => {
+    const source = match[1].match(/\bsrc\s*=\s*["']([^"']+)["']/i);
+    return source ? { path: source[1].replace(/^\.\//, '') } : { source: match[2] };
+  });
+  const hasOneLoader = scripts.some(script => script.path === 'modloader/early_loader.js');
+  if (hasOneLoader && !native.fs.exists('modloader/early_loader.js'))
+    throw new Error('OneLoader installation is incomplete: early_loader.js is missing');
   const originalSnapshot = new Map();
   if (hasOneLoader) {
     for (const name of compatibility.watchedPaths) {
@@ -67,13 +74,6 @@ function prepare(options) {
   };
   delete native.runtime.oneLoader;
   if (!hasOneLoader) return prepared;
-  const html = read('index.html').toString('utf8');
-  const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)].map(match => {
-    const source = match[1].match(/\bsrc\s*=\s*["']([^"']+)["']/i);
-    return source ? { path: source[1].replace(/^\.\//, '') } : { source: match[2] };
-  });
-  if (!scripts.some(script => script.path === 'modloader/early_loader.js'))
-    throw new Error('OneLoader installation is incomplete: index.html does not load early_loader.js');
   let mountedRoot;
   native.runtime.oneLoader = {
     scripts,

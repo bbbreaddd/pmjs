@@ -8,7 +8,7 @@
     var identity;
     try{identity=PMJS.omori.sourceIdentity();}catch(error){PMJS.optimizations.refuse(id,'numeric sources unavailable');return;}
     var p=Number.prototype,clamp=p.clamp,valueOf=p.valueOf,min=Math.min,max=Math.max;
-    if(identity.digest!=='48c9f0905ec88a61d0650a12135dfaad95b5757315362f29a381eaf7c33e7d0a' ||
+    if(!identity.reviewed ||
         !PMJS.methods.matchesSource(clamp,'37932524a716aec174be51aa49f975325a2c9f45db78caf233d8e0eb695c1b43') ||
         !PMJS.methods.matchesSource(valueOf,'function valueOf() { [native code] }')){
       PMJS.optimizations.refuse(id,'unrecognized numeric helpers');return;

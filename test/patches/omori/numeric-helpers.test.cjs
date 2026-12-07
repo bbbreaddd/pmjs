@@ -3,7 +3,7 @@ const test=require('node:test'),assert=require('node:assert/strict'),vm=require(
 const {loadPmjsRuntime}=require('../../helpers/runtime-context.cjs');
 function fixture(qualified=true){
   const mods={valid:true};
-  const c=loadPmjsRuntime({PMJS:{omori:{sourceIdentity:()=>({digest:qualified?'48c9f0905ec88a61d0650a12135dfaad95b5757315362f29a381eaf7c33e7d0a':'unknown',mods})},
+  const c=loadPmjsRuntime({PMJS:{omori:{sourceIdentity:()=>({reviewed:qualified,digest:qualified?'48c9f0905ec88a61d0650a12135dfaad95b5757315362f29a381eaf7c33e7d0a':'unknown',mods})},
     methods:{matchesSource:()=>true},optimizations:{register(){},isEnabled:()=>true,refuse(){}},phases:{on(_p,_id,fn){fn();}}}},[]);
   vm.runInContext(`
     Number.prototype.clamp=function(min,max){return Math.min(Math.max(this,min),max);};

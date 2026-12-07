@@ -8,10 +8,12 @@
     var hashes={
       createMessageWindow:'6d816919820cd29c1c544fb3cdfdc7beb60b30a0ec10bb2a710ee9e7f37937d4',
       createScrollTextWindow:'174823c800d999ca3a5dd85f94fbae56c443588c7d6b15369ec701172b58c376',
-      createNameInputWindows:'e7d4323634d7f8d71db18ffc65e19abce9257c0f030dc018fd4a505fa65ae4b4',
+      createNameInputWindows:['e7d4323634d7f8d71db18ffc65e19abce9257c0f030dc018fd4a505fa65ae4b4',
+        'db9de84330ed31a88de3d013ed8a9109897e9cceb619defad5f7541403186ddd'],
       createAllWindows:'2250dd25629ba4c8fcc53bda594537965deaa8b2826aed0b3121c73802260f46',
       isBusy:'e1582e1bea810e0f8465114c6d2ba67a23acdd727625ef86d6eadef88dc96cb9',
-      isInputWindowActive:'560a0ae0dba07c5c2fad44db45c0debe35b7ebf0a68ebe8e7f5e0e8c82fec931'
+      isInputWindowActive:['560a0ae0dba07c5c2fad44db45c0debe35b7ebf0a68ebe8e7f5e0e8c82fec931',
+        '3db72aded115009050e6c21f927178f651475057b9b37925d9bf331e45815d74']
     };
     if (!Object.keys(hashes).every(function(key){return PMJS.methods.matchesSource(p[key],hashes[key]);}) ||
         !globalThis.Olivia || !Olivia.SkipCutscene || !globalThis._TDS_ || !_TDS_.OmoriBASE ||
@@ -23,12 +25,14 @@
     try {
       var identity=PMJS.omori.sourceIdentity();
       sources=identity.mods;
-      if(identity.digest!=='48c9f0905ec88a61d0650a12135dfaad95b5757315362f29a381eaf7c33e7d0a') {
+      if(!identity.reviewed) {
         PMJS.optimizations.refuse(id,'map window writer sources changed');return;
       }
     } catch(error){PMJS.optimizations.refuse(id,'map window writer sources unavailable');return;}
     var original={};Object.keys(hashes).forEach(function(key){original[key]=p[key];});
     var updateMain=p.updateMain, update=p.update, allWindows=Olivia.SkipCutscene.___Scene_Map_createAllWindows___;
+    var virtualKeyboard=PMJS.methods.matchesSource(original.createNameInputWindows,
+      'db9de84330ed31a88de3d013ed8a9109897e9cceb619defad5f7541403186ddd');
     var firstMessage=true;
     var pending=new WeakMap(), presented=new WeakSet(), stats={deferred:0,constructed:0};
     PMJS.omoriMapWindows={diagnostics:function(){return Object.assign({},stats);}};
@@ -105,7 +109,8 @@
       defer(this,'scroll',['_scrollTextWindow'],original.createScrollTextWindow,[endSlot(this._windowLayer)]);
     };
     p.createNameInputWindows=function() {
-      if(!qualified())return original.createNameInputWindows.apply(this,arguments);
+      // The virtual keyboard starts language-specific asynchronous initialization.
+      if(virtualKeyboard || !qualified())return original.createNameInputWindows.apply(this,arguments);
       defer(this,'name',['_nameInputNameWindow','_nameInputLetterWindow'],original.createNameInputWindows,
         [endSlot(this._windowLayer),endSlot(this)]);
     };
@@ -117,7 +122,7 @@
       },[endSlot(this)]);
     };
     var qte=p.createQTEWindows;
-    if(identity.digest==='48c9f0905ec88a61d0650a12135dfaad95b5757315362f29a381eaf7c33e7d0a' &&
+    if(identity.reviewed &&
         PMJS.methods.matchesSource(qte,'ad6fe683520208fb4f59d19b53081adf051791d3eb398502082bf64f18b8ec4b')) {
       var firstQte=true;
       p.createQTEWindows=function() {

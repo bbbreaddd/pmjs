@@ -15,7 +15,7 @@
       _initializeMapLevel:'fa93204772ea3889dbb30e9884be2fa27b46e86e7fe55505bd60b13748a17e0d',
       isHalfTile:'d70c76e7841074447fc5ccd4295d0e2a5fb2a71d8a7bdb1860b15ab93fe5ac0b'
     };
-    if(identity.digest!=='48c9f0905ec88a61d0650a12135dfaad95b5757315362f29a381eaf7c33e7d0a' ||
+    if(!identity.reviewed ||
         !Object.keys(hashes).every(function(key){return PMJS.methods.matchesSource(p[key],hashes[key]);})){
       PMJS.optimizations.refuse(id,'unrecognized collision construction');return;
     }

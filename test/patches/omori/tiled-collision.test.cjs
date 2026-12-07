@@ -12,7 +12,7 @@ function fixture(qualified=true){
     _getArrowBit(value){let bits=0;for(const name of value.split('&'))bits^={left:1,up:2,right:4,down:8}[name.trim().toLowerCase()]||0;return bits;}
     _initializeMapLevel(id){if(this._collisionMap[id])return;this._collisionMap[id]=Array(6).fill(0);this._arrowCollisionMap[id]=Array(6).fill(15);}
   }
-  const c=loadPmjsRuntime({Game_Map:Map,PMJS:{omori:{sourceIdentity:()=>({digest:qualified?'48c9f0905ec88a61d0650a12135dfaad95b5757315362f29a381eaf7c33e7d0a':'unknown',mods})},
+  const c=loadPmjsRuntime({Game_Map:Map,PMJS:{omori:{sourceIdentity:()=>({reviewed:qualified,digest:qualified?'48c9f0905ec88a61d0650a12135dfaad95b5757315362f29a381eaf7c33e7d0a':'unknown',mods})},
     methods:{matchesSource:()=>true},optimizations:{register(){},isEnabled:()=>true,refuse(){}},phases:{on(_p,_id,fn){fn();}}}},[]);
   runModule(c,'patches/omori/tiled-collision.js');return {c,map:new Map(),mods,tile};
 }

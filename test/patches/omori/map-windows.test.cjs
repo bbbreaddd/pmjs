@@ -1,7 +1,7 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict');
 const {loadPmjsRuntime,runModule}=require('../../helpers/runtime-context.cjs');
-function fixture(installed=true,qualified=true,qte=false){
+function fixture(installed=true,qualified=true,qte=false,virtualKeyboard=false){
   const mods={valid:true}, yf={}, reservations=[];let reservationId=0;
   const calls={message:0,scroll:0,name:0,skip:0},message={busy:false,scroll:false,isBusy(){return this.busy;},scrollMode(){return this.scroll;}},temp={};
   class Container{
@@ -32,6 +32,10 @@ function fixture(installed=true,qualified=true,qte=false){
     updateMain(){if(this.enqueue)message.busy=true;}
     update(){this.updateMain();super.update();}
   }
+  if(virtualKeyboard){
+    Scene_Map.prototype.createNameInputWindows=function(){calls.name++;this._nameInputNameWindow=new Window('name');this.addWindow(this._nameInputNameWindow);this._virtualKeyboard=new Window('keyboard',false);this._virtualKeyboard._nameWindow=this._nameInputNameWindow;this.addWindow(this._virtualKeyboard);};
+    Scene_Map.prototype.isInputWindowActive=function(){return this._nameInputNameWindow.openness>0 || this._virtualKeyboard.active;};
+  }
   const qteCalls=[];
   class Qte extends Window{constructor(){super("qte",false);qteCalls.push(this);}setup(value){this.value=value;this.active=true;this.openness=255;}}
   Scene_Map.prototype.createQTEWindows=function(){for(const key of ["_QTEWindowSmash","_QTEWindowStopTheArrow","_QTEWindowHitTheMark"]){this[key]=new Qte();this.addChild(this[key]);}};
@@ -40,7 +44,7 @@ function fixture(installed=true,qualified=true,qte=false){
   const c=loadPmjsRuntime({ImageManager:{reserveSystem(name,hue,id){reservations.push({name,hue,id});}},Scene_Map,Scene_Base,Window_SkipCutscene:Skip,Window_OmoriMapQTESmash:Qte,Window_OmoriStopTheArrow:Qte,Window_OmoriHitTheMark:Qte,PIXI:{Container},$gameSystem:system,$gameMessage:message,$gameTemp:temp,
     Yanfly:yf,Olivia:{SkipCutscene:{___Scene_Map_createAllWindows___:baseAll}},_TDS_:{OmoriBASE:{Scene_Map_createMessageWindow:Scene_Map.prototype.createMessageWindow}},
     $plugins:[],readGameBytes:()=>Buffer.from(''),__pmjsBuiltinRequire(name){return name==='node:crypto'?{createHash:()=>({update(){return this;},digest:()=> '48c9f0905ec88a61d0650a12135dfaad95b5757315362f29a381eaf7c33e7d0a'})}:require(name);},
-    PMJS:{omori:{modSourceIdentity:()=>mods},methods:{matchesSource:()=>qualified},optimizations:{register(){},isEnabled:()=>true,refuse(){}},phases:{on(_phase,_id,fn){fn();}}}},[]);
+    PMJS:{omori:{modSourceIdentity:()=>mods},methods:{matchesSource:(_fn,hash)=>qualified && (hash!=='db9de84330ed31a88de3d013ed8a9109897e9cceb619defad5f7541403186ddd' || virtualKeyboard)},optimizations:{register(){},isEnabled:()=>true,refuse(){}},phases:{on(_phase,_id,fn){fn();}}}},[]);
   if(installed){runModule(c,'patches/omori/source-contract.js');runModule(c,'patches/omori/map-windows.js');}
   if(installed && qualified){const initial=new Scene_Map();initial.createMessageWindow();if(qte)initial.createQTEWindows();calls.message=0;qteCalls.length=0;}
   const scene=new Scene_Map();scene.createAllWindows();if(qte)scene.createQTEWindows();c.SceneManager={_scene:scene,isCurrentSceneStarted:()=>true};return {scene,calls,message,temp,system,c,qteCalls,reservations,mods};
@@ -118,4 +122,16 @@ test('source invalidation materializes existing UI before its busy and input que
   const f=fixture();f.mods.valid=false;
   assert.equal(f.scene.isBusy(),false);assert.equal(f.calls.message,1);
   assert.equal(f.scene.isInputWindowActive(),false);assert.equal(f.calls.name,1);
+});
+
+test('virtual-keyboard name input remains eager while other reviewed windows defer',()=>{
+  const f=fixture(true,true,false,true),reference=fixture(false,true,false,true);
+  assert.equal(f.calls.name,1);assert.equal(f.calls.scroll,0);
+  assert.equal(Object.getOwnPropertyDescriptor(f.scene,'_virtualKeyboard').get,undefined);
+  assert.equal(f.scene._virtualKeyboard._nameWindow,f.scene._nameInputNameWindow);
+  assert.equal(f.scene.isInputWindowActive(),false);
+  f.scene._virtualKeyboard.active=true;assert.equal(f.scene.isInputWindowActive(),true);
+  for(const field of ['_messageWindow','_scrollTextWindow','_skipCutsceneWindow'])void f.scene[field];
+  assert.deepEqual(f.scene.children.map(c=>c.name),reference.scene.children.map(c=>c.name));
+  assert.deepEqual(f.scene._windowLayer.children.map(c=>c.name),reference.scene._windowLayer.children.map(c=>c.name));
 });

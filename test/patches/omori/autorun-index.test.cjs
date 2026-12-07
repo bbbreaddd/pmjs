@@ -40,14 +40,16 @@ test('changed execution hooks return to the original selector before using cache
   modSources.valid = false;
   assert.equal(map.setupAutorunCommonEvent(), 'fallback');
 });
-test('the qualified original source graph uses decoded game files and preserves autorun selection', () => {
-  const { context, switches, selected, map, refused } = fixture({
-    digest: '3fa40da1c03a6bc5ec8b5406c20e81de2235bd3700329d98815eda1bf8a4b6bd' });
-  const definition = event(5);
-  context.$dataCommonEvents = [null, definition]; switches.add(5);
-  assert.deepEqual(refused, []);
-  assert.equal(map.setupAutorunCommonEvent(), true);
-  assert.equal(selected[0], definition.list);
+test('qualified V1 and multilingual source graphs use decoded game files and preserve autorun selection', () => {
+  for(const digest of ['3fa40da1c03a6bc5ec8b5406c20e81de2235bd3700329d98815eda1bf8a4b6bd',
+    '4ba742bff415f762939fc1aa61d93ed3a95de7fe2764de19e6a93cbf82fed489']){
+    const { context, switches, selected, map, refused } = fixture({digest});
+    const definition = event(5);
+    context.$dataCommonEvents = [null, definition]; switches.add(5);
+    assert.deepEqual(refused, []);
+    assert.equal(map.setupAutorunCommonEvent(), true);
+    assert.equal(selected[0], definition.list);
+  }
 });
 test('database order, live switches, list references and trigger removal are preserved', () => {
   const { context, switches, selected, map } = fixture();

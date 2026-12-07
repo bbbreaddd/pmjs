@@ -62,6 +62,10 @@ test('installed index supplies script order and user-provided modules', async ()
   assert.deepEqual(f.native.runtime.oneLoader.scripts, [{ source: 'globalThis.installed = true;' }, { path: 'custom.js' }, { path: 'modloader/early_loader.js' }]);
   assert.equal((await f.native.runtime.oneLoader.importModule('custom.js')).source, 'user installation');
   f.write('index.html', '<script src="js/main.js"></script>');
+  f.prepare();
+  assert.equal(f.native.runtime.oneLoader, undefined);
+  f.write('index.html', '<script src="modloader/early_loader.js"></script>');
+  fs.unlinkSync(path.join(f.gameRoot, 'modloader/early_loader.js'));
   assert.throws(f.prepare, /installation is incomplete/);
 });
 

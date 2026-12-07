@@ -26,6 +26,7 @@
       if (modSources) hash.update('\0modloader\0' + modSources.digest);
       var digest = hash.digest('hex');
       if (![
+        '4ba742bff415f762939fc1aa61d93ed3a95de7fe2764de19e6a93cbf82fed489',
         '48c9f0905ec88a61d0650a12135dfaad95b5757315362f29a381eaf7c33e7d0a',
         '84d5cde4540aa73b02d9e60fbaf636d229cc8957f9b9b28c0f00ece295591369',
         '3fa40da1c03a6bc5ec8b5406c20e81de2235bd3700329d98815eda1bf8a4b6bd',
