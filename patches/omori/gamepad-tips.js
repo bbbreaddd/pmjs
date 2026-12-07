@@ -56,7 +56,7 @@
     if (hasSavedPreference || manualPreference !== null) return;
     var pad = activeGamepad(globalThis.Input && Input._lastGamepad);
     if (pad) {
-      if (globalThis.Input && Input._lastGamepad === undefined && pad.index !== undefined) {
+      if (globalThis.Input && pad.index !== undefined && Input._lastGamepad !== pad.index) {
         Input._lastGamepad = pad.index;
       }
       setGamepadTips(true);
@@ -70,6 +70,7 @@
         ConfigManager.applyData = function(config) {
           hasSavedPreference = !!(config && config.gamepadTips !== undefined);
           var result = apply.apply(this, arguments);
+          manualPreference = hasSavedPreference ? !!ConfigManager.gamepadTips : null;
           applyDefaultGamepadTips();
           return result;
         };
@@ -95,7 +96,7 @@
         var exposed = firstConnected(realPads, globalThis.Input && Input._lastGamepad);
         if (exposed) {
           if (globalThis.Input &&
-              (Input._lastGamepad === undefined || Input._lastGamepad === null)) {
+              Input._lastGamepad !== exposed.index) {
             Input._lastGamepad = exposed.index;
           }
           return determineVendorRect.apply(this, arguments);

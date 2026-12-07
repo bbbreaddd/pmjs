@@ -94,9 +94,9 @@ test('defaults gamepadTips on when a connected generic controller exists before 
   assert.deepEqual(fixture.scope.navigator.getGamepads(), []);
 });
 
-test('switches dynamically between gamepad and keyboard tips and refreshes title hints', () => {
+test('switches dynamically without a saved preference and refreshes title hints', () => {
   const fixture = createFixture();
-  fixture.scope.ConfigManager.applyData({ gamepadTips: false });
+  fixture.scope.ConfigManager.applyData({});
   assert.equal(fixture.scope.ConfigManager.gamepadTips, false);
 
   fixture.scope.Input._updateGamepadState({
@@ -142,4 +142,28 @@ test('resolves connected vendor icon slot when slot 0 is empty and preserves man
 
   fixture.scope.ConfigManager.restoreDefaultConfig();
   assert.equal(fixture.scope.ConfigManager.gamepadTips, true);
+});
+
+
+test('saved ON and OFF survive input changes and controller reconnection', () => {
+  for (const enabled of [false, true]) {
+    const f = createFixture();
+    f.scope.ConfigManager.applyData({ gamepadTips: enabled });
+    f.scope.Input._updateGamepadState({ index: 0, buttons: [{ pressed: true }], axes: [] });
+    f.scope.Input._onKeyDown({ keyCode: 90 });
+    f.emit('gamepadconnected', { gamepad: { index: 1, connected: true } });
+    f.emit('gamepaddisconnected', { gamepad: { index: 1, connected: false } });
+    assert.equal(f.scope.ConfigManager.gamepadTips, enabled);
+  }
+});
+test('stale and disconnected controller indices resolve the connected vendor', () => {
+  for (const stale of [9, 0]) {
+    const f = createFixture({ gamepads: [
+      { index: 0, connected: false, id: 'old' },
+      { index: 1, connected: true, id: 'Sony (Vendor: 054c)', mapping: 'standard' }
+    ] });
+    f.scope.Input._lastGamepad = stale;
+    assert.equal(new f.scope.Bitmap().determineVendorRect(), 72);
+    assert.equal(f.scope.Input._lastGamepad, 1);
+  }
 });
