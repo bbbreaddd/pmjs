@@ -105,12 +105,19 @@ test('legacy title creates one hint sprite and refreshes localized labels and ic
 test('battle cancellation clears the pending action only after returning to actor input', () => {
   const f = fixture(); let clears = 0;
   f.scope.BattleManager = { getActorInputOrder() {}, clearInputtingAction() { clears++; },
-    selectPreviousCommand() { this.getActorInputOrder(); this._actorCommandIndex = this.leave ? 0 : 1; return 'previous'; } };
+    selectPreviousCommand() {
+      this.getActorInputOrder();
+      this._actorCommandIndex = this.first || this.leave ? 0 : 1;
+      this._actorIndex = this.leave ? -1 : this._actorCommandIndex;
+      return 'previous';
+    } };
   f.loaded.get('Omori Battle System')();
   assert.equal(f.scope.BattleManager.selectPreviousCommand(), 'previous');
   assert.equal(clears, 1);
+  f.scope.BattleManager.first = true; f.scope.BattleManager.selectPreviousCommand();
+  assert.equal(clears, 2);
   f.scope.BattleManager.leave = true; f.scope.BattleManager.selectPreviousCommand();
-  assert.equal(clears, 1);
+  assert.equal(clears, 2);
   assert.equal(f.scope.PMJS.omori.backports.battleInputCleanup, true);
 });
 

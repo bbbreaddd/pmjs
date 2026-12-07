@@ -108,7 +108,7 @@
     if (!source.includes('getActorInputOrder') || source.includes('clearInputtingAction')) return;
     BattleManager.selectPreviousCommand = function() {
       var result = previous.apply(this, arguments);
-      if (this._actorCommandIndex > 0) this.clearInputtingAction();
+      if (this._actorIndex >= 0) this.clearInputtingAction();
       return result;
     };
     applied('battleInputCleanup');

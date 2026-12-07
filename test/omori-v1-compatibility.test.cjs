@@ -5,7 +5,35 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { bedroom } = require('./helpers/omori-bedroom.cjs');
-const { restoreBedroom, prepare } = require('../patches/omori/v1-compatibility.cjs');
+const { restoreBedroom, restoreTiledMetadata, prepare } = require('../patches/omori/v1-compatibility.cjs');
+
+test('malformed Tiled version metadata is repaired without rewriting other map content', () => {
+  const source = '{"width":36,\r\n "tiledversion":"1.0.3,\r\n "tileheight":32}\r\n';
+  const expected = source.replace('1.0.3,', '1.0.3",');
+  assert.equal(restoreTiledMetadata(source), expected);
+  assert.equal(JSON.parse(expected).tileheight, 32);
+  assert.equal(restoreTiledMetadata(expected), null);
+  assert.equal(restoreTiledMetadata(source.replace('1.0.3', 'other')), null);
+  assert.equal(restoreTiledMetadata(source.replace('36', 'invalid')), null);
+});
+
+test('Tiled metadata preparation publishes a separate file and clears its backport after replacement', () => {
+  let source = '{\n "tiledversion":"1.0.3,\n "layers":[]\n}';
+  const original = source, written = new Map(), native = { runtime: {} };
+  const files = {
+    exists: name => name === 'maps/map288.json',
+    read: () => Buffer.from(source),
+    createLayer: () => ({ write(name, bytes) { written.set(name, bytes); }, finish: () => ({ root: 'prepared' }), dispose() {} })
+  };
+  assert.equal(prepare({ native, files }).root, 'prepared');
+  assert.equal(source, original);
+  assert.deepEqual([...written.keys()], ['maps/map288.json']);
+  source = written.get('maps/map288.json').toString('utf8');
+  assert.equal(JSON.parse(source).tiledversion, '1.0.3');
+  assert.equal(native.runtime.omoriBackports.tiledMapMetadata, true);
+  assert.equal(prepare({ native, files }), null);
+  assert.equal(native.runtime.omoriBackports.tiledMapMetadata, undefined);
+});
 
 test('bedroom backport preserves caller state and unrelated map data', () => {
   const input = bedroom(), before = JSON.stringify(input);

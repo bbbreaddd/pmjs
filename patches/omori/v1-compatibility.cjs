@@ -104,7 +104,13 @@ function restoreGeneralOptions(system) {
   system.plugins.optionsMenu.buttonHints = Object.assign({ confirm: 'CONFIRM', cancel: 'CANCEL' }, system.plugins.optionsMenu.buttonHints);
   return system;
 }
-const dataBackportKeys = ['sleepingCharacters', 'summoningCircleGuard', 'generalOptionsSchema'];
+function restoreTiledMetadata(text) {
+  const restored = text.replace(/^(\s*"tiledversion"\s*:\s*"1\.0\.3)(,\r?\n)/m, '$1"$2');
+  if (restored === text) return null;
+  try { JSON.parse(restored); } catch { return null; }
+  return restored;
+}
+const dataBackportKeys = ['sleepingCharacters', 'summoningCircleGuard', 'generalOptionsSchema', 'tiledMapMetadata'];
 function asciiLower(name) {
   return String(name).replace(/[A-Z]/g, letter => letter.toLowerCase());
 }
@@ -112,6 +118,7 @@ const watchedPaths = [
   'data/Map343.json',
   'data/Map466.json',
   'maps/map466.json',
+  'maps/map288.json',
   'img/characters/' + sheetName + '.png',
   'img/tilesets/DW_NeighborsRoom.png',
   'languages/en/System.yaml'
@@ -125,6 +132,14 @@ function hasCompatibleGeneralOptions(system) {
 function evaluate({ native, files }) {
   const backports = {};
   const outputs = new Map();
+  const tiledPath = 'maps/map288.json';
+  if (files.exists(tiledPath)) {
+    const restored = restoreTiledMetadata(files.read(tiledPath).toString('utf8'));
+    if (restored) {
+      outputs.set(tiledPath, Buffer.from(restored));
+      backports.tiledMapMetadata = true;
+    }
+  }
   const sheet = 'img/characters/' + sheetName + '.png';
   const data = 'data/Map466.json', map = 'maps/map466.json', atlas = 'img/tilesets/DW_NeighborsRoom.png';
   const hasSheet = files.exists(sheet), hasAtlas = files.exists(atlas);
@@ -191,6 +206,7 @@ module.exports = {
   restoreBedroom,
   restoreSummoningCircle,
   restoreGeneralOptions,
+  restoreTiledMetadata,
   watchedPaths,
   watchedKeys
 };
