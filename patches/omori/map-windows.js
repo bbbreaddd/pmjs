@@ -82,11 +82,12 @@
           set:function(value){construct();this[field]=value;}});
       });
     }
+    function qualified(){return !sources || sources.valid;}
     function ensure(scene,key){var construct=pending.get(scene)?.get(key);if(construct)construct();}
     function has(scene,key){return pending.get(scene)?.has(key);}
     function endSlot(parent,select){return {parent:parent,get index(){return parent.children.length;},select:select};}
     p.createMessageWindow=function() {
-      if(firstMessage){firstMessage=false;return original.createMessageWindow.apply(this,arguments);}
+      if(firstMessage || !qualified()){firstMessage=false;return original.createMessageWindow.apply(this,arguments);}
       $gameSystem.initChoiceShow();$gameSystem.initChoiceEnable();
       defer(this,'message',['_messageWindow'],original.createMessageWindow,
         [endSlot(this._windowLayer),{parent:this,index:Math.max(0,this.children.indexOf(this._windowLayer)-1),
@@ -100,14 +101,16 @@
       }
     };
     p.createScrollTextWindow=function() {
+      if(!qualified())return original.createScrollTextWindow.apply(this,arguments);
       defer(this,'scroll',['_scrollTextWindow'],original.createScrollTextWindow,[endSlot(this._windowLayer)]);
     };
     p.createNameInputWindows=function() {
+      if(!qualified())return original.createNameInputWindows.apply(this,arguments);
       defer(this,'name',['_nameInputNameWindow','_nameInputLetterWindow'],original.createNameInputWindows,
         [endSlot(this._windowLayer),endSlot(this)]);
     };
     p.createAllWindows=function() {
-      if(Olivia.SkipCutscene.___Scene_Map_createAllWindows___!==allWindows)return original.createAllWindows.apply(this,arguments);
+      if(!qualified() || Olivia.SkipCutscene.___Scene_Map_createAllWindows___!==allWindows)return original.createAllWindows.apply(this,arguments);
       allWindows.apply(this,arguments);
       defer(this,'skip',['_skipCutsceneWindow'],function(){
         this._skipCutsceneWindow=new Window_SkipCutscene();this.addChild(this._skipCutsceneWindow);
@@ -119,7 +122,7 @@
       var firstQte=true;
       p.createQTEWindows=function() {
         // Preserve ordinary first-entry construction.
-        if(firstQte){firstQte=false;return qte.apply(this,arguments);}
+        if(firstQte || !qualified()){firstQte=false;return qte.apply(this,arguments);}
         if(!globalThis.ImageManager || typeof ImageManager.reserveSystem!=='function' ||
             this._imageReservationId===undefined) {
           return qte.apply(this,arguments);
@@ -137,10 +140,12 @@
       };
     }
     p.isBusy=function() {
+      if(!qualified())ensure(this,'message');
       if(!has(this,'message'))return original.isBusy.apply(this,arguments);
       return this._waitCount>0 || this._encounterEffectDuration>0 || base.isBusy.call(this);
     };
     p.isInputWindowActive=function() {
+      if(!qualified())ensure(this,'name');
       return has(this,'name') ? false : original.isInputWindowActive.apply(this,arguments);
     };
     var afterPresent=globalThis.__pmjsAfterPresent;

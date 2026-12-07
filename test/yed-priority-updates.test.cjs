@@ -3,6 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
+const { loadPmjsRuntime, runModule } = require('./helpers/runtime-context.cjs');
 
 function fixture({ disabled = false, unknown = false, install = true } = {}) {
   const callbacks = [];
@@ -197,4 +198,83 @@ test('an animation started on a parked sprite uses its visible tilemap parent', 
  child.startAnimation(animation);
  assert.equal(child.parent,map);
  assert.equal(animation.parent,map);
+});
+
+function poolFixture({ priority = false, qualified = true } = {}) {
+  let allocations = 0;
+  const parameters = { 'Priority Tiles Limit': '4', 'Z - Player': '3' }, validity = { valid: true };
+  function Sprite() { this.spriteId = Sprite._counter++; allocations++; }
+  Sprite._counter = 10;
+  Sprite.prototype.hide = function() { this.visible = false; };
+  function Tilemap() {}
+  Tilemap.prototype.initialize = function() { this._createPriorityTiles(); };
+  function Tiled() {
+    this.children = [];
+    this.tiledData = { layers: [{ type: 'tilelayer', properties: { priority: '1', zIndex: priority ? '3' : '1' } }] };
+    this._priorityTiles = [];
+    Tilemap.prototype.initialize.call(this);
+  }
+  Tiled.prototype = Object.create(Tilemap.prototype);
+  Tiled.prototype.addChild = function(sprite) { this.children.push(sprite); sprite.parent = this; };
+  Tiled.prototype._createPriorityTiles = function() {
+    for (let index = 0; index < parseInt(parameters['Priority Tiles Limit']); index++) {
+      const sprite = new Sprite();
+      sprite.z = sprite.zIndex = parseInt(parameters['Z - Player']);
+      sprite.layerId = -1;
+      sprite.hide();this.addChild(sprite);this._priorityTiles.push(sprite);
+    }
+  };
+  Tiled.prototype._isPriorityTile = function() {};
+  Tiled.prototype._getPriority = function() {};
+  Tiled.prototype._getZIndex = function() {};
+  const context = loadPmjsRuntime({ Sprite, Sprite_Base: Sprite, Tilemap,
+    PluginManager: { parameters: () => parameters }, PMJS: {
+      methods: { matchesSource: () => qualified },
+      optimizations: { isEnabled: () => true }, phases: { on() {} }
+    } }, []);
+  runModule(context, 'js/pmjs-plugins/yed/priority-updates.js');
+  const policy = context.PMJS.yedPriorityUpdates.deferCreation(() => validity.valid);
+  return { context, Tiled, Sprite, parameters, validity, policy, allocations: () => allocations };
+}
+
+test('zero-demand pools reserve IDs and grow before changed demand is painted', () => {
+  const h = poolFixture(), map = new h.Tiled();
+  assert.equal(map._priorityTiles.length, 0);assert.equal(h.allocations(), 0);assert.equal(h.Sprite._counter, 14);
+  const character = new h.Sprite();assert.equal(character.spriteId, 14);
+  map.tiledData.layers[0].properties.zIndex = '3';
+  assert.deepEqual(map._priorityTiles.map(sprite => sprite.spriteId), [10,11,12,13]);
+  assert.equal(h.allocations(), 5);assert.equal(h.Sprite._counter, 15);
+  assert.equal(h.policy.diagnostics().grown, 1);
+});
+test('deferred pools preserve original size, Z and IDs when plugin parameters change', () => {
+  const h = poolFixture(), map = new h.Tiled(), character = new h.Sprite();
+  h.parameters['Priority Tiles Limit'] = '8';h.parameters['Z - Player'] = '6';
+  map.tiledData.layers[0].properties.zIndex = '6';
+  const pool = map._priorityTiles;
+  assert.equal(pool.length, 4);assert.ok(pool.every(sprite => sprite.z === 3 && sprite.zIndex === 3));
+  assert.deepEqual(pool.map(sprite => sprite.spriteId), [10,11,12,13]);
+  assert.ok(pool.every(sprite => sprite.spriteId !== character.spriteId));
+  assert.equal(h.Sprite._counter, 15);
+  map._createPriorityTiles();
+  assert.equal(pool.length, 12);assert.ok(pool.slice(4).every(sprite => sprite.z === 6));
+  assert.equal(new Set(pool.map(sprite => sprite.spriteId)).size, 12);
+});
+test('pool demand, method changes, source invalidation and replacement retain ordinary ownership', () => {
+  for (const mutate of [
+    map => map.tiledData.layers.push({type:'objectgroup',objects:[{visible:true,gid:1}]}),
+    map => { map._isPriorityTile = function foreign() {}; }
+  ]) {
+    const h = poolFixture(), map = new h.Tiled();mutate(map);
+    assert.equal(map._priorityTiles.length, 4);assert.equal(h.allocations(), 4);
+  }
+  const h = poolFixture(), map = new h.Tiled();h.validity.valid = false;
+  assert.equal(map._priorityTiles.length, 4);
+  const other = poolFixture(), replaced = new other.Tiled(), pool = [];
+  replaced._priorityTiles = pool;assert.equal(replaced._priorityTiles, pool);assert.equal(other.allocations(), 0);
+});
+test('priority-bearing maps and unrecognized pool producers keep eager construction', () => {
+  for (const options of [{priority:true},{qualified:false}]) {
+    const h = poolFixture(options), map = new h.Tiled();
+    assert.equal(map._priorityTiles.length, 4);assert.equal(h.allocations(), 4);
+  }
 });

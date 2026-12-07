@@ -87,7 +87,106 @@
     installed = true;
     return true;
   }
-  PMJS.yedPriorityUpdates = { install: install, canDefer: function(child) { return canDefer(child); }, diagnostics: function() {
+  var creationConfigured = false;
+  function deferCreation(eligible) {
+    if (creationConfigured || typeof eligible !== 'function') return null;
+    if (typeof Tilemap !== 'function' || typeof Sprite !== 'function' ||
+        typeof Sprite_Base !== 'function') return null;
+    creationConfigured = true;
+    var initialize = Tilemap.prototype.initialize;
+    var installedPrototypes = new WeakSet(), deferred = new WeakMap();
+    var parameters = PluginManager.parameters('YED_Tiled');
+    var creationStats = { installed: 0, deferred: 0, grown: 0, omittedSprites: 0 };
+    function installPool(map) {
+      var prototype = Object.getPrototypeOf(map);
+      if (installedPrototypes.has(prototype)) return;
+      var create = prototype._createPriorityTiles;
+      var methods = {
+        _isPriorityTile: '5e12217040f5abf6272ec5421d73c234cce1f0860371f0cdf89197df0372aa6e',
+        _getPriority: '8f23b6281737b5f857dde3c2d613244d4c43f3cbb7cf5cbb90febd001d391f57',
+        _getZIndex: '2fdeac7553ac8ea51ccdf937cde52e16d28ddf1fcea1f2aa6c149c999e06986d'
+      };
+      if (!PMJS.methods.matchesSource(create, '59f1474108f9e83becfbf65329cf0448fd555d3e60a23895ccdf5cc7fd43543e') ||
+          !Object.keys(methods).every(function(key) {
+            return PMJS.methods.matchesSource(prototype[key], methods[key]);
+          })) return;
+      var priority = prototype._isPriorityTile, getPriority = prototype._getPriority;
+      var getZ = prototype._getZIndex;
+      function noDemand(instance) {
+        if (!eligible() || instance._isPriorityTile !== priority ||
+            instance._getPriority !== getPriority || instance._getZIndex !== getZ) return false;
+        var layers = instance.tiledData && instance.tiledData.layers;
+        if (!Array.isArray(layers)) return false;
+        var playerZ = parseInt(parameters['Z - Player']);
+        return layers.every(function(layer) {
+          if (!layer || layer.layers || layer.chunks) return false;
+          if (layer.type === 'objectgroup') return Array.isArray(layer.objects) &&
+            !layer.objects.some(function(object) { return object.visible && object.gid; });
+          if (layer.type !== 'tilelayer') return false;
+          var properties = layer.properties;
+          return !properties || !(parseInt(properties.priority) > 0 && parseInt(properties.zIndex) === playerZ);
+        });
+      }
+      prototype._createPriorityTiles = function() {
+        var previous = deferred.get(this);
+        if (previous) {
+          previous();
+          return create.apply(this, arguments);
+        }
+        var pool = this._priorityTiles, size = parseInt(parameters['Priority Tiles Limit']);
+        var zIndex = parseInt(parameters['Z - Player']);
+        var descriptor = Object.getOwnPropertyDescriptor(Sprite, '_counter');
+        if (!Array.isArray(pool) || pool.length || !noDemand(this) ||
+            !Number.isInteger(size) || size < 0 || size > 65536 || !Number.isFinite(zIndex) ||
+            !descriptor || !descriptor.writable || !Number.isSafeInteger(descriptor.value) ||
+            !Number.isSafeInteger(descriptor.value + size)) return create.apply(this, arguments);
+        var instance = this, firstId = Sprite._counter, SpriteBase = Sprite_Base;
+        Sprite._counter += size;
+        creationStats.deferred++;
+        creationStats.omittedSprites += size;
+        function assign(value) {
+          deferred.delete(instance);
+          Object.defineProperty(instance, '_priorityTiles', {
+            configurable: true, enumerable: true, writable: true, value: value
+          });
+        }
+        function grow() {
+          assign(pool);
+          var counter = Sprite._counter;
+          // Reconstruct the original pool, even if plugin settings changed while it was deferred.
+          for (var index = 0; index < size; index++) {
+            var sprite = new SpriteBase();
+            sprite.spriteId = firstId + index;
+            sprite.z = sprite.zIndex = zIndex;
+            sprite.layerId = -1;
+            sprite.hide();
+            instance.addChild(sprite);
+            pool.push(sprite);
+          }
+          if (Sprite._counter === counter + size) Sprite._counter = counter;
+          creationStats.grown++;
+          return pool;
+        }
+        deferred.set(instance, grow);
+        Object.defineProperty(instance, '_priorityTiles', {
+          configurable: true, enumerable: true,
+          get: function() {
+            return noDemand(instance) && parseInt(parameters['Priority Tiles Limit']) === size &&
+              parseInt(parameters['Z - Player']) === zIndex ? pool : grow();
+          },
+          set: assign
+        });
+      };
+      installedPrototypes.add(prototype);
+      creationStats.installed++;
+    }
+    Tilemap.prototype.initialize = function() {
+      if (this.tiledData && this._priorityTiles) installPool(this);
+      return initialize.apply(this, arguments);
+    };
+    return { diagnostics: function() { return Object.assign({}, creationStats); } };
+  }
+  PMJS.yedPriorityUpdates = { install: install, deferCreation: deferCreation, canDefer: function(child) { return canDefer(child); }, diagnostics: function() {
     return { installed: installed, skipped: stats.skipped, ordinary: stats.ordinary };
   } };
   PMJS.phases.on('beforeBoot', 'pmjs.yed-priority-updates', install);

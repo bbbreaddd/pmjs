@@ -2,7 +2,7 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const {loadPmjsRuntime,runModule}=require('../../helpers/runtime-context.cjs');
 function fixture(installed=true,qualified=true,qte=false){
-  const yf={}, reservations=[];let reservationId=0;
+  const mods={valid:true}, yf={}, reservations=[];let reservationId=0;
   const calls={message:0,scroll:0,name:0,skip:0},message={busy:false,scroll:false,isBusy(){return this.busy;},scrollMode(){return this.scroll;}},temp={};
   class Container{
     constructor(name){this.name=name;this.children=[];}
@@ -40,10 +40,10 @@ function fixture(installed=true,qualified=true,qte=false){
   const c=loadPmjsRuntime({ImageManager:{reserveSystem(name,hue,id){reservations.push({name,hue,id});}},Scene_Map,Scene_Base,Window_SkipCutscene:Skip,Window_OmoriMapQTESmash:Qte,Window_OmoriStopTheArrow:Qte,Window_OmoriHitTheMark:Qte,PIXI:{Container},$gameSystem:system,$gameMessage:message,$gameTemp:temp,
     Yanfly:yf,Olivia:{SkipCutscene:{___Scene_Map_createAllWindows___:baseAll}},_TDS_:{OmoriBASE:{Scene_Map_createMessageWindow:Scene_Map.prototype.createMessageWindow}},
     $plugins:[],readGameBytes:()=>Buffer.from(''),__pmjsBuiltinRequire(name){return name==='node:crypto'?{createHash:()=>({update(){return this;},digest:()=> '48c9f0905ec88a61d0650a12135dfaad95b5757315362f29a381eaf7c33e7d0a'})}:require(name);},
-    PMJS:{methods:{matchesSource:()=>qualified},optimizations:{register(){},isEnabled:()=>true,refuse(){}},phases:{on(_phase,_id,fn){fn();}}}},[]);
+    PMJS:{omori:{modSourceIdentity:()=>mods},methods:{matchesSource:()=>qualified},optimizations:{register(){},isEnabled:()=>true,refuse(){}},phases:{on(_phase,_id,fn){fn();}}}},[]);
   if(installed){runModule(c,'patches/omori/source-contract.js');runModule(c,'patches/omori/map-windows.js');}
   if(installed && qualified){const initial=new Scene_Map();initial.createMessageWindow();if(qte)initial.createQTEWindows();calls.message=0;qteCalls.length=0;}
-  const scene=new Scene_Map();scene.createAllWindows();if(qte)scene.createQTEWindows();c.SceneManager={_scene:scene,isCurrentSceneStarted:()=>true};return {scene,calls,message,temp,system,c,qteCalls,reservations};
+  const scene=new Scene_Map();scene.createAllWindows();if(qte)scene.createQTEWindows();c.SceneManager={_scene:scene,isCurrentSceneStarted:()=>true};return {scene,calls,message,temp,system,c,qteCalls,reservations,mods};
 }
 test('closed windows remain deferred through ordinary map ticks and materialize in eager child order on access',()=>{
   const f=fixture(),reference=fixture(false);
@@ -100,4 +100,22 @@ test('QTE construction stays eager when scene-owned image reservations are unava
   scene.createQTEWindows();
   assert.equal(f.qteCalls.length,3);
   assert.equal(Object.getOwnPropertyDescriptor(scene,'_QTEWindowSmash').get,undefined);
+});
+
+test('invalidated sources construct new UI eagerly before scene readiness and ordinary queries',()=>{
+  const f=fixture(true,true,true);
+  f.mods.valid=false;
+  const scene=new f.c.Scene_Map();
+  scene.createAllWindows();scene.createQTEWindows();
+  assert.deepEqual(f.calls,{message:1,scroll:1,name:1,skip:1});
+  assert.equal(f.qteCalls.length,3);
+  assert.equal(Object.getOwnPropertyDescriptor(scene,'_messageWindow').get,undefined);
+  assert.equal(f.c.Yanfly.nameWindow.owner,scene);
+  assert.equal(scene.isInputWindowActive(),false);
+  assert.equal(scene.isBusy(),false);
+});
+test('source invalidation materializes existing UI before its busy and input queries',()=>{
+  const f=fixture();f.mods.valid=false;
+  assert.equal(f.scene.isBusy(),false);assert.equal(f.calls.message,1);
+  assert.equal(f.scene.isInputWindowActive(),false);assert.equal(f.calls.name,1);
 });

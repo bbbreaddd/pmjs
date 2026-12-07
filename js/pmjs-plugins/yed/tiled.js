@@ -209,7 +209,10 @@
   }
 
   var reflectionId = 'tilemap.yed-reflection-sprites';
-
+  var normalCharacters;
+  PMJS.plugins.onLoading('YED_Tiled', reflectionId, function() {
+    normalCharacters = typeof Spriteset_Map === 'function' ? Spriteset_Map.prototype.createCharacters : null;
+  });
   PMJS.plugins.installOptimization('YED_Tiled', {
     id: reflectionId, owner: 'plugins/yed/tiled',
     fallback: 'update all reflection sprites',
@@ -225,16 +228,33 @@
           !PMJS.methods.matchesSource(query, '48b319446b732df6e0a5cca07c43886b64e9bd0b2350cf79822312c4f78344d5')) {
         PMJS.optimizations.refuse(reflectionId, 'unrecognized reflection composition'); return;
       }
-      var states = new WeakMap();
-      function reconcile(spriteset, state) {
+      var states = new WeakMap(), creationEligible, reflectionConstructor, reflectionType;
+      var stats = { captured: false, deferred: 0, restored: 0 };
+      function mapId(map) { return typeof map.mapId === 'function' ? map.mapId() : undefined; }
+      function idle(state) {
         var map = globalThis.$gameMap;
-        var idle = PMJS.optimizations.isEnabled(reflectionId) && map && map === state.map &&
-          Array.isArray(map._reflection) && map._reflection.length === 0 &&
+        return PMJS.optimizations.isEnabled(reflectionId) && map && map === state.map &&
+          mapId(map) === state.mapId && Array.isArray(map._reflection) && map._reflection.length === 0 &&
           Game_CharacterBase.prototype.updateReflection === model && map.isOnReflection === query;
+      }
+      function typeUnchanged() {
+        var type = reflectionType, p = reflectionConstructor && reflectionConstructor.prototype;
+        return type && p === type.prototype && p.update === type.update &&
+          p.updateReflect === type.reflect && p.updatePosition === type.position &&
+          p.initialize === type.initialize && p.setCharacter === type.setCharacter;
+      }
+      function modelsUnchanged(characters) {
+        for (var index = 0; index < characters.length; index++) {
+          if (characters[index].updateReflection !== model) return false;
+        }
+        return true;
+      }
+      function reconcile(spriteset, state) {
+        var inactive = idle(state);
         for (var i = 0; i < state.sprites.length; i++) {
           var entry = state.sprites[i], sprite = entry.sprite;
           var parent = sprite.parent;
-          var park = idle && sprite.update === entry.update && sprite.updateReflect === entry.reflect &&
+          var park = inactive && sprite.update === entry.update && sprite.updateReflect === entry.reflect &&
             sprite.updatePosition === entry.position && sprite._character.updateReflection === model &&
             !sprite._balloonSprite && !(sprite._animationSprites && sprite._animationSprites.length);
           if (park && parent === spriteset._tilemap) state.holder.addChild(sprite);
@@ -250,24 +270,77 @@
           return { sprite: sprite, update: sprite.update, reflect: sprite.updateReflect, position: sprite.updatePosition };
         });
         if (sprites.length) {
+          if (!reflectionConstructor) {
+            reflectionConstructor = sprites[0].sprite.constructor;
+            var p = reflectionConstructor.prototype;
+            reflectionType = { prototype: p, update: p.update, reflect: p.updateReflect,
+              position: p.updatePosition, initialize: p.initialize, setCharacter: p.setCharacter };
+            stats.captured = true;
+          }
           var holder = new PIXI.Container();
           holder.visible = false;
           spriteset.addChild(holder);
-          var state = { map: globalThis.$gameMap, holder: holder, sprites: sprites };
+          var state = { map: globalThis.$gameMap, mapId: mapId($gameMap), holder: holder, sprites: sprites };
           states.set(spriteset, state);
           reconcile(spriteset, state);
         }
       }
-      PMJS.plugins.yedReflectionSprites = { register: register };
-      prototype.createCharacters = function() {
+      function materialize(spriteset, state) {
+        states.delete(spriteset);
+        var counter = Sprite._counter;
+        state.characters.forEach(function(character, index) {
+          var sprite = new reflectionConstructor(character);
+          sprite.spriteId = state.firstId + index;
+          spriteset._characterSprites.push(sprite);
+          spriteset._tilemap.addChild(sprite);
+        });
+        if (Sprite._counter === counter + state.characters.length) Sprite._counter = counter;
+        stats.restored += state.characters.length;
+        register(spriteset);
+      }
+      PMJS.plugins.yedReflectionSprites = {
+        deferCreation: function(eligible) {
+          if (creationEligible || typeof eligible !== 'function' ||
+              typeof normalCharacters !== 'function' || typeof Sprite !== 'function') return null;
+          creationEligible = eligible;
+          return { diagnostics: function() { return Object.assign({}, stats); } };
+        }
+      };
+      var wrapped = prototype.createCharacters = function() {
+        var state = { map: globalThis.$gameMap, mapId: mapId($gameMap) };
+        var counter = typeof Sprite === 'function' && Object.getOwnPropertyDescriptor(Sprite, '_counter');
+        if (creationEligible && creationEligible() && typeUnchanged() && idle(state) &&
+            prototype.createCharacters === wrapped && this.createCharacters === wrapped &&
+            counter && counter.writable && Number.isSafeInteger(counter.value)) {
+          var characters = $gameMap.events().concat($gameMap.vehicles());
+          $gamePlayer.followers().reverseEach(function(character) { characters.push(character); });
+          characters.push($gamePlayer);
+          if (modelsUnchanged(characters) &&
+              Number.isSafeInteger(counter.value + characters.length)) {
+            normalCharacters.call(this);
+            state.characters = characters;
+            state.firstId = Sprite._counter;
+            state.deferred = true;
+            Sprite._counter += characters.length;
+            stats.deferred += characters.length;
+            states.set(this, state);
+            return;
+          }
+        }
         var result = create.apply(this, arguments);
         register(this);
         return result;
       };
-
       prototype.update = function() {
         var state = states.get(this);
-        if (state) reconcile(this, state);
+        if (state && state.deferred) {
+          if (!creationEligible() || !typeUnchanged() || !idle(state) ||
+              !modelsUnchanged(state.characters)) {
+            materialize(this, state);
+            state = states.get(this);
+          }
+        }
+        if (state && !state.deferred) reconcile(this, state);
         return update.apply(this, arguments);
       };
     }

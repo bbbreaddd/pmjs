@@ -105,3 +105,102 @@ test('unknown methods, unknown reflection state and replacement maps retain upda
   const h = fixture(false); h.scene.update();
   assert.equal(h.refused(), true); assert.equal(h.scene._characterSprites[1].ticks, 1);
 });
+
+function creationFixture({ enabled = true, recognized = true } = {}) {
+  class Container {
+    constructor() { this.children = []; }
+    addChild(child) { if(child.parent)child.parent.removeChild(child);this.children.push(child);child.parent=this; }
+    removeChild(child) { this.children.splice(this.children.indexOf(child),1);child.parent=null; }
+    destroy() { this.destroyed=true;for(const child of this.children)child.destroy(); }
+  }
+  class Model { updateReflection() {} }
+  const models=[new Model(),new Model()],player=new Model(),validity={valid:true};
+  player.followers=()=>({reverseEach(){}});
+  class Map {
+    constructor(){this._reflection=[];this.id=92;}
+    mapId(){return this.id;}
+    events(){return models.slice();}
+    vehicles(){return [];}
+    isOnReflection(){}
+  }
+  class Sprite extends Container {
+    constructor(character){super();this._character=character;this.spriteId=Sprite._counter++;}
+    update(){this._character.updateReflection();this.ticks=(this.ticks||0)+1;}
+  }
+  Sprite._counter=0;
+  class Reflection extends Sprite {
+    update(){super.update();this.updateReflect();}
+    updateReflect(){}
+    updatePosition(){}
+  }
+  class Tilemap extends Container { update(){for(const child of this.children.slice())child.update();} }
+  class Spriteset extends Container {
+    constructor(){super();this._tilemap=new Tilemap();this.addChild(this._tilemap);}
+    createCharacters(){this._characterSprites=models.concat(player).map(character=>new Sprite(character));for(const sprite of this._characterSprites)this._tilemap.addChild(sprite);}
+    update(){this._tilemap.update();}
+  }
+  const known=new Set([Model.prototype.updateReflection,Map.prototype.isOnReflection,
+    Reflection.prototype.update,Reflection.prototype.updateReflect,Reflection.prototype.updatePosition]);
+  const context=loadPmjsRuntime({Sprite,Sprite_Character:Sprite,Game_CharacterBase:Model,Game_Map:Map,
+    Spriteset_Map:Spriteset,$gameMap:new Map(),$gamePlayer:player,PIXI:{Container}});
+  context.PMJS.methods.matchesSource=fn=>recognized && known.has(fn);
+  runModule(context,'js/pmjs-plugins/yed/tiled.js');
+  context.PMJS.plugins.snapshotEffectiveManifest([{name:'YED_Tiled',status:true}]);
+  context.PMJS.plugins.execute('YED_Tiled',()=>{
+    const normal=Spriteset.prototype.createCharacters;
+    Spriteset.prototype.createCharacters=function(){
+      normal.call(this);
+      for(const character of models.concat(player)){
+        const sprite=new Reflection(character);this._characterSprites.push(sprite);this._tilemap.addChild(sprite);
+      }
+    };
+    known.add(Spriteset.prototype.createCharacters);
+  });
+  context.PMJS.plugins.finish();context.PMJS.phases.emit('afterGuestPlugins');
+  context.PMJS.phases.emit('afterPlugins');context.PMJS.methods.install();context.PMJS.optimizations.finalize();
+  const policy=enabled && context.PMJS.plugins.yedReflectionSprites?.deferCreation(()=>validity.valid);
+  const initial=new Spriteset();initial.createCharacters();
+  return {context,Sprite,Reflection,Spriteset,models,player,validity,policy,initial};
+}
+test('deferred reflections share parking ownership and preserve original character references and IDs',()=>{
+  const h=creationFixture(),scene=new h.Spriteset();scene.createCharacters();
+  assert.equal(scene._characterSprites.length,3);assert.equal(h.Sprite._counter,12);
+  const character=new h.Sprite({});assert.equal(character.spriteId,12);
+  h.models.push({});h.context.$gameMap._reflection.push({});scene.update();
+  const mirrors=scene._characterSprites.filter(sprite=>sprite instanceof h.Reflection);
+  assert.deepEqual(mirrors.map(sprite=>sprite.spriteId),[9,10,11]);
+  assert.deepEqual(mirrors.map(sprite=>sprite._character),h.models.slice(0,2).concat(h.player));
+  assert.equal(h.Sprite._counter,13);assert.equal(h.policy.diagnostics().restored,3);
+  scene.update();assert.equal(scene._characterSprites.length,6);
+  scene.destroy();assert.ok(mirrors.every(sprite=>sprite.destroyed));
+});
+test('replaced reflection callbacks restore omitted sprites before ordinary traversal',()=>{
+  for(const mutate of [
+    h=>{h.Reflection.prototype.update=function(){this.foreign=(this.foreign||0)+1;};},
+    h=>{h.Reflection.prototype.updateReflect=function(){this.foreign=(this.foreign||0)+1;};},
+    h=>{h.context.Game_CharacterBase.prototype.updateReflection=function(){};},
+    h=>{h.context.$gameMap.isOnReflection=function(){return true;};},
+    h=>{h.models[0].updateReflection=function(){};},
+    h=>{h.validity.valid=false;},
+    h=>{h.context.$gameMap.id=95;}
+  ]){
+    const h=creationFixture(),scene=new h.Spriteset();scene.createCharacters();mutate(h);scene.update();
+    const mirrors=scene._characterSprites.filter(sprite=>sprite instanceof h.Reflection);
+    assert.equal(mirrors.length,3);assert.equal(h.policy.diagnostics().restored,3);
+    if(mirrors[0].foreign!==undefined)assert.equal(mirrors[0].foreign,1);
+  }
+});
+test('reflection construction remains eager for surfaces, changed callbacks and disabled creation',()=>{
+  for(const mutate of [
+    h=>{h.context.$gameMap._reflection.push({});},
+    h=>{h.Reflection.prototype.update=function(){};},
+    h=>{h.models[0].updateReflection=function(){};},
+    h=>{h.validity.valid=false;}
+  ]){
+    const h=creationFixture();mutate(h);const scene=new h.Spriteset();scene.createCharacters();
+    assert.equal(scene._characterSprites.length,6);assert.equal(h.policy.diagnostics().deferred,0);
+  }
+  const ordinary=creationFixture({enabled:false}),scene=new ordinary.Spriteset();scene.createCharacters();
+  assert.equal(scene._characterSprites.length,6);
+  const unknown=creationFixture({recognized:false});assert.equal(unknown.policy,undefined);
+});
