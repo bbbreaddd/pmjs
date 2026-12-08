@@ -109,6 +109,7 @@ set(PMJS_RUNTIME_SOURCES
   src/platform/platform.cpp
   src/platform/dialog.cpp
   src/graphics/renderer_core.cpp
+  src/graphics/renderer_tile_windows.cpp
   src/graphics/renderer_draw.cpp
   src/graphics/renderer_custom_filters.cpp
   src/graphics/program_binary_cache.cpp
@@ -597,6 +598,7 @@ if(BUILD_TESTING)
     node-prepared-linear-palette
     node-prepared-tall-image
     node-yed-retained-tiles
+    node-tile-windows
     node-presentation-byte-precision
     node-render-to-image
     node-allocator-reclamation

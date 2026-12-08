@@ -69,8 +69,9 @@
       Math.ceil(map._height / map._tileHeight) + 1];
   }
 
+  // Qualified static owners keep ordinary point arrays current without cell/point snapshots.
   // `cells` receives each visible tile layer's window; readCells lists its cells for it.
-  function visit(map, x, y, value, points, cells) {
+  function visit(map, x, y, value, points, cells, staticLayers) {
     var data = map.tiledData, size = windowSize(map);
     value(data); value(data.layers); value(data.tilesets); value(map._layers);
     value(map._priorityTiles); value(map._priorityTiles.length);
@@ -99,14 +100,14 @@
       var meta = data.layers[layer.layerId], rect = layer.children[0];
       value(layer); value(layer.layerId); value(rect); value(rect.pointsBuf);
       value(rect.pointsBuf.length);
-      points(rect.pointsBuf);
+      if (!staticLayers || !staticLayers.has(layer)) points(rect.pointsBuf);
       value(rect.textures); value(rect.textures.length);
       rect.textures.forEach(value);
       value(meta); value(meta.type); value(meta.visible); value(meta.offsetx); value(meta.offsety);
       value(meta.properties && meta.properties.priority); value(meta.properties && meta.properties.zIndex);
       value(meta.properties && meta.properties.hideOnLevel); value(meta.data);
       if (meta.type !== 'tilelayer' || !meta.visible) return;
-      cells(map, meta, x, y, size);
+      if (!staticLayers || !staticLayers.has(layer)) cells(map, meta, x, y, size);
     });
     data.layers.forEach(function(layer) {
       if (layer.type !== 'objectgroup') return;
@@ -131,7 +132,7 @@
       function(target, layer, x, y, size) {
         var cells = readCells(target, layer, x, y, size);
         for (var index = 0; index < cells.length; index++) values[cursor++] = cells[index];
-      });
+      }, state.staticLayers);
     values.length = cursor;
   }
 
@@ -171,9 +172,10 @@
       Math.floor(id / material.set.columns) * material.set.tileheight];
   }
 
-  function paint(map, x, y) {
+  function paint(map, x, y, staticLayers) {
     if (!supported(map)) return false;
     var previous = states.get(map), size = windowSize(map);
+    if (staticLayers === undefined) staticLayers = api.staticLayers ? api.staticLayers(map, x, y, size) : null;
     var revision = PMJS.pixi4 && PMJS.pixi4.tilePointRevision;
     var reuse = previous && previous.grid && revision && !map._needsRepaint &&
       previous.columns === size[0] && previous.rows === size[1] &&
@@ -182,7 +184,8 @@
         var rect = layer.children[0];
         return !rect.pointsBuf.length || revision(rect, rect.pointsBuf) >= 0;
       });
-    var state = { x: x, y: y, values: [], records: [], materials: [], dependencies: Object.create(null), generations: [], grid: revision ? [] : null, columns: size[0], rows: size[1] };
+    var state = { x: x, y: y, staticLayers: staticLayers, staticProvider: api.staticLayers,
+      staticSource: map.tiledData, staticLayerArray: map._layers, values: [], records: [], materials: [], dependencies: Object.create(null), generations: [], grid: revision ? [] : null, columns: size[0], rows: size[1] };
     var candidates = [], materials = Object.create(null), fastRects = new WeakSet();
     function collect(gid, layerId, rect, dx, dy, priority, retained) {
       if (!gid) return true;
@@ -207,6 +210,7 @@
     for (var i = 0; i < map._layers.length; i++) {
       var layer = map._layers[i], meta = map.tiledData.layers[layer.layerId];
       if (!meta || !layer.children[0] || typeof layer.children[0].addRect !== 'function') return false;
+      if (staticLayers && staticLayers.has(layer)) continue;
       var grid = state.grid && (state.grid[i] = new Array(size[0] * size[1]));
       if (meta.type !== 'tilelayer' || !meta.visible) continue;
       var priority = map._isPriorityTile(layer.layerId);
@@ -243,7 +247,7 @@
           object.x - x * map._tileWidth, object.y - y * map._tileHeight - object.height, true)) return false;
       }
     }
-    map._layers.forEach(function(item) { item.clear(); });
+    map._layers.forEach(function(item) { if (!staticLayers || !staticLayers.has(item)) item.clear(); });
     var active = 0;
     candidates.forEach(function(candidate) {
       var record = candidate.record || candidate, material = candidate.material, uv = material.uv, set = material.set;
@@ -376,8 +380,12 @@
 
   function prepare(map, x, y) {
     if (!supported(map)) return false;
-    var state = states.get(map);
-    var same = !!state && state.x === x && state.y === y && !map._needsRepaint;
+    var state = states.get(map), staticLayers = null;
+    if (api.staticLayers && !(state && state.staticLayers === null && state.staticProvider === api.staticLayers &&
+        state.staticSource === map.tiledData && state.staticLayerArray === map._layers)) {
+      staticLayers = api.staticLayers(map, x, y);
+    }
+    var same = !!state && state.staticLayers === staticLayers && state.x === x && state.y === y && !map._needsRepaint;
     var cursor = 0;
     if (same) {
       visit(map, x, y, function(value) { if (state.values[cursor++] !== value) same = false; },
@@ -389,13 +397,13 @@
         function(target, layer, cx, cy, size) {
           if (!readCells(target, layer, cx, cy, size, state.values, cursor)) same = false;
           cursor += size[0] * size[1];
-        });
+        }, staticLayers);
       if (cursor !== state.values.length) same = false;
       map._layers.forEach(function(layer, index) {
         if ((layer.children[0]._pmjsNativeGeneration || 0) !== state.generations[index]) same = false;
       });
     }
-    if (!same || map._needsRepaint) { if (!paint(map, x, y)) return false; }
+    if (!same || map._needsRepaint) { if (!paint(map, x, y, staticLayers)) return false; }
     else if (!flushAnimation(map)) return false;
     return updatePositions(map, x, y);
   }

@@ -520,7 +520,7 @@ void Renderer::discardCommandsFrom(std::size_t first) {  while (frame_.commands.
     const auto found = tileLayers_.find(command.tileLayer);
     if (found == tileLayers_.end() || found->second.queuedReferences == 0) continue;
     --found->second.queuedReferences;
-    if (found->second.owners == 0 && found->second.queuedReferences == 0) {
+    if (found->second.owners == 0 && found->second.queuedReferences == 0 && found->second.viewReferences == 0) {
       destroyTileLayer(command.tileLayer);
     }
   }
@@ -618,11 +618,25 @@ bool Renderer::prepareFourTileBatches(TileLayerResource& layer) {
   glBindVertexArray(layer.vertexArray);
   glBindBuffer(GL_ARRAY_BUFFER, layer.batchBuffer);
   while (glGetError() != GL_NO_ERROR) {}
-  glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(attributes.size()*sizeof(float)), attributes.data(), GL_DYNAMIC_DRAW);
+  if (layer.sourceLayer) {
+    const auto& source = tileLayers_.at(layer.sourceLayer);
+    const auto bytes = source.tiles.size()*24*sizeof(float);
+    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(bytes), nullptr, GL_DYNAMIC_DRAW);
+    for (std::size_t begin = 0; begin < layer.selectedTiles.size();) {
+      auto end = begin + 1;
+      while (end < layer.selectedTiles.size() && layer.selectedTiles[end] == layer.selectedTiles[end-1]+1) ++end;
+      glBufferSubData(GL_ARRAY_BUFFER, static_cast<GLintptr>(layer.selectedTiles[begin]*24*sizeof(float)),
+        static_cast<GLsizeiptr>((end-begin)*24*sizeof(float)), attributes.data()+begin*24);
+      begin = end;
+    }
+    layer.batchBytes = bytes;
+  } else {
+    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(attributes.size()*sizeof(float)), attributes.data(), GL_DYNAMIC_DRAW);
+    layer.batchBytes = attributes.size()*sizeof(float);
+  }
   if (glGetError() != GL_NO_ERROR) return false;
   glEnableVertexAttribArray(5);
   glVertexAttribPointer(5, 4, GL_FLOAT, GL_FALSE, 4*sizeof(float), nullptr);
-  layer.batchBytes = attributes.size()*sizeof(float);
   layer.batchReady = true;
   if (diagnostics_) ++stats_.bufferUploads;
   return true;
@@ -630,6 +644,8 @@ bool Renderer::prepareFourTileBatches(TileLayerResource& layer) {
 
 bool Renderer::prepareTileLayer(TileLayerResource& layer,
     const std::array<float, 2>& animation, bool nearest) {
+  if (layer.sourceLayer) return prepareTileWindow(layer, nearest);
+  if (layer.gridColumns) return false;
   if (layer.tiles.empty()) {
     if (layer.mappedEpoch == images_.textureEpoch()) return true;
     layer.nearestTileMapping = layer.nearestTileGeometry;
@@ -855,6 +871,10 @@ std::uint32_t Renderer::createOrdinaryTileLayer(std::vector<TileLayerTile> tiles
 std::uint32_t Renderer::createTileLayer(std::vector<TileLayerTile> tiles) {
   if (std::none_of(tiles.begin(), tiles.end(), [&](const auto& tile) { return images_.hasTileBacking(tile.image); }))
     return createOrdinaryTileLayer(std::move(tiles));
+  return createMappedTileLayer(std::move(tiles));
+}
+
+std::uint32_t Renderer::createMappedTileLayer(std::vector<TileLayerTile> tiles) {
   constexpr std::size_t kMaxTileCount = 65536U;
   if (tiles.empty() || tiles.size() > kMaxTileCount) return 0;
   TileLayerResource layer;
@@ -1053,7 +1073,7 @@ bool Renderer::queueTileLayer(std::uint32_t layer,
                               BlendMode blendMode) {
   if (!isValidBlendMode(static_cast<std::uint8_t>(blendMode))) return false;
   const auto found = tileLayers_.find(layer);
-  if (found == tileLayers_.end() || found->second.owners == 0) return false;
+  if (found == tileLayers_.end() || found->second.owners == 0 || found->second.gridColumns) return false;
   RenderCommand command;
   command.transform = transform;
   command.color = {
@@ -1077,11 +1097,18 @@ bool Renderer::queueTileLayer(std::uint32_t layer,
   return true;
 }
 
+bool Renderer::retainTileLayer(std::uint32_t layer) {
+  const auto found = tileLayers_.find(layer);
+  if (found == tileLayers_.end() || !found->second.owners || found->second.owners == UINT32_MAX) return false;
+  ++found->second.owners;
+  return true;
+}
+
 bool Renderer::releaseTileLayer(std::uint32_t layer) {
   const auto found = tileLayers_.find(layer);
   if (found == tileLayers_.end() || found->second.owners == 0) return false;
   --found->second.owners;
-  if (found->second.queuedReferences == 0) destroyTileLayer(layer);
+  if (found->second.owners == 0 && found->second.queuedReferences == 0 && found->second.viewReferences == 0) destroyTileLayer(layer);
   return true;
 }
 
@@ -1089,7 +1116,16 @@ void Renderer::releaseTileLayerResource(TileLayerResource& resource) {
   if (resource.batchBuffer) glDeleteBuffers(1, &resource.batchBuffer);
   if (resource.vertexBuffer) glDeleteBuffers(1, &resource.vertexBuffer);
   if (resource.vertexArray) glDeleteVertexArrays(1, &resource.vertexArray);
+  if (resource.indexBuffer) glDeleteBuffers(1, &resource.indexBuffer);
   for (const auto image : resource.images) images_.release(image);
+  if (resource.sourceLayer) {
+    const auto source = tileLayers_.find(resource.sourceLayer);
+    if (source != tileLayers_.end() && source->second.viewReferences) {
+      --source->second.viewReferences;
+      if (!source->second.viewReferences && !source->second.owners && !source->second.queuedReferences)
+        destroyTileLayer(resource.sourceLayer);
+    }
+  }
 }
 
 void Renderer::destroyTileLayer(std::uint32_t layer) {
@@ -1307,13 +1343,15 @@ std::size_t Renderer::targetStorageBytes(const RenderTarget& target) {
 
 std::size_t Renderer::tileGeometryGpuBytes() const {
   std::size_t bytes = 0;
-  for (const auto& [_, layer] : tileLayers_) bytes += layer.vertexBytes + layer.batchBytes;
+  for (const auto& [_, layer] : tileLayers_) bytes += layer.vertexBytes + layer.batchBytes + layer.indexBytes;
   return bytes;
 }
 std::size_t Renderer::tileGeometryCpuBytes() const {
   std::size_t bytes = 0;
   for (const auto& [_, layer] : tileLayers_) bytes += layer.tiles.capacity()*sizeof(TileLayerTile)+
-    layer.tileVertices.capacity()*sizeof(float)+layer.images.capacity()*sizeof(ImageHandle)+layer.batches.capacity()*sizeof(TileBatch)+layer.fourBatches.capacity()*sizeof(FourTileBatch);
+    layer.tileVertices.capacity()*sizeof(float)+(layer.rowOffsets.capacity()+layer.selectedTiles.capacity())*sizeof(std::uint32_t)+
+    layer.tileEpochs.capacity()*sizeof(std::uint64_t)+layer.resolvedTiles.capacity()*sizeof(TileBatch)+
+    layer.resolvedNearest.capacity()/8+layer.images.capacity()*sizeof(ImageHandle)+layer.batches.capacity()*sizeof(TileBatch)+layer.fourBatches.capacity()*sizeof(FourTileBatch);
   return bytes;
 }
 std::size_t Renderer::renderTargetBytes() const {

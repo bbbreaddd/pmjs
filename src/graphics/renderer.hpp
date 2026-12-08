@@ -296,6 +296,9 @@ class Renderer {
                   const std::array<float, 2>& destination, float alpha,
                   std::uint32_t tint, BlendMode blendMode);
   std::uint32_t createTileLayer(std::vector<TileLayerTile> tiles);
+  std::uint32_t createTileSource(std::vector<TileLayerTile> tiles, int columns, int rows, float tileWidth, float tileHeight);
+  std::uint32_t createTileWindow(std::uint32_t source, int x, int y, int columns, int rows,
+    std::optional<std::array<float, 2>> origin = std::nullopt);
   std::uint32_t createMesh(ImageHandle image,
                            const std::vector<float>& positions,
                            const std::vector<double>& uvs,
@@ -306,6 +309,7 @@ class Renderer {
                       const std::array<float, 6>& transform,
                       const std::array<float, 2>& animation, float alpha,
                       std::uint32_t tint, BlendMode blendMode);
+  bool retainTileLayer(std::uint32_t layer);
   bool releaseTileLayer(std::uint32_t layer);
   bool clearImageTriangles(ImageHandle image, const std::vector<float>& triangles,
     const std::vector<float>& rectangles = {}, const std::vector<float>& normals = {},
@@ -355,6 +359,7 @@ class Renderer {
     int world = -1;
     int screen = -1;
     int animation = -1;
+    int tileOrigin = -1;
     int textureSize = -1;
     int color = -1;
     int overlayColor = -1;
@@ -394,6 +399,17 @@ class Renderer {
 
   struct TileLayerResource {
     std::size_t batchBytes = 0;
+    std::size_t indexBytes = 0;
+    std::uint32_t indexBuffer = 0, sourceLayer = 0;
+    int gridColumns = 0, gridRows = 0;
+    float cellWidth = 0, cellHeight = 0;
+    std::array<float, 2> windowOrigin{};
+    std::vector<std::uint32_t> rowOffsets, selectedTiles;
+    std::vector<std::uint64_t> tileEpochs;
+    std::vector<TileBatch> resolvedTiles;
+    std::vector<bool> resolvedNearest;
+    std::uint64_t mappingGeneration = 0, parentMappingGeneration = 0, sourceEpoch = 0;
+    bool sourceNearest = true;
     std::size_t vertexBytes = 0;
     std::uint64_t mappedEpoch = 0;
     std::vector<FourTileBatch> fourBatches;
@@ -408,6 +424,7 @@ class Renderer {
     std::uint32_t vertexBuffer = 0;
     ImageHandle triangleCoverage = 0;
     std::array<float, 4> triangleSourceMapping{};
+    std::uint32_t viewReferences = 0;
     std::uint32_t owners = 1;
     std::uint32_t queuedReferences = 0;
     std::array<float, 2> mappedAnimation{};
@@ -418,6 +435,8 @@ class Renderer {
   };
 
   bool prepareFourTileBatches(TileLayerResource& layer);
+  bool prepareTileWindow(TileLayerResource& layer, bool nearest);
+  std::uint32_t createMappedTileLayer(std::vector<TileLayerTile> tiles);
   bool fourTileTextures_ = false;
   int tileBatchTextureLimit_ = 2;
   bool nearestTileShader_ = false;

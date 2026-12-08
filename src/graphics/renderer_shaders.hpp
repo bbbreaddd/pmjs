@@ -1025,10 +1025,11 @@ constexpr const char* tileVertexSource = R"(#version 300 es
   uniform highp mat3 targetProjection;
   uniform vec2 screenSize;
   uniform vec2 animationOffset;
+  uniform vec2 tileOrigin;
   uniform vec2 imageDimensions;
   out highp vec2 vertexUv;
   void main() {
-    vec2 pixel = (world * vec3(localPosition, 1.0)).xy;
+    vec2 pixel = (world * vec3(localPosition - tileOrigin, 1.0)).xy;
     gl_Position = vec4(pixel.x / screenSize.x * 2.0 - 1.0,
                        1.0 - pixel.y / screenSize.y * 2.0, 0.0, 1.0);
     if (targetYDown) gl_Position.y = -gl_Position.y;
@@ -1046,7 +1047,7 @@ constexpr const char* tileVertexSource = R"(#version 300 es
     logicalUv = source / (preparedMapping.z > 0.0 ? preparedMapping.zw : dimensions);
     vertexUv = (source + preparedMapping.xy) / dimensions;
 #else
-    meshLocalPosition = localPosition;
+    meshLocalPosition = localPosition - tileOrigin;
     tileMapping = preparedMapping;
     vec2 logicalDimensions = preparedMapping.z > 0.0 ? preparedMapping.zw : imageDimensions;
     tileFrame = sourceFrame + vec4(animationFactor * animationOffset,

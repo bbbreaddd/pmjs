@@ -1,0 +1,190 @@
+'use strict';
+
+(function() {
+  var id='omori.static-tile-windows';
+  PMJS.optimizations.register({id:id,owner:'pmjs-omori',fallback:'ordinary tile-window painting and validation'});
+  PMJS.phases.on('afterGuestPlugins',id,function(){
+    if(!PMJS.optimizations.isEnabled(id))return;
+    var api=PMJS.yedRetainedTiles,render=NativeHost.render,revision=PMJS.pixi4 && PMJS.pixi4.tilePointRevision;
+    if(!api || !revision || !revision.supports || !render.createTileSource || !render.createTileWindow ||
+        !render.retainTileLayer || typeof FinalizationRegistry!=='function'){
+      PMJS.optimizations.refuse(id,'static tile source services unavailable');return;
+    }
+    var crypto=__pmjsBuiltinRequire('node:crypto'),Buffer=__pmjsBuiltinRequire('node:buffer').Buffer;
+    var plans=new WeakMap(),windows=new WeakMap(),cache=new Map(),cacheBytes=0,cacheLimit=8*1024*1024;
+    var stats={attachments:0,sources:0,cacheHits:0,views:0,viewReuses:0,nativeViews:0,nonuniformLayers:0,staticLayers:0,materializations:0,revocations:0};
+    var sourceFinalizer=new FinalizationRegistry(releaseSource);
+    function releaseSource(token){
+      var source=token.source;
+      if(!source)return;
+      token.source=null;
+      if(source.handle)render.releaseTileLayer(source.handle);
+      if(--source.users===0 && cache.get(source.key)===source){
+        cache.delete(source.key);cacheBytes-=source.bytes;render.releaseTileLayer(source.handle);
+      }
+    }
+    function handles(rect){
+      if(!rect.textures.length)return null;
+      var result=[];
+      for(var texture of rect.textures){
+        var image=texture && texture.baseTexture && nativeTextureSource(texture.baseTexture.source);
+        if(!image || !image.handle)return null;
+        result.push(image.handle);
+      }
+      return result;
+    }
+    function compile(map,meta,bindings,size){
+      var width=map._mapWidth,height=map._mapHeight,tw=map._tileWidth,th=map._tileHeight;
+      if(!Number.isInteger(tw) || !Number.isInteger(th) || meta.data.length!==width*height)return null;
+      var uniform=true,gid=meta.data[0] || 0;
+      for(var index=1;index<meta.data.length;index++)if((meta.data[index] || 0)!==gid){uniform=false;break;}
+      var columns=uniform?size[0]:width,rows=uniform?size[1]:height;
+      var points=[],offsets=new Uint32Array(rows*(columns+1)),materials=new Map();
+      for(var y=0;y<rows;y++){
+        for(var x=0;x<columns;x++){
+          offsets[y*(columns+1)+x]=points.length/9;
+          var tileId=uniform?gid:meta.data[y*width+x] || 0;
+          if(!tileId)continue;
+          if(!Number.isInteger(tileId) || tileId<0 || tileId>=0x10000000)return null;
+          var material=materials.get(tileId);
+          if(!material){
+            var texture=map._getTextureId(tileId),set=map.tiledData.tilesets[texture];
+            var local=set?tileId-set.firstgid:0,tile=set && set.tiles && set.tiles[local];
+            if(!set || set.tilewidth!==tw || set.tileheight!==th || texture<0 || texture>=bindings.length ||
+                tile && tile.animation && tile.animation.length)return null;
+            material=[local%set.columns*tw,Math.floor(local/set.columns)*th,texture];materials.set(tileId,material);
+          }
+          points.push(material[0],material[1],x*tw,y*th,tw,th,0,0,material[2]);
+        }
+        offsets[y*(columns+1)+columns]=points.length/9;
+      }
+      if(!points.length)return {handle:0,users:0,points:new Float32Array(),offsets:offsets,columns:columns,rows:rows,uniform:uniform,empty:true};
+      var typed=new Float32Array(points),bytes=points.length/9*760+offsets.byteLength;
+      if(bytes>cacheLimit)return null;
+      var key=crypto.createHash('sha256').update(JSON.stringify([uniform,columns,rows,tw,th,bindings])).update(Buffer.from(typed.buffer)).digest('hex');
+      var source=cache.get(key);
+      if(source){cache.delete(key);cache.set(key,source);stats.cacheHits++;return source;}
+      while(cache.size && cacheBytes+bytes>cacheLimit){
+        var oldest=cache.keys().next().value,removed=cache.get(oldest);cache.delete(oldest);cacheBytes-=removed.bytes;
+        render.releaseTileLayer(removed.handle);
+      }
+      var handle=render.createTileSource(typed,bindings,columns,rows,tw,th);
+      if(!handle)return null;
+      source={handle:handle,key:key,users:0,points:typed,offsets:offsets,columns:columns,rows:rows,uniform:uniform,bytes:bytes,empty:false};
+      cache.set(key,source);cacheBytes+=bytes;stats.sources++;return source;
+    }
+    function materialize(entry,map){
+      var source=entry.source,points=entry.points;
+      points.length=0;
+      if(!source.empty){
+        var left=Math.max(0,Math.min(source.columns,entry.sx)),right=Math.max(0,Math.min(source.columns,entry.sx+entry.columns));
+        var top=Math.max(0,Math.min(source.rows,entry.sy)),bottom=Math.max(0,Math.min(source.rows,entry.sy+entry.rows));
+        for(var y=top;y<bottom;y++){
+          var base=y*(source.columns+1);
+          for(var tile=source.offsets[base+left];tile<source.offsets[base+right];tile++){
+            var at=tile*9,p=source.points;
+            points.push(p[at],p[at+1],p[at+2]-entry.ox,p[at+3]-entry.oy,p[at+4],p[at+5],0,0,p[at+8]);
+          }
+        }
+      }
+      stats.materializations++;
+    }
+    function detach(map,plan){
+      for(var entry of plan.entries){
+        materialize(entry,map);windows.delete(entry.rect);
+        pmjsReleaseNativeGeometry(entry.rect,'tile');
+        sourceFinalizer.unregister(entry.token);
+        releaseSource(entry.token);
+      }
+      plan.entries=[];plan.selected=new Set();plan.revoked=true;stats.revocations++;
+    }
+    function attach(map,size){
+      var plan={data:map.tiledData,layers:map._layers,sourceLayers:map.tiledData.layers,sets:map.tiledData.tilesets,setRefs:map.tiledData.tilesets.slice(),
+        width:map._mapWidth,height:map._mapHeight,tw:map._tileWidth,th:map._tileHeight,vw:map._width,vh:map._height,
+        selected:new Set(),entries:[],writers:[],pending:false};
+      plans.set(map,plan);stats.attachments++;
+      if(map.horizontalWrap || map.verticalWrap)return plan;
+      for(var layer of map._layers){
+        if(!PMJS.methods.matchesSource(layer.clear,'f48e7ac944b486108578f079eae8a59d66d186a4f1bd87bfe781e62b77f18e29') ||
+            !layer.children.every(function(rect){return revision.supports(rect);}))return plan;
+        plan.writers.push({layer:layer,clear:layer.clear,children:layer.children.map(function(rect){return {rect:rect,clear:rect.clear,addRect:rect.addRect};})});
+      }
+      for(var layer of map._layers){
+        var meta=map.tiledData.layers[layer.layerId],rect=layer.children[0];
+        if(!meta || meta.type!=='tilelayer' || !meta.visible || layer.children.length!==1 || map._isPriorityTile(layer.layerId))continue;
+        var bindings=handles(rect);
+        if(!bindings){plan.pending=true;continue;}
+        var source=compile(map,meta,bindings,size);
+        if(!source)continue;
+        if(source.handle && !render.retainTileLayer(source.handle))continue;
+        source.users++;
+        var token={source:source};sourceFinalizer.register(rect,token,token);
+        var entry={layer:layer,rect:rect,points:rect.pointsBuf,meta:meta,cells:meta.data,textures:rect.textures,
+          bindings:bindings,source:source,token:token,handle:0,empty:true,x:null,y:null,sx:0,sy:0,columns:0,rows:0,ox:0,oy:0};
+        plan.entries.push(entry);plan.selected.add(layer);windows.set(rect,entry);stats.staticLayers++;if(!source.uniform && !source.empty)stats.nonuniformLayers++;
+      }
+      return plan;
+    }
+    function current(map,plan){
+      if(plan.data!==map.tiledData || plan.layers!==map._layers || plan.sourceLayers!==map.tiledData.layers ||
+          plan.sets!==map.tiledData.tilesets || plan.setRefs.length!==map.tiledData.tilesets.length ||
+          plan.setRefs.some(function(set,index){return set!==map.tiledData.tilesets[index];}) || plan.width!==map._mapWidth || plan.height!==map._mapHeight ||
+          plan.tw!==map._tileWidth || plan.th!==map._tileHeight || plan.vw!==map._width || plan.vh!==map._height ||
+          map.horizontalWrap || map.verticalWrap || plan.pending || plan.writers.length!==map._layers.length)return false;
+      for(var i=0;i<plan.writers.length;i++){
+        var writer=plan.writers[i];
+        if(map._layers[i]!==writer.layer || writer.clear!==writer.layer.clear || writer.children.length!==writer.layer.children.length)return false;
+        for(var j=0;j<writer.children.length;j++){
+          var item=writer.children[j];
+          if(writer.layer.children[j]!==item.rect || item.clear!==item.rect.clear || item.addRect!==item.rect.addRect)return false;
+        }
+      }
+      for(var entry of plan.entries){
+        if(!revision.supports(entry.rect) || map.tiledData.layers[entry.layer.layerId]!==entry.meta || !entry.meta.visible ||
+            entry.cells!==entry.meta.data || entry.rect.pointsBuf!==entry.points || entry.handle!==entry.rect._pmjsNativeLayer || entry.textures!==entry.rect.textures ||
+            map._isPriorityTile(entry.layer.layerId))return false;
+        var live=handles(entry.rect);
+        if(!live || live.length!==entry.bindings.length || live.some(function(handle,index){return handle!==entry.bindings[index];}))return false;
+      }
+      return true;
+    }
+    api.staticLayers=function(map,x,y,size){
+      var plan=plans.get(map);
+      if(PMJS.pixi4.tilePointRevision!==revision){if(plan && !plan.revoked)detach(map,plan);return null;}
+      if(plan && plan.revoked && plan.data===map.tiledData && plan.layers===map._layers)return null;
+      size=size || [Math.ceil(map._width/map._tileWidth)+1,Math.ceil(map._height/map._tileHeight)+1];
+      if(!plan || !current(map,plan)){
+        if(plan && plan.entries.length)detach(map,plan);
+        plan=attach(map,size);
+      }
+      for(var entry of plan.entries){
+        var source=entry.source,sx=x,sy=y,columns=size[0],rows=size[1],ox=x*plan.tw,oy=y*plan.th;
+        if(source.uniform){sx=Math.max(0,Math.min(columns,-x));sy=Math.max(0,Math.min(rows,-y));
+          columns=Math.max(0,Math.min(size[0],plan.width-x)-sx);rows=Math.max(0,Math.min(size[1],plan.height-y)-sy);ox=oy=0;}
+        if(entry.x!==null && entry.sx===sx && entry.sy===sy && entry.columns===columns && entry.rows===rows){stats.viewReuses++;continue;}
+        var count=0,left=Math.max(0,Math.min(source.columns,sx)),right=Math.max(0,Math.min(source.columns,sx+columns));
+        var top=Math.max(0,Math.min(source.rows,sy)),bottom=Math.max(0,Math.min(source.rows,sy+rows));
+        if(!source.empty)for(var row=top;row<bottom;row++)count+=source.offsets[row*(source.columns+1)+right]-source.offsets[row*(source.columns+1)+left];
+        var handle=count?render.createTileWindow(source.handle,sx,sy,columns,rows,ox,oy):0;
+        if(!handle && count){
+          detach(map,plan);return null;
+        }
+        pmjsAdoptNativeGeometry(entry.rect,'tile',handle);
+        entry.handle=handle;entry.empty=!handle;entry.x=x;entry.y=y;entry.sx=sx;entry.sy=sy;
+        entry.columns=columns;entry.rows=rows;entry.ox=ox;entry.oy=oy;stats.views++;if(handle)stats.nativeViews++;
+      }
+      return plan.entries.length || plan.pending?plan.selected:null;
+    };
+    PMJS.pixi4.tileWindow=function(rect){return windows.get(rect) || null;};
+    api.materializeStaticTiles=function(map){var plan=plans.get(map);if(plan)for(var entry of plan.entries)materialize(entry,map);};
+    api.releaseStaticTiles=function(map){var plan=plans.get(map);if(plan)detach(map,plan);};
+    api.invalidateStaticTiles=function(map){var plan=plans.get(map);if(plan && !plan.revoked)detach(map,plan);plans.delete(map);};
+    api.clearStaticTileCache=function(){for(var source of cache.values())render.releaseTileLayer(source.handle);cache.clear();cacheBytes=0;};
+    api.staticLayerDiagnostics=function(map){
+      var plan=map && plans.get(map),active=plan && !plan.revoked?{
+        layers:plan.entries.length,nonuniformViews:plan.entries.filter(function(e){return e.handle && !e.source.uniform;}).length,
+        views:plan.entries.filter(function(e){return e.handle;}).length}:null;
+      return Object.assign({cacheBytes:cacheBytes,active:active},stats);
+    };
+  });
+})();

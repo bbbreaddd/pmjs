@@ -2154,6 +2154,7 @@ void Renderer::renderScene() {
       glUniform1i(uniforms.targetYDown, targetYDown);
       glUniformMatrix3fv(uniforms.world, 1, GL_FALSE, world.data());
       glUniform2f(uniforms.screen, static_cast<float>(width_), static_cast<float>(height_));
+      glUniform2f(uniforms.tileOrigin, layer->second.windowOrigin[0], layer->second.windowOrigin[1]);
       glUniform2f(uniforms.animation, command.tileAnimation[0],
                   command.tileAnimation[1]);
       glUniform4fv(uniforms.color, 1, command.color.data());
@@ -2214,7 +2215,9 @@ void Renderer::renderScene() {
               glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, operation.nearest ? GL_NEAREST : GL_LINEAR);
             }
           }
-          glDrawArrays(GL_TRIANGLES, batch.first, batch.count);
+          if (layer->second.sourceLayer) glDrawElements(GL_TRIANGLES, batch.count, GL_UNSIGNED_INT,
+            reinterpret_cast<void*>(static_cast<std::uintptr_t>(batch.first) * sizeof(std::uint32_t)));
+          else glDrawArrays(GL_TRIANGLES, batch.first, batch.count);
           if (diagnostics_) {
             ++stats_.drawCalls; ++stats_.tileDrawCalls;
             if (tileBatchTextureLimit_ == 2) ++stats_.twoTextureTileDrawCalls;
@@ -2251,7 +2254,9 @@ void Renderer::renderScene() {
           glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER,
                           operation.nearest ? GL_NEAREST : GL_LINEAR);
         }
-        glDrawArrays(GL_TRIANGLES, batch.first, batch.count);
+        if (layer->second.sourceLayer) glDrawElements(GL_TRIANGLES, batch.count, GL_UNSIGNED_INT,
+          reinterpret_cast<void*>(static_cast<std::uintptr_t>(batch.first) * sizeof(std::uint32_t)));
+        else glDrawArrays(GL_TRIANGLES, batch.first, batch.count);
         if (diagnostics_) {
           ++stats_.drawCalls;
           if (operation.primitive == RenderCommand::Primitive::mesh) ++stats_.meshDrawCalls;

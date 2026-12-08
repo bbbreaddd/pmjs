@@ -4,6 +4,8 @@ var nativeSceneEncodingDepth = 0;
 function writeNativeSceneRectTileLayer(node, parentIndex) {
   var layerHandle = ensureNativeRectTileLayer(node);
   if (!layerHandle) {
+    var window = PMJS.pixi4.tileWindow && PMJS.pixi4.tileWindow(node);
+    if (window && window.empty) return;
     if (node.pointsBuf && node.pointsBuf.length === 0) return;
     PMJS.compat.hit('render.tilemap',
       (node.constructor && node.constructor.name || 'node') + ':layer-unrealized');

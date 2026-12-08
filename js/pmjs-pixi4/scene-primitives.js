@@ -437,6 +437,8 @@ function nativeTilePointsUnchanged(layer, points) {
 }
 
 function ensureNativeRectTileLayer(layer) {
+  var window = PMJS.pixi4.tileWindow && PMJS.pixi4.tileWindow(layer);
+  if (window) return window.handle;
   var points = layer.pointsBuf;
   var textures = layer.textures;
   if (!points || !points.length || !textures || !textures.length) {

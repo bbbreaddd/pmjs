@@ -12,6 +12,7 @@
     "timing.js",
     "search-limit.js",
     "tile-point-revisions.js",
+    "static-tile-windows.js",
     "autorun-index.js",
     "event-mini-label.js",
     "map-prefetch.js",

@@ -442,10 +442,9 @@ std::vector<std::uint32_t> uintVector(napi_env env, napi_value input) {
   return result;
 }
 
-napi_value createTileLayer(napi_env env, napi_callback_info info) try {
-  auto args = arguments(env, info, 2);
-  auto points = floatVector(env, args.at(0));
-  auto handles = uintVector(env, args.at(1));
+std::vector<pmjs::TileLayerTile> readTileRecords(napi_env env, napi_value pointInput, napi_value handleInput) {
+  auto points = floatVector(env, pointInput);
+  auto handles = uintVector(env, handleInput);
   if (points.size() % 9 != 0) throw std::runtime_error("invalid tile records");
   State& value = host(env);
   std::vector<pmjs::ImageHandle> images;
@@ -466,7 +465,13 @@ napi_value createTileLayer(napi_env env, napi_callback_info info) try {
     tiles.push_back({images[texture], {points[index], points[index + 1], points[index + 4], points[index + 5]},
       {points[index + 2], points[index + 3]}, {points[index + 6], points[index + 7]}});
   }
-  return uint32(env, value.renderer.createTileLayer(std::move(tiles)));
+  return tiles;
+}
+
+napi_value createTileLayer(napi_env env, napi_callback_info info) try {
+  auto args = arguments(env, info, 2);
+  auto tiles = readTileRecords(env, args.at(0), args.at(1));
+  return uint32(env, host(env).renderer.createTileLayer(std::move(tiles)));
 } catch (const std::exception& error) {
   napi_throw_range_error(env, nullptr, error.what()); return nullptr;
 }
@@ -480,6 +485,25 @@ pmjs::AlphaMode imageAlphaMode(napi_env env, napi_value options) {
   if (mode == "straight") return pmjs::AlphaMode::straight;
   if (mode == "premultiplied") return pmjs::AlphaMode::premultiplied;
   throw std::runtime_error("alphaMode must be straight or premultiplied");
+}
+
+napi_value createTileSource(napi_env env, napi_callback_info info) try {
+  auto args = arguments(env, info, 6);
+  auto tiles = readTileRecords(env, args.at(0), args.at(1));
+  return uint32(env, host(env).renderer.createTileSource(std::move(tiles), asInt32(env, args.at(2)),
+    asInt32(env, args.at(3)), static_cast<float>(asNumber(env, args.at(4))), static_cast<float>(asNumber(env, args.at(5)))));
+} catch (const std::exception& error) {
+  napi_throw_range_error(env, nullptr, error.what()); return nullptr;
+}
+
+napi_value createTileWindow(napi_env env, napi_callback_info info) try {
+  auto args = arguments(env, info, 7);
+  std::optional<std::array<float, 2>> origin;
+  if (args.size() > 5) origin = std::array<float, 2>{static_cast<float>(asNumber(env, args.at(5))), static_cast<float>(asNumber(env, args.at(6)))};
+  return uint32(env, host(env).renderer.createTileWindow(asUint32(env, args.at(0)), asInt32(env, args.at(1)),
+    asInt32(env, args.at(2)), asInt32(env, args.at(3)), asInt32(env, args.at(4)), origin));
+} catch (const std::exception& error) {
+  napi_throw_range_error(env, nullptr, error.what()); return nullptr;
 }
 
 napi_value createMeshResource(napi_env env, std::span<const napi_value> args,
@@ -534,6 +558,13 @@ napi_value createMvBitmapMesh(napi_env env, napi_callback_info info) try {
   std::copy(bounds.begin(), bounds.end(), material.texelBounds.begin());
   material.alphaMode = imageAlphaMode(env, args[5]);
   return createMeshResource(env, args, material);
+} catch (const std::exception& error) {
+  napi_throw_range_error(env, nullptr, error.what()); return nullptr;
+}
+
+napi_value retainTileLayer(napi_env env, napi_callback_info info) try {
+  auto args = arguments(env, info, 1);
+  return boolean(env, host(env).renderer.retainTileLayer(asUint32(env, args.at(0))));
 } catch (const std::exception& error) {
   napi_throw_range_error(env, nullptr, error.what()); return nullptr;
 }
@@ -829,6 +860,9 @@ void registerGraphicsBindings(napi_env env, napi_value exports) {
   method(env, render, "quad", quad);
   method(env, render, "image", drawImage);
   method(env, render, "createTileLayer", createTileLayer);
+  method(env, render, "createTileSource", createTileSource);
+  method(env, render, "createTileWindow", createTileWindow);
+  method(env, render, "retainTileLayer", retainTileLayer);
   method(env, render, "releaseTileLayer", releaseTileLayer);
   method(env, render, "createMesh", createMesh);
   method(env, render, "releaseMesh", releaseMesh);

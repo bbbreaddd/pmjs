@@ -61,14 +61,18 @@
       finally { this._pmjsNativeGeneration = (this._pmjsNativeGeneration || 0) + 1; }
     }
     prototype.addRect = addTrackedRect;
-    PMJS.pixi4.tilePointRevision = function(layer, points) {
+    function writersEligible(layer) {
       if (modSources && !modSources.valid) {
         PMJS.optimizations.reportFallback(id, 'mod execution hooks changed');
-        return -1;
+        return false;
       }
       if (refused.has(layer) || Object.getPrototypeOf(layer) !== prototype ||
           layer.addRect !== addTrackedRect || layer.clear !== clear ||
-          PMJS.yedRetainedTiles !== retained || retained.flushAnimation !== animationWriter) return -1;
+          PMJS.yedRetainedTiles !== retained || retained.flushAnimation !== animationWriter) return false;
+      return true;
+    }
+    PMJS.pixi4.tilePointRevision = function(layer, points) {
+      if (!writersEligible(layer)) return -1;
       var previous = records.get(layer);
       if (previous && previous !== points) {
         refused.add(layer);
@@ -78,6 +82,10 @@
       if (!previous) return -1;
       var generation = layer._pmjsNativeGeneration || 0;
       return Number.isSafeInteger(generation) && generation >= 0 ? generation : -1;
+    };
+    PMJS.pixi4.tilePointRevision.supports = function(layer) {
+      var previous = records.get(layer);
+      return writersEligible(layer) && (!previous || previous === layer.pointsBuf);
     };
   });
 })();
