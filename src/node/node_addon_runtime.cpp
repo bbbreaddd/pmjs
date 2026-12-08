@@ -608,6 +608,10 @@ napi_value rendererStats(napi_env env, napi_callback_info) try {
     number(env, static_cast<double>(stats.colorMatrixSpriteDrawCalls))), "cannot set color matrix sprite draws");
   check(env, napi_set_named_property(env, result, "colorMatrixSpriteProgramReady",
     boolean(env, host(env).renderer.colorMatrixSpriteProgramReady())), "cannot set color matrix program state");
+  check(env, napi_set_named_property(env, result, "opaqueTilingDrawCalls",
+    number(env, static_cast<double>(stats.opaqueTilingDrawCalls))), "cannot set opaque tiling draws");
+  check(env, napi_set_named_property(env, result, "clampedTilingDrawCalls",
+    number(env, static_cast<double>(stats.clampedTilingDrawCalls))), "cannot set clamped tiling draws");
   check(env, napi_set_named_property(env, result, "baseSpriteDrawCalls",
     number(env, static_cast<double>(stats.baseSpriteDrawCalls))),
     "cannot set renderer base sprite draws");

@@ -150,6 +150,8 @@ struct RendererStats {
   std::uint64_t drawCalls = 0;
   std::uint64_t bufferUploads = 0;
   std::uint64_t baseSpriteDrawCalls = 0;
+  std::uint64_t clampedTilingDrawCalls = 0;
+  std::uint64_t opaqueTilingDrawCalls = 0;
   std::uint64_t effectSpriteDrawCalls = 0;
   std::uint64_t colorMatrixSpriteDrawCalls = 0;
   std::uint64_t tileDrawCalls = 0;
@@ -613,7 +615,7 @@ class Renderer {
     int matrix = -1;
     int matrixAlpha = -1;
   };
-  SpriteEffectProgram spriteEffect_, bitmapRegion_, directSprite_, directSpriteColor_;
+  SpriteEffectProgram spriteEffect_, bitmapRegion_, directSprite_, directSpriteColor_, clampedTiling_;
   SpriteEffectProgram plainBitmapRegion_, graySprite_, matrixSprite_;
   std::uint32_t clearTriangleProgram_ = 0;
   int clearTrianglePointsUniform_ = -1;

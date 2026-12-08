@@ -1176,6 +1176,21 @@ constexpr const char* directSpriteFragmentSource = R"(#version 300 es
       (texturePremultiplied ? vertexColor.a : outputColor.a);
   }
 )";
+constexpr const char* clampedTilingFragmentSource = R"(#version 300 es
+  precision mediump float;
+  uniform highp sampler2D image;
+  uniform highp vec2 imageDimensions;
+  in highp vec2 vertexUv;
+  in highp vec4 vertexColor;
+  out highp vec4 outputColor;
+  void main() {
+    highp vec2 margin = vec2(0.5) / imageDimensions;
+    highp vec2 coord = fract(vertexUv);
+    coord = clamp(coord, margin, vec2(1.0) - margin);
+    outputColor = texture(image, coord) * vertexColor;
+    outputColor.rgb *= outputColor.a;
+  }
+)";
 constexpr const char* simpleFragmentSource = R"(#version 300 es
   precision mediump float;
   // Half-precision byte normalization can cross RGBA8 rounding boundaries.

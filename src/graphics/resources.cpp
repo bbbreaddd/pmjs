@@ -1978,6 +1978,9 @@ std::optional<bool> ImageStore::isOpaque(ImageHandle handle, bool allowExternalS
   const auto index = (handle & indexMask) - 1U;
   // Render targets retain an alpha channel regardless of their current pixels.
   if (slots_[index].renderTarget) return false;
+  const auto& slot = slots_[index];
+  if (!slot.palette && !slot.astc && (slot.texture || slot.premultipliedTexture) &&
+      slot.storage.swizzle[3] == 5) return true;
   if (slots_[index].opacityRevision == *revision)
     return slots_[index].opaque;
   if (!allowExternalStorage &&

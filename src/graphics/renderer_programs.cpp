@@ -216,10 +216,11 @@ Renderer::Renderer(int width, int height, ImageStore& images)
   bitmapRegion_.program = linkProgram(bitmapRegionVertexSource().c_str(), withBlockSpriteSampling(bitmapRegionFragmentSource()).c_str());
   plainBitmapRegion_.program = linkProgram(bitmapRegionVertexSource().c_str(), plainBitmapRegionFragmentSource().c_str());
   directSprite_.program = linkProgram(vertexSource, directSpriteFragmentSource);
+  clampedTiling_.program = linkProgram(vertexSource, clampedTilingFragmentSource);
   directSpriteColor_.program = linkProgram(vertexSource, directSpriteColorFragmentSource().c_str());
   graySprite_.program = linkProgram(vertexSource, directSpriteColorFragmentSource(true).c_str());
   matrixSprite_.program = linkProgram(vertexSource, directColorMatrixFragmentSource().c_str());
-  for (auto* entry : {&spriteEffect_, &bitmapRegion_, &plainBitmapRegion_, &directSprite_, &directSpriteColor_, &graySprite_, &matrixSprite_}) {
+  for (auto* entry : {&spriteEffect_, &bitmapRegion_, &plainBitmapRegion_, &directSprite_, &directSpriteColor_, &clampedTiling_, &graySprite_, &matrixSprite_}) {
     auto& effect = *entry;
     effect.targetYDown = glGetUniformLocation(effect.program, "targetYDown");
     effect.vertices = glGetUniformLocation(effect.program, "spriteWorldVertices");
@@ -875,6 +876,7 @@ void Renderer::releaseResources(bool constructorFailure) {
   if (bitmapRegion_.program) glDeleteProgram(bitmapRegion_.program);
   if (plainBitmapRegion_.program) glDeleteProgram(plainBitmapRegion_.program);
   if (directSprite_.program) glDeleteProgram(directSprite_.program);
+  if (clampedTiling_.program) glDeleteProgram(clampedTiling_.program);
   if (directSpriteColor_.program) glDeleteProgram(directSpriteColor_.program);
   if (graySprite_.program) glDeleteProgram(graySprite_.program);
   if (matrixSprite_.program) glDeleteProgram(matrixSprite_.program);

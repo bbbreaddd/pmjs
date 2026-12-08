@@ -1184,7 +1184,7 @@ void Renderer::renderScene() {
       operations.push_back({0, texture, command.blendMode,
         command.repeat,
         command.nearest,
-        static_cast<GLsizei>(vertices_.size() / 12U - 6U), 6, nullptr,
+        static_cast<GLsizei>(vertices_.size() / 12U - 6U), 6, &command,
         operationClip, operationClipped, textureWidth, textureHeight,
         command.blur, command.maskImage, command.maskTransform});
       operations.back().appliesSpriteColor = appliesSpriteColor;
@@ -2347,6 +2347,10 @@ void Renderer::renderScene() {
       !operation.derivedImage && !operation.block &&
       (!operation.paletteTable || (operation.nearest && !operation.paletteBlocks));
     const bool directSprite = directEligible && !operation.appliesSpriteColor;
+    const bool clampedTiling = directSprite && operation.clampedTilingSampling &&
+      !operation.atlasTilingSampling && !operation.paletteTable &&
+      !operation.pixiSpritePacking && !operation.premultipliedSpriteTexture;
+    if (diagnostics_ && clampedTiling) ++stats_.clampedTilingDrawCalls;
     const bool directSpriteColor = directEligible && !operation.paletteTable && operation.appliesSpriteColor;
     const bool simpleSprite = unfilteredSprite && !directSprite;
     if (operation.multiTextureSprite && (operation.textureCount > 1 || operation.mixedPremultiplication)) {
@@ -2406,7 +2410,7 @@ void Renderer::renderScene() {
       !operation.appliesSpriteColor && !operation.standaloneBitmapRegion &&
       !operation.derivedImage && !operation.paletteTable && !operation.block;
     if (matrixSprite) ++stats_.colorMatrixSpriteDrawCalls;
-    const auto& spriteEffect = matrixSprite ? matrixSprite_ : graySprite ? graySprite_ : directSprite ? directSprite_ :
+    const auto& spriteEffect = matrixSprite ? matrixSprite_ : graySprite ? graySprite_ : clampedTiling ? clampedTiling_ : directSprite ? directSprite_ :
       directSpriteColor ? directSpriteColor_ :
       plainRegion ? plainBitmapRegion_ :
       operation.standaloneBitmapRegion && operation.blur <= 0 &&
@@ -2541,7 +2545,16 @@ void Renderer::renderScene() {
     }
     if (operation.mipmap) glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
       operation.nearest ? GL_NEAREST_MIPMAP_NEAREST : GL_LINEAR_MIPMAP_LINEAR);
+    const bool opaqueTiling = clampedTiling && operation.count == 6 &&
+      operation.blendMode == BlendMode::normal && operation.command &&
+      operation.command->color[3] == 1 &&
+      images_.isOpaque(operation.command->image, false).value_or(false);
+    if (opaqueTiling) glDisable(GL_BLEND);
     glDrawArrays(GL_TRIANGLES, operation.first, operation.count);
+    if (opaqueTiling) {
+      glEnable(GL_BLEND);
+      if (diagnostics_) ++stats_.opaqueTilingDrawCalls;
+    }
     if (operation.mipmap) glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
       operation.nearest ? GL_NEAREST : GL_LINEAR);
     if (diagnostics_) {
