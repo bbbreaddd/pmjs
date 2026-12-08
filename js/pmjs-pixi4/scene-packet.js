@@ -783,7 +783,7 @@ function writeNativeSceneNode(node, parentIndex, forcedClip, forcedMask,
           else segment.push(binding);
           segmentIndex++;
         }
-        if (segment.length >= 4 || emptyBindings) {
+        if (segment.length || emptyBindings) {
           if (segment.length) writeNativePlainSpriteSegment(segment, nodeIndex);
           index = segmentIndex - 1;
           continue;

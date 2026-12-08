@@ -2695,3 +2695,22 @@ test('float matrix copies preserve live coefficients and general input fallback'
   sandbox.nativeSceneFilter(node, [filter]);
   assert.equal(sandbox.PMJS.pixi4.floatMatrixCopies(), before);
 });
+
+
+test('short plain sprite runs before a container keep ordinary packets without repeated probes', () => {
+  const h = makeHarness(), c = h.sandbox, root = new c.PIXI.Container();
+  for (let i = 0; i < 3; i++) root.addChild(h.sprite(16 + i, 24 + i));
+  root.addChild(new c.PIXI.Container());
+  root.addChild(h.sprite());
+  const original = c.nativePlainSpriteBinding, visits = new Map();
+  c.nativePlainSpriteBinding = function(node) {
+    visits.set(node, (visits.get(node) || 0) + 1);
+    return original(node);
+  };
+  c.submitNativeScene(root);
+  const candidate = h.submitted.at(-1);
+  for (const node of root.children.slice(0, 3)) assert.equal(visits.get(node), 1);
+  c.PMJS.optimizations.isEnabled = id => id !== 'scene.plain-sprite-segment';
+  c.submitNativeScene(root);
+  assert.deepEqual(h.submitted.at(-1), candidate);
+});
