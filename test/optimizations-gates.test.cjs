@@ -465,3 +465,14 @@ test('scene resource release preserves authored objects and rebuilds geometry on
   assert.deepEqual(calls.tileLayerPoints[0], calls.tileLayerPoints[1]);
   assert.equal(finalizers[0].records.size, 3);
 });
+
+test('scene release includes retained animated tile subsets', () => {
+  const { context, calls } = loadScenePrimitives();
+  const layer = tileLayer(), animated = tileLayer();
+  const layerHandle = callIn(context, 'ensureNativeRectTileLayer(layer)', 'layer', layer);
+  const animatedHandle = callIn(context, 'ensureNativeRectTileLayer(layer)', 'layer', animated);
+  context.PMJS.pixi4.tileWindow = node => node === layer ? { animatedLayer: animated } : null;
+  assert.equal(context.PMJS.pixi4.releaseSceneResources({ children: [layer] }), 2);
+  assert.deepEqual(calls.releasedLayers, [animatedHandle, layerHandle]);
+  assert.equal(context.PMJS.pixi4.releaseSceneResources({ children: [layer] }), 0);
+});

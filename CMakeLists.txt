@@ -599,6 +599,7 @@ if(BUILD_TESTING)
     node-prepared-tall-image
     node-yed-retained-tiles
     node-tile-windows
+    node-omori-animated-tile-windows
     node-presentation-byte-precision
     node-render-to-image
     node-allocator-reclamation

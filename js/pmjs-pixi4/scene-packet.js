@@ -2,6 +2,12 @@ var nativeSceneEmission = null;
 var nativeSceneEncodingDepth = 0;
 
 function writeNativeSceneRectTileLayer(node, parentIndex) {
+  writeNativeSceneTilePart(node, parentIndex);
+  var window = PMJS.pixi4.tileWindow && PMJS.pixi4.tileWindow(node);
+  if (window && window.animatedLayer) writeNativeSceneTilePart(window.animatedLayer, parentIndex);
+}
+
+function writeNativeSceneTilePart(node, parentIndex) {
   var layerHandle = ensureNativeRectTileLayer(node);
   if (!layerHandle) {
     var window = PMJS.pixi4.tileWindow && PMJS.pixi4.tileWindow(node);

@@ -188,6 +188,8 @@ function pmjsReleaseSceneResources(root, seen) {
   if (seen.has(root)) return 0;
   seen.add(root);
   var released = 0;
+  var window = PMJS.pixi4.tileWindow && PMJS.pixi4.tileWindow(root);
+  if (window && window.animatedLayer) released += pmjsReleaseSceneResources(window.animatedLayer, seen);
   if (root._pmjsNativeLayer) {
     pmjsReleaseNativeGeometry(root, 'tile');
     released++;

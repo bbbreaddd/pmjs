@@ -39,7 +39,7 @@
       var uniform=true,gid=meta.data[0] || 0;
       for(var index=1;index<meta.data.length;index++)if((meta.data[index] || 0)!==gid){uniform=false;break;}
       var columns=uniform?size[0]:width,rows=uniform?size[1]:height;
-      var points=[],offsets=new Uint32Array(rows*(columns+1)),materials=new Map();
+      var animated=[],points=[],offsets=new Uint32Array(rows*(columns+1)),materials=new Map();
       for(var y=0;y<rows;y++){
         for(var x=0;x<columns;x++){
           offsets[y*(columns+1)+x]=points.length/9;
@@ -50,18 +50,21 @@
           if(!material){
             var texture=map._getTextureId(tileId),set=map.tiledData.tilesets[texture];
             var local=set?tileId-set.firstgid:0,tile=set && set.tiles && set.tiles[local];
-            if(!set || set.tilewidth!==tw || set.tileheight!==th || texture<0 || texture>=bindings.length ||
-                tile && tile.animation && tile.animation.length)return null;
+            if(!set || set.tilewidth!==tw || set.tileheight!==th || texture<0 || texture>=bindings.length)return null;
+            if(tile && tile.animation && tile.animation.length){
+              animated.push({x:x,y:y,texture:texture,local:local,columns:set.columns});continue;
+            }
             material=[local%set.columns*tw,Math.floor(local/set.columns)*th,texture];materials.set(tileId,material);
           }
           points.push(material[0],material[1],x*tw,y*th,tw,th,0,0,material[2]);
         }
         offsets[y*(columns+1)+columns]=points.length/9;
       }
-      if(!points.length)return {handle:0,users:0,points:new Float32Array(),offsets:offsets,columns:columns,rows:rows,uniform:uniform,empty:true};
-      var typed=new Float32Array(points),bytes=points.length/9*760+offsets.byteLength;
+      var bytes=points.length/9*760+offsets.byteLength+animated.length*32;
       if(bytes>cacheLimit)return null;
-      var key=crypto.createHash('sha256').update(JSON.stringify([uniform,columns,rows,tw,th,bindings])).update(Buffer.from(typed.buffer)).digest('hex');
+      if(!points.length)return {handle:0,users:0,points:new Float32Array(),offsets:offsets,columns:columns,rows:rows,uniform:uniform,empty:true,animated:animated};
+      var typed=new Float32Array(points);
+      var key=crypto.createHash('sha256').update(JSON.stringify([uniform,columns,rows,tw,th,bindings,animated])).update(Buffer.from(typed.buffer)).digest('hex');
       var source=cache.get(key);
       if(source){cache.delete(key);cache.set(key,source);stats.cacheHits++;return source;}
       while(cache.size && cacheBytes+bytes>cacheLimit){
@@ -70,7 +73,7 @@
       }
       var handle=render.createTileSource(typed,bindings,columns,rows,tw,th);
       if(!handle)return null;
-      source={handle:handle,key:key,users:0,points:typed,offsets:offsets,columns:columns,rows:rows,uniform:uniform,bytes:bytes,empty:false};
+      source={handle:handle,key:key,users:0,points:typed,offsets:offsets,columns:columns,rows:rows,uniform:uniform,bytes:bytes,empty:false,animated:animated};
       cache.set(key,source);cacheBytes+=bytes;stats.sources++;return source;
     }
     function materialize(entry,map){
@@ -87,12 +90,21 @@
           }
         }
       }
+      if(entry.animatedLayer){
+        var quads=[];
+        for(var at=0;at<points.length;at+=9)quads.push(points.slice(at,at+9));
+        var animated=entry.animatedLayer.pointsBuf;
+        for(var at=0;at<animated.length;at+=9)quads.push(animated.slice(at,at+9));
+        quads.sort(function(a,b){return a[3]-b[3] || a[2]-b[2];});
+        points.length=0;for(var quad of quads)points.push.apply(points,quad);
+      }
       stats.materializations++;
     }
     function detach(map,plan){
       for(var entry of plan.entries){
         materialize(entry,map);windows.delete(entry.rect);
         pmjsReleaseNativeGeometry(entry.rect,'tile');
+        if(entry.animatedLayer)pmjsReleaseNativeGeometry(entry.animatedLayer,'tile');
         sourceFinalizer.unregister(entry.token);
         releaseSource(entry.token);
       }
@@ -121,6 +133,7 @@
         var token={source:source};sourceFinalizer.register(rect,token,token);
         var entry={layer:layer,rect:rect,points:rect.pointsBuf,meta:meta,cells:meta.data,textures:rect.textures,
           bindings:bindings,source:source,token:token,handle:0,empty:true,x:null,y:null,sx:0,sy:0,columns:0,rows:0,ox:0,oy:0};
+        if(source.animated.length)entry.animatedLayer={pointsBuf:[],textures:rect.textures,parent:rect.parent,_pmjsNativeGeneration:0};
         plan.entries.push(entry);plan.selected.add(layer);windows.set(rect,entry);stats.staticLayers++;if(!source.uniform && !source.empty)stats.nonuniformLayers++;
       }
       return plan;
@@ -161,6 +174,20 @@
         var source=entry.source,sx=x,sy=y,columns=size[0],rows=size[1],ox=x*plan.tw,oy=y*plan.th;
         if(source.uniform){sx=Math.max(0,Math.min(columns,-x));sy=Math.max(0,Math.min(rows,-y));
           columns=Math.max(0,Math.min(size[0],plan.width-x)-sx);rows=Math.max(0,Math.min(size[1],plan.height-y)-sy);ox=oy=0;}
+        if(entry.animatedLayer){
+          var points=[],frames=[];
+          for(var cell of source.animated){
+            if(cell.x<sx || cell.x>=sx+columns || cell.y<sy || cell.y>=sy+rows)continue;
+            var frame=map._getAnimTileId(cell.texture,cell.local);frames.push(frame);
+            points.push(frame%cell.columns*plan.tw,Math.floor(frame/cell.columns)*plan.th,
+              cell.x*plan.tw-ox,cell.y*plan.th-oy,plan.tw,plan.th,0,0,cell.texture);
+          }
+          var signature=JSON.stringify([sx,sy,columns,rows,frames]);
+          if(entry.animationSignature!==signature){
+            entry.animatedLayer.pointsBuf=points;entry.animatedLayer._pmjsNativeGeneration++;
+            entry.animationSignature=signature;
+          }
+        }
         if(entry.x!==null && entry.sx===sx && entry.sy===sy && entry.columns===columns && entry.rows===rows){stats.viewReuses++;continue;}
         var count=0,left=Math.max(0,Math.min(source.columns,sx)),right=Math.max(0,Math.min(source.columns,sx+columns));
         var top=Math.max(0,Math.min(source.rows,sy)),bottom=Math.max(0,Math.min(source.rows,sy+rows));

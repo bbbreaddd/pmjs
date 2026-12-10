@@ -2714,3 +2714,21 @@ test('short plain sprite runs before a container keep ordinary packets without r
   c.submitNativeScene(root);
   assert.deepEqual(h.submitted.at(-1), candidate);
 });
+
+test('animated tile subsets stay adjacent to their static layer in the scene packet', () => {
+  const harness = makeHarness();
+  const { sandbox, makeTexture } = harness;
+  sandbox.PIXI.tilemap.TileRenderer = { SCALE_MODE: sandbox.PIXI.SCALE_MODES.NEAREST };
+  const root = new sandbox.PIXI.Container();
+  const parent = new sandbox.PIXI.Container();
+  root.addChild(parent);
+  const layer = { pointsBuf: [], textures: [makeTexture(32, 32)], parent };
+  const animatedLayer = { pointsBuf: [0, 0, 0, 0, 16, 16, 0, 0, 0], textures: layer.textures, parent };
+  parent.children.push(layer);
+  sandbox.PMJS.pixi4.tileWindow = node => node === layer ? { handle: 900, animatedLayer } : null;
+  const packet = submitOnly(harness, root);
+  const kinds = packet.metadata.filter((_, index) => index % 7 === 0);
+  assert.deepEqual(kinds, [0, 0, 4, 4]);
+  assert.equal(packet.metadata[2 * 7 + 2], 900);
+  assert.notEqual(packet.metadata[3 * 7 + 2], 900);
+});
