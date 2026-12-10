@@ -663,3 +663,15 @@ test('runner defers preparation until OneLoader publishes the startup overlay an
     assert.equal(lifecycle.activateInitial(), activation);
   }
 });
+
+
+test('late script hooks revoke search qualification before executing or publishing changes', async () => {
+  const f = guestFixture('globalThis.$modLoader = { overlayFS: {}, $runScripts: async () => { if (globalThis.observeHook) observeHook(); } }; _modLoader_install_debugger_vfs().then(_start_game);');
+  await f.start();
+  let revoked = false;
+  f.scope.observeHook = () => assert.equal(revoked, true);
+  f.scope.PMJS.omoriSearchQualification = { revoke() { revoked = true; } };
+  const original = f.scope.$modLoader.$runScripts;
+  await original.call(f.scope.$modLoader, 'after_startup', {});
+  assert.equal(revoked, true);
+});

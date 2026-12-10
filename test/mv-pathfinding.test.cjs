@@ -95,3 +95,22 @@ test('occupied-goal shortcut follows a failed ordinary step and retains first-st
     assert.equal(candidate.realm.PMJS.mv.pathfinding.diagnostics().blockedGoals, occupied ? 1 : 0);
   }
 });
+
+test('event queries stay local to the search and never accelerate the player', () => {
+  const h = fixture(), reference = fixture();
+  let prepared = 0, passes = 0;
+  h.realm.PMJS.mv.pathfinding.prepareEventSearch = function(mover) {
+    prepared++;
+    return { canPass(x,y,d) { passes++; return mover.canPass(x,y,d); }, isBlocked: () => false };
+  };
+  assert.equal(h.character.findDirectionTo(4,1), reference.character.findDirectionTo(4,1));
+  assert.equal(prepared, 1); assert.ok(passes > 0);
+  h.realm.$gamePlayer = h.character;
+  assert.equal(h.character.findDirectionTo(4,1), reference.character.findDirectionTo(4,1));
+  assert.equal(prepared, 1);
+  delete h.realm.$gamePlayer;
+  h.realm.PMJS.mv.pathfinding.prepareEventSearch = () => { throw Error('event query'); };
+  assert.throws(() => h.character.findDirectionTo(4,1), /event query/);
+  h.realm.PMJS.mv.pathfinding.prepareEventSearch = () => null;
+  assert.equal(h.character.findDirectionTo(4,1), reference.character.findDirectionTo(4,1));
+});

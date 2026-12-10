@@ -30,7 +30,7 @@
   var ordinaryPass = globalThis.Game_CharacterBase && Game_CharacterBase.prototype.canPass;
   var valid = globalThis.Game_Map && Game_Map.prototype.isValid;
   if (!PMJS.methods.matchesSource(valid, ["e487e7663ad7cd409dd438999f2cc98afc81af6402e3d4a6d47e930ee719149e", "2cf19d9703caeaed1463afffd690e44303a523a2d8b3494c9c00ac657ace1f9b"])) valid = null;
-  var stats = { calls: 0, accelerated: 0, fallback: 0, expanded: 0, finalized: 0, blockedGoals: 0, purityChecks: 0, reachableGoals: 0 };
+  var stats = { calls: 0, accelerated: 0, fallback: 0, expanded: 0, finalized: 0, blockedGoals: 0, purityChecks: 0, reachableGoals: 0, eventQueries: 0, eventQueryPasses: 0 };
   PMJS.mv = PMJS.mv || {};
   PMJS.mv.pathfinding = { diagnostics: function() { return Object.assign({}, stats); } };
   PMJS.optimizations.register({ id: id, owner: 'pmjs-mv', fallback: 'original findDirectionTo' });
@@ -100,8 +100,15 @@
           var best = start, expanded = 0;
           var minimumDistance = Number.isInteger(limit) && limit >= 0 && Number.isInteger(goalX) && Number.isInteger(goalY) &&
             goalX >= 0 && goalX < width && goalY >= 0 && goalY < height ? Math.max(0, f[start] - limit) : -1;
-          var pureSearch = null;
-          search: while (open.length) {
+          var pureSearch = null, eventQuery = null;
+          if (this !== globalThis.$gamePlayer && typeof PMJS.mv.pathfinding.prepareEventSearch === 'function') {
+            eventQuery = PMJS.mv.pathfinding.prepareEventSearch(this, map, limit, goalX, goalY, f[start]);
+            if (eventQuery) {
+              pureSearch = true; stats.eventQueries++;
+              if (eventQuery.terminal) { stats.blockedGoals++; stats.finalized++; }
+            }
+          }
+          search: while (!(eventQuery && eventQuery.terminal) && open.length) {
             var at = 0;
             for (var i = 1; i < open.length; i++) if (f[open[i]] < f[open[at]]) at = i;
             var current = open[at]; open.splice(at,1); expanded++;
@@ -133,7 +140,8 @@
               }
               var position = y2 * width + x2;
               if (closed[position] === stamp) continue;
-              if (!this.canPass(x1, y1, direction)) {
+              if (eventQuery) stats.eventQueryPasses++;
+              if (!(eventQuery ? eventQuery.canPass(x1, y1, direction, x2, y2) : this.canPass(x1, y1, direction))) {
                 if (current === best && minimumDistance === 0 && remaining === 1 &&
                     x2 === goalX && y2 === goalY) {
                   if (pureSearch === null) {
@@ -142,7 +150,7 @@
                       PMJS.mv.pathfinding.isPureSearch(this, map, limit);
                   }
                   if (pureSearch && !this.isThrough() && !this.isDebugThrough() &&
-                      this.isCollidedWithCharacters(goalX, goalY)) {
+                      (eventQuery ? eventQuery.isBlocked(goalX, goalY) : this.isCollidedWithCharacters(goalX, goalY))) {
                     stats.blockedGoals++; stats.finalized++; break search;
                   }
                 }

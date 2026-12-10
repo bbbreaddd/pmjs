@@ -7,6 +7,7 @@
   var species = Object.getOwnPropertyDescriptor(Array, Symbol.species).get;
   var lowerCase = String.prototype.toLowerCase;
   var hasOwn = Object.hasOwn;
+  var lookupGetter = Object.prototype.__lookupGetter__;
   var isProxy = __pmjsBuiltinRequire('node:util').types.isProxy;
 
   PMJS.plugins.installOptimization('GALV_EventDetectors', {
@@ -14,6 +15,9 @@
     phaseKey: id, order: 'module',
     install: function() {
       if (!PMJS.mv.pathfinding) return;
+      if (!PMJS.methods.matchesSource(lookupGetter, 'f1718c19187248760785acf84bfc48345223cc2d7ebdb02c1707ed7f6577ca08')) {
+        PMJS.optimizations.refuse(id, 'unrecognized property lookup'); return;
+      }
       var methods = [
         [Game_CharacterBase.prototype, 'isThrough', '4ec225207f2b96c07625fce51727824234e2d059c1fd31c7401f43a851e45af5'],
         [Game_CharacterBase.prototype, 'isDebugThrough', 'feb57cf5786befc3fbd78772a52a8d3fa3a3350e9df674ddf5ea9319f2f9c834'],
@@ -87,6 +91,7 @@
       var getters = ['tiledData', 'currentMapLevel'].map(function(name) {
         return (descriptor(Game_Map.prototype, name) || {}).get;
       });
+      var eventPosition = Game_CharacterBase.prototype.pos, eventCollision = Game_Event.prototype.isCollidedWithCharacters;
       var positionGetters = ['x', 'y'].map(function(name) { return (descriptor(Game_CharacterBase.prototype, name) || {}).get; });
       if (!PMJS.methods.matchesSource(getters[0], 'e687609b1430802d1ccfad336b7fdfb9c13a5a0747799b335420b2b4b4534beb') ||
           !PMJS.methods.matchesSource(getters[1], 'cd9c0d777cfc22b9405f01ae0b87db05fc8bc5d215aa81e858f0cba04439ef27') ||
@@ -95,27 +100,98 @@
         PMJS.optimizations.refuse(id, 'unrecognized search data getters'); return;
       }
       var unsafe = {};
+      var admittedEvents = new WeakSet(), terrainRecords = new WeakMap();
+      var profile, sourceIdentity, revoked = false;
+      var dataFiles = new Map(), databaseReviewed;
+      var qualificationStats = { terrainAudits: 0, terrainHits: 0, eventLayouts: 0, eventHits: 0, invalidations: 0, revocations: 0 };
+      function lifecycleEnabled() {
+        if (revoked) return false;
+        if (profile === undefined) {
+          profile = false;
+          try {
+            sourceIdentity = PMJS.omori.sourceIdentity();
+            if (!sourceIdentity.reviewed || sourceIdentity.mods && !sourceIdentity.mods.valid) return false;
+            var hash = __pmjsBuiltinRequire('node:crypto').createHash('sha256');
+            ['rpg_core', 'rpg_managers', 'rpg_objects', 'rpg_scenes', 'rpg_sprites', 'rpg_windows'].forEach(function(name) {
+              hash.update(name + '\0').update(Buffer.from(readGameBytes('js/' + name + '.js')).toString('utf8').replace(/\r\n/g, '\n'));
+            });
+            profile = ['7f03e26222151969aa6d17ff5801c10ae338fe6751876f094b9cf0ca75ef1f0a',
+              'e92c64540f9f1c260ceacad4e87d6ab884c541a33abda15cfc6a56ccfa202a2f'].includes(hash.digest('hex'));
+          } catch (_) { profile = false; }
+        }
+        return profile && !(sourceIdentity.mods && !sourceIdentity.mods.valid);
+      }
+      function reviewedDataFile(file) {
+        var key = file.toLowerCase();
+        if (dataFiles.has(key)) return dataFiles.get(key);
+        var reviewed = false;
+        try {
+          var hashes = PMJS.omori.searchDataSources[file];
+          reviewed = !!hashes && hashes.includes(__pmjsBuiltinRequire('node:crypto').createHash('sha256')
+            .update(Buffer.from(readGameBytes(file))).digest('hex'));
+        } catch (_) { reviewed = false; }
+        dataFiles.set(key, reviewed);
+        return reviewed;
+      }
+      function reviewedMapFile(mapId) {
+        return Number.isInteger(mapId) && reviewedDataFile('data/Map' + String(mapId).padStart(3, '0') + '.json');
+      }
+      function databaseSourcesReviewed() {
+        if (databaseReviewed === undefined) {
+          databaseReviewed = Object.keys(PMJS.omori.searchDataSources || {}).filter(function(file) {
+            return !/^data\/map\d+\.json$/i.test(file);
+          }).every(reviewedDataFile) && Object.keys(Yanfly.PreloadedMaps || {}).every(function(mapId) {
+            return reviewedMapFile(Number(mapId));
+          });
+        }
+        return databaseReviewed;
+      }
+      function dataReviewed(gameMap) {
+        return databaseSourcesReviewed() && reviewedMapFile(field(gameMap, '_mapId'));
+      }
+      function invalidateMap(map) {
+        terrainRecords.delete(map); qualificationStats.invalidations++;
+      }
+      PMJS.omoriSearchQualification = {
+        diagnostics: function() { return Object.assign({ enabled: lifecycleEnabled(), revoked: revoked, dataFiles: dataFiles.size, databaseReviewed: databaseReviewed }, qualificationStats); },
+        invalidateMap: invalidateMap,
+        revoke: function() {
+          if (profile) { revoked = true; qualificationStats.revocations++; }
+          admittedEvents = new WeakSet(); terrainRecords = new WeakMap();
+        },
+        validate: function(mover, map, limit) { return PMJS.mv.pathfinding.isPureSearch(mover, map, limit, true); }
+      };
       function field(object, name) {
-        if (!object) return unsafe;
-        var d = Object.getOwnPropertyDescriptor(object, name);
-        return d ? (Object.hasOwn(d, 'value') ? d.value : unsafe) : name in object ? unsafe : undefined;
+        if (!object || isProxy(object)) return unsafe;
+        if (!hasOwn(object, name)) {
+          for (var owner = Object.getPrototypeOf(object); owner; owner = Object.getPrototypeOf(owner)) {
+            if (isProxy(owner) || hasOwn(owner, name)) return unsafe;
+          }
+          return undefined;
+        }
+        return lookupGetter.call(object, name) === undefined ? object[name] : unsafe;
       }
       function descriptor(object, name) {
         while (object) {
+          if (isProxy(object)) return undefined;
           var d = Object.getOwnPropertyDescriptor(object, name);
           if (d) return d;
           object = Object.getPrototypeOf(object);
         }
       }
       function method(object, name) {
-        var d = descriptor(object, name);
-        return d && Object.hasOwn(d, 'value') ? d.value : unsafe;
+        while (object) {
+          if (isProxy(object)) return unsafe;
+          if (hasOwn(object, name)) return lookupGetter.call(object, name) === undefined ? object[name] : unsafe;
+          object = Object.getPrototypeOf(object);
+        }
+        return unsafe;
       }
       function known(object, names) {
         return object && names.every(function(name) { return sets.get(name).has(method(object, name)); });
       }
       function array(value) {
-        return Array.isArray(value) && Object.getPrototypeOf(value) === Array.prototype &&
+        return Array.isArray(value) && !isProxy(value) && Object.getPrototypeOf(value) === Array.prototype &&
           method(value, 'constructor') === Array && method(value, 'filter') === filter && method(value, 'map') === mapArray &&
           method(value, 'slice') === slice && method(value, 'some') === some && method(value, 'contains') === contains && method(value, 'indexOf') === indexOf;
       }
@@ -132,9 +208,8 @@
             !Number.isFinite(field(value, '_x')) || !Number.isFinite(field(value, '_y')) ||
             typeof field(value, '_through') !== 'boolean') return false;
         for (var axis = 0; axis < 2; axis++) {
-          var owner = value, descriptor, name = axis ? 'y' : 'x';
-          while (owner && !(descriptor = Object.getOwnPropertyDescriptor(owner, name))) owner = Object.getPrototypeOf(owner);
-          if (!descriptor || descriptor.get !== positionGetters[axis]) return false;
+          var position = descriptor(value, axis ? 'y' : 'x');
+          if (!position || position.get !== positionGetters[axis]) return false;
         }
         for (var name of ['_addedHitboxUp', '_addedHitboxDown', '_addedHitboxLeft', '_addedHitboxRight']) {
           var extent = field(value, name);
@@ -142,14 +217,42 @@
         }
         return field(value, '_addedHitboxUp') === undefined || known(value, ['isWithinHitboxes']);
       }
-      function eventFields(events) {
+      function eventFields(events, admitted) {
+        var prototype = Game_Event.prototype;
+        var names = ['pos', 'posNt', 'isThrough', 'isNormalPriority', 'isWithinHitboxes'];
+        if (!known(prototype, names) || method(prototype, 'pos') !== eventPosition ||
+            (descriptor(prototype, 'x') || {}).get !== positionGetters[0] ||
+            (descriptor(prototype, 'y') || {}).get !== positionGetters[1]) return false;
         for (var i = 0; i < events.length; i++) {
           if (!hasOwn(events, i)) {
             if (i in events) return false;
             continue;
           }
           var event = field(events, i);
-          if (event && (!character(event) || !known(event, ['isNormalPriority']) || !Number.isFinite(field(event, '_priorityType')))) return false;
+          if (!event) continue;
+          if (isProxy(event) || Object.getPrototypeOf(event) !== prototype || hasOwn(event, 'x') || hasOwn(event, 'y')) return false;
+          for (var n = 0; n < names.length; n++) {
+            if (!hasOwn(event, names[n])) continue;
+            var current = method(event, names[n]);
+            if (names[n] === 'pos' ? current !== eventPosition : !sets.get(names[n]).has(current)) return false;
+          }
+          if (admitted && admitted.has(event)) {
+            if (!Number.isFinite(event._x) || !Number.isFinite(event._y) || typeof event._through !== 'boolean' ||
+                !Number.isFinite(event._priorityType)) return false;
+            for (var extentName of ['_addedHitboxUp', '_addedHitboxDown', '_addedHitboxLeft', '_addedHitboxRight']) {
+              var currentExtent = event[extentName];
+              if (currentExtent !== undefined && !Number.isFinite(currentExtent)) return false;
+            }
+            qualificationStats.eventHits++;
+            continue;
+          }
+          if (!Number.isFinite(field(event, '_x')) || !Number.isFinite(field(event, '_y')) ||
+              typeof field(event, '_through') !== 'boolean' || !Number.isFinite(field(event, '_priorityType'))) return false;
+          for (var name of ['_addedHitboxUp', '_addedHitboxDown', '_addedHitboxLeft', '_addedHitboxRight']) {
+            var extent = field(event, name);
+            if (extent !== undefined && !Number.isFinite(extent)) return false;
+          }
+          if (admitted) { admitted.add(event); qualificationStats.eventLayouts++; }
         }
         return true;
       }
@@ -180,7 +283,7 @@
         return true;
       }
       function reject(reason) { PMJS.optimizations.reportFallback(id, reason); return false; }
-      PMJS.mv.pathfinding.isPureSearch = function(mover, gameMap, limit) {
+      PMJS.mv.pathfinding.isPureSearch = function(mover, gameMap, limit, forceFull) {
         var followerPrototype = Game_Follower.prototype;
         var actorLookup = method(followerPrototype, 'actor');
         var followerOptimization = PMJS.omoriFollowerActor;
@@ -197,9 +300,9 @@
               return current !== row[2] && !(row[0] === followerPrototype && row[1] === 'actor' &&
                 followerOptimization && followerOptimization.matchesActorLookup(row[2], current));
             })) return reject('query-method-changed');
-        if (!known(mover, ['canPass', 'isThrough', 'isDebugThrough', 'isNormalPriority', 'isMapPassable',
+        if (method(mover, 'isCollidedWithCharacters') !== eventCollision || !known(mover, ['canPass', 'isThrough', 'isDebugThrough', 'isNormalPriority', 'isMapPassable',
             'isPlayer', 'isEvent', 'isEventRegionForbid', 'isPlayerRegionForbid', 'isEventRegionAllow',
-            'isPlayerRegionAllow', 'getRegionId', 'reverseDir', 'isCollidedWithCharacters',
+            'isPlayerRegionAllow', 'getRegionId', 'reverseDir',
             'isCollidedWithEvents', 'isCollidedWithVehicles', 'isCollidedWithPlayerCharacters']) || !character(mover) ||
             !Number.isFinite(field(mover, '_priorityType'))) return reject('mover-composition');
         if (Object.getPrototypeOf(gameMap) !== Game_Map.prototype || !known(gameMap, ['width', 'height', 'isHalfTile', 'isTiledMap', 'isPassable', 'regionId',
@@ -226,7 +329,8 @@
             !Number.isInteger(level) || !Number.isInteger(field(gameMap, '_mapId'))) return reject('map-data');
         var events = field(gameMap, '_events'), vehicles = field(gameMap, '_vehicles');
         if (isProxy(events) || !array(events) || !array(vehicles) || !character($gamePlayer) || !followersReady($gamePlayer, actorLookup)) return reject('party-or-collections');
-        if (!eventFields(events)) return reject('event-fields');
+        var lifetime = !forceFull && lifecycleEnabled() && dataReviewed(gameMap);
+        if (!eventFields(events, lifetime ? admittedEvents : null)) return reject('event-fields');
         for (var i = 0; i < 2; i++) {
           var vehicle = field(vehicles, i);
           if (!character(vehicle) || !Number.isInteger(field(vehicle, '_mapId'))) return reject('vehicle-fields');
@@ -234,27 +338,137 @@
         var width = gameMap.width(), height = gameMap.height();
         var loopX = gameMap.isLoopHorizontal(), loopY = gameMap.isLoopVertical();
         function numeric(grid, index) {
-          var value = field(grid, index);
+          if (lookupGetter.call(grid, index) !== undefined) return false;
+          var value = grid[index];
           return value === undefined || typeof value === 'number';
         }
+        if (Object.getPrototypeOf(Array.prototype) !== Object.prototype || Object.getPrototypeOf(Object.prototype) !== null) return reject('grid-prototype');
+        var grids = [];
         for (var key of ['_regions', '_collisionMap', '_arrowCollisionMap']) {
           var levels = field(gameMap, key), grid = field(levels, level);
-          if (!Array.isArray(levels) || !Array.isArray(grid)) return reject('grid-shape');
-          for (var dy = -limit; dy <= limit; dy++) for (var dx = -limit + Math.abs(dy); dx <= limit - Math.abs(dy); dx++) {
-            var x = mover.x + dx, y = mover.y + dy;
+          if (!Array.isArray(levels) || isProxy(levels) || !Array.isArray(grid) || isProxy(grid) || Object.getPrototypeOf(grid) !== Array.prototype) return reject('grid-shape');
+          grids.push(grid);
+        }
+        if (lifetime && Number.isSafeInteger(width * height) && width * height <= 65536) {
+          var record = terrainRecords.get(gameMap);
+          if (record && record.data === $dataMap && record.tiles === tileData && record.level === level &&
+              record.width === width && record.height === height && record.loopX === loopX && record.loopY === loopY &&
+              record.grids.every(function(grid, index) { return grid === grids[index]; })) {
+            qualificationStats.terrainHits++;
+            return true;
+          }
+          qualificationStats.terrainAudits++;
+          for (var index = -width; index < width * (height + 1); index++) {
+            if (!numeric(grids[0], index) || !numeric(grids[1], index) || !numeric(grids[2], index)) return reject('grid-accessor');
+          }
+          terrainRecords.set(gameMap, { data: $dataMap, tiles: tileData, level: level, width: width, height: height,
+            loopX: loopX, loopY: loopY, grids: grids });
+          return true;
+        }
+        var originX = mover.x, originY = mover.y;
+        for (var dy = -limit; dy <= limit; dy++) {
+          var y = originY + dy;
+          if (loopY) y = (y % height + height) % height;
+          if (y < 0 || y >= height) continue;
+          var row = y * width, radius = limit - Math.abs(dy);
+          for (var dx = -radius; dx <= radius; dx++) {
+            var x = originX + dx;
             if (loopX) x = (x % width + width) % width;
-            if (loopY) y = (y % height + height) % height;
-            if (x < 0 || x >= width || y < 0 || y >= height) continue;
-            if (!numeric(grid, y * width + x)) return reject('grid-accessor');
-            if (key === '_regions' &&
-                (loopX && x === 0 && !numeric(grid, y * width - 1) ||
-                 loopX && x === width - 1 && !numeric(grid, (y + 1) * width) ||
-                 loopY && y === 0 && !numeric(grid, x - width) ||
-                 loopY && y === height - 1 && !numeric(grid, height * width + x))) return reject('region-edge-accessor');
+            if (x < 0 || x >= width) continue;
+            var index = row + x;
+            if (!numeric(grids[0], index) || !numeric(grids[1], index) || !numeric(grids[2], index)) return reject('grid-accessor');
+            if (loopX && x === 0 && !numeric(grids[0], row - 1) ||
+                loopX && x === width - 1 && !numeric(grids[0], row + width) ||
+                loopY && y === 0 && !numeric(grids[0], x - width) ||
+                loopY && y === height - 1 && !numeric(grids[0], height * width + x)) return reject('region-edge-accessor');
           }
         }
         return true;
       };
+      // Collision state belongs to one synchronous search and is rebuilt for the next call.
+      PMJS.mv.pathfinding.prepareEventSearch = function(mover, gameMap, limit, goalX, goalY, distance) {
+        var adjacentPlayer = distance === 1 && goalX === field($gamePlayer, '_x') && goalY === field($gamePlayer, '_y') &&
+          field($gamePlayer, '_through') === false && !field($gameTemp, '_moveAllowPlayerCollision');
+        if (limit < 1 || !Number.isInteger(goalX) || !Number.isInteger(goalY) ||
+            isProxy(mover) || Object.getPrototypeOf(mover) !== Game_Event.prototype ||
+            field(mover, '_through') !== false || field(mover, '_priorityType') !== 1 ||
+            distance <= limit && (goalX !== field($gamePlayer, '_x') || goalY !== field($gamePlayer, '_y') ||
+              field($gameTemp, '_moveAllowPlayerCollision') || field($gamePlayer, '_through') !== false) ||
+            !PMJS.mv.pathfinding.isPureSearch(mover, gameMap, limit)) return null;
+        // No node can improve on the adjacent occupied goal; retain ordinary fallback direction selection.
+        if (adjacentPlayer) return { terminal: true };
+        var width = gameMap.width(), height = gameMap.height();
+        if (width * height > 65536) return null;
+        var blocked = new Uint8Array(width * height), writes = 0;
+        function occupy(character, player) {
+          var up = character._addedHitboxUp;
+          var left = Math.max(0, Math.ceil(character.x - (up === undefined ? 0 : character._addedHitboxLeft)));
+          var right = Math.min(width - 1, Math.floor(character.x + (up === undefined ? 0 : character._addedHitboxRight)));
+          var top = Math.max(0, Math.ceil(character.y - (up === undefined ? 0 : up)));
+          var bottom = Math.min(height - 1, Math.floor(character.y + (up === undefined ? 0 : character._addedHitboxDown)));
+          if (!(left <= right && top <= bottom)) return true;
+          writes += (right - left + 1) * (bottom - top + 1);
+          if (writes > 4096) return false;
+          for (var y = top; y <= bottom; y++) for (var x = left; x <= right; x++) {
+            if (!player || mover.isCollidedWithPlayerCharacters(x, y)) blocked[y * width + x] = 1;
+          }
+          return true;
+        }
+        var events = gameMap._events;
+        for (var i = 0; i < events.length; i++) {
+          var event = events[i];
+          if (event && !event._through && event._priorityType === 1 && !occupy(event, false)) return null;
+        }
+        if (!occupy($gamePlayer, true)) return null;
+        var followers = $gamePlayer._followers._data;
+        for (var i = 0; i < followers.length; i++) if (!occupy(followers[i], true)) return null;
+        var level = gameMap.currentMapLevel;
+        var regions = gameMap._regions[level], collision = gameMap._collisionMap[level], arrows = gameMap._arrowCollisionMap[level];
+        var forbidden = $dataMap.restrictEventRegions, allowed = $dataMap.allowEventRegions;
+        return {
+          isBlocked: function(x, y) {
+            return x >= 0 && y >= 0 && x < width && y < height &&
+              (!!blocked[y * width + x] || mover.isCollidedWithVehicles(x, y));
+          },
+          canPass: function(x, y, direction, x2, y2) {
+            if (x2 < 0 || y2 < 0 || x2 >= width || y2 >= height) return false;
+            // Region restrictions use the unwrapped coordinate even on looping maps.
+            var region = regions[(y + (direction === 2 ? 1 : direction === 8 ? -1 : 0)) * width +
+              x + (direction === 6 ? 1 : direction === 4 ? -1 : 0)];
+            if (region !== 0 && forbidden.indexOf(region) >= 0) return false;
+            var from = y * width + x, to = y2 * width + x2;
+            if (!(region !== 0 && allowed.indexOf(region) >= 0)) {
+              var bit = direction === 4 ? 1 : direction === 8 ? 2 : direction === 6 ? 4 : 8;
+              var reverse = direction === 4 ? 4 : direction === 8 ? 8 : direction === 6 ? 1 : 2;
+              if (!(arrows[from] & bit) || collision[from] !== 0 || !(arrows[to] & reverse) || collision[to] !== 0) return false;
+            }
+            return !blocked[to] && !mover.isCollidedWithVehicles(x2, y2);
+          }
+        };
+      };
+
+      PMJS.phases.on('beforeBoot', id + '.qualification', function() {
+        if (!PMJS.optimizations.isEnabled(id) || !lifecycleEnabled()) return;
+        databaseSourcesReviewed();
+        var loadTemplate = Yanfly.loadMapData;
+        if (typeof loadTemplate === 'function') {
+          Yanfly.loadMapData = function(mapId) {
+            if (lifecycleEnabled() && !reviewedMapFile(typeof mapId === 'number' ? Math.max(1, Math.min(mapId, 999)) : mapId))
+              PMJS.omoriSearchQualification.revoke();
+            return loadTemplate.apply(this, arguments);
+          };
+        }
+        ['setup', '_setupTiled', '_setupRegion'].forEach(function(name) {
+          var original = Game_Map.prototype[name];
+          if (typeof original !== 'function') return;
+          Game_Map.prototype[name] = function() {
+            invalidateMap(this);
+            var result = original.apply(this, arguments);
+            if (name === 'setup') dataReviewed(this);
+            return result;
+          };
+        });
+      });
     }
   });
 })();

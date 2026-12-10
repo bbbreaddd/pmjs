@@ -24,6 +24,7 @@
     var stats={maps:0,propertyLookups:0};
     PMJS.omoriTiledCollision={diagnostics:function(){return Object.assign({},stats);}};
     p._setupCollision=function(){
+      if(PMJS.omoriSearchQualification)PMJS.omoriSearchQualification.invalidateMap(this);
       if(identity.mods && !identity.mods.valid ||
           !Object.keys(methods).every(function(key){return this[key]===methods[key];},this) || this.isHalfTile())return original.apply(this,arguments);
       var layers=this.tiledData && this.tiledData.layers;

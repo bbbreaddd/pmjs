@@ -143,6 +143,7 @@
             installed = true;
             var runScripts = $modLoader.$runScripts;
             $modLoader.$runScripts = function(place, params) {
+              if (PMJS.omoriSearchQualification) PMJS.omoriSearchQualification.revoke();
               if (qualifiedSources && qualifiedSources.valid) {
                 try { qualifiedSources.valid = hookSources() === qualifiedSources.hooks; }
                 catch (_) { qualifiedSources.valid = false; }

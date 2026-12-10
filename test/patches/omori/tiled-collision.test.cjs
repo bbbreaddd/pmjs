@@ -38,3 +38,10 @@ test('half-tile maps, replaced helpers, unknown geometry and source invalidation
   }
   const f=fixture(false);f.map._setupCollision();assert.equal(f.map.fallbacks,1);
 });
+
+
+test('collision reconstruction invalidates search terrain qualification on optimized and fallback paths',()=>{
+ const f=fixture();const seen=[];f.c.PMJS.omoriSearchQualification={invalidateMap(map){seen.push(map);}};
+ f.map._setupCollision();f.map.half=true;f.map._setupCollision();
+ assert.equal(seen.length,2);assert.equal(seen[0],f.map);assert.equal(seen[1],f.map);
+});
