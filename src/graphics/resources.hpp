@@ -87,6 +87,7 @@ struct PreparedImageDescriptor {
   std::filesystem::path textureArtifact;
   bool framePages = false;
   bool safeLinearTrimmedSampling = false;
+  bool safePremultipliedLinearTrimmedSampling = false;
 };
 
 struct PreparedTileRegion {

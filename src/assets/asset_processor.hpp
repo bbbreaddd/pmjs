@@ -59,6 +59,7 @@ struct PreparedAsset {
   std::optional<FilteredTilePlan> filteredTilePlan;
   bool framePages = false;
   bool safeLinearTrimmedSampling = false;
+  bool safePremultipliedLinearTrimmedSampling = false;
   std::uint64_t ordinaryRetainedBytes = 0, textureRetainedBytes = 0;
 };
 struct AssetPreparationStats {

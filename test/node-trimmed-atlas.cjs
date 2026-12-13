@@ -42,8 +42,8 @@ const specs = {
   }],
   'hidden-rgb': [128, 32, [2, 1], (x, y) => {
     const lx = x % 64;
-    if (lx >= 6 && lx < 58 && y >= 5 && y < 27) return [50, 150, 220, 255];
-    return [120, 40, 200, 0];
+    if (x < 64 && lx >= 6 && lx < 58 && y >= 5 && y < 27) return [50, 150, 220, 160];
+    return [255, 255, 255, 0];
   }],
   legacy: [128, 32, [2, 1], (x, y) => {
     const lx = x % 64;
@@ -63,14 +63,16 @@ native.initialize({ gameRoot: root, assetRoot: '', width: 128, height: 96, windo
 native.render.setClearColor(0.08, 0.12, 0.16, 1);
 const schema = native.scene.schema;
 
-function renderSprite(image, source, transform, { blendColor = [1, 1, 1], blendAlpha = 0, colorTone = false } = {}) {
-  const flags = (blendAlpha > 0 || colorTone) ? (1 << 4) : 0;
-  const metadata = new Uint32Array([1, 0xffffffff, image.handle, 0xffffff, 0, flags, 0]);
+function renderSprite(image, source, transform, { blendColor = [1, 1, 1], blendAlpha = 0, colorTone = false,
+    packedColor = false } = {}) {
+  const color = blendAlpha > 0 || colorTone;
+  const flags = (color ? 1 << 4 : 0) | (packedColor ? 1 << 11 : 0);
+  const metadata = new Uint32Array([1, 0xffffffff, image.handle, packedColor ? 0xffffffff : 0xffffff, 0, flags, 0]);
   const values = new Float32Array(schema.valueStride);
   values.set([...transform, 1]);
   values.set(source, 9);
   values.set([source[2], source[3]], 13);
-  if (flags) {
+  if (color) {
     values.set(colorTone ? [20, -10, 15, 0] : [0, 0, 0, 0], 33);
     values.set([...blendColor, blendAlpha], 37);
   }
@@ -165,6 +167,7 @@ test('guarded trimmed atlas safety and highlighting', async () => {
     // 2. Zero-fill frame touching opaque neighboring cell border must be rejected.
     const unsafeBorder = await prepareCase('unsafe-border');
     assert.equal(unsafeBorder.descriptor.safeLinearTrimmedSampling || false, false);
+    assert.equal(unsafeBorder.descriptor.safePremultipliedLinearTrimmedSampling || false, false);
     native.images.release(unsafeBorder.orig.handle);
     native.images.release(unsafeBorder.prep.handle);
 
@@ -177,9 +180,38 @@ test('guarded trimmed atlas safety and highlighting', async () => {
     native.images.release(emptyAdj.orig.handle);
     native.images.release(emptyAdj.prep.handle);
 
-    // 4. Transparent border with hidden RGB must be rejected.
+    // 4. Transparent white is safe only when converted before filtering.
     const hiddenRgb = await prepareCase('hidden-rgb');
     assert.equal(hiddenRgb.descriptor.safeLinearTrimmedSampling || false, false);
+    assert.equal(hiddenRgb.descriptor.safePremultipliedLinearTrimmedSampling, true);
+    assert.deepEqual(hiddenRgb.descriptor.cells.map(cell => cell.fill),
+      [[255, 255, 255, 0], [255, 255, 255, 0]]);
+    const beforeHiddenRgb = native.images.memory();
+    for (const source of [[0, 0, 64, 32], [64, 0, 64, 32]]) {
+      for (const transform of [[1, 0, 0, 1, 10, 8], [0.875, 0, 0, 0.875, 10.375, 8.625],
+          [-0.875, 0.25, -0.25, -0.875, 90.25, 50.5]]) {
+        const options = { packedColor: true };
+        assert.deepEqual(renderSprite(hiddenRgb.prep, source, transform, options),
+          renderSprite(hiddenRgb.orig, source, transform, options));
+      }
+    }
+    const afterHiddenRgb = native.images.memory();
+    assert.equal(afterHiddenRgb.preparedRegions - beforeHiddenRgb.preparedRegions, 6);
+    assert.equal(afterHiddenRgb.preparedMaterializations, beforeHiddenRgb.preparedMaterializations);
+    assert.equal(afterHiddenRgb.sourceTextureBuilds, beforeHiddenRgb.sourceTextureBuilds);
+    const source = [0, 0, 64, 32], transform = [0.875, 0, 0, 0.875, 10.375, 8.625];
+    const renderStraight = image => {
+      native.beginFrame();
+      native.render.image(image.handle, ...transform, ...source, 1, 0xffffff, 0);
+      native.renderScene();
+      return Buffer.from(native.canvas.captureSceneRawPremultiplied());
+    };
+    assert.equal(renderStraight(hiddenRgb.prep).equals(renderStraight(hiddenRgb.orig)), true,
+      'straight draws must match the ordinary texture');
+    const afterStraight = native.images.memory();
+    assert.equal(afterStraight.preparedRegions, afterHiddenRgb.preparedRegions);
+    assert.ok(afterStraight.preparedMaterializations > afterHiddenRgb.preparedMaterializations);
+
     native.images.release(hiddenRgb.orig.handle);
     native.images.release(hiddenRgb.prep.handle);
 

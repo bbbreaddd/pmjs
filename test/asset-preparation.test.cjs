@@ -1660,6 +1660,69 @@ test('texture artifacts participate in cache validation and repair', async () =>
   } finally { fs.rmSync(f.root, { recursive: true, force: true }); }
 });
 
+test('old transparent packed pages are rechecked for premultiplied sampling', async () => {
+  const f = fixture();
+  const { png } = require('./helpers/png.cjs');
+  const page = png(5, 5, Buffer.alloc(5 * 5 * 4));
+  const descriptor = { version: 1, width: 1, height: 1, halo: 2,
+    pages: [{ path: 'page-0.png', width: 5, height: 5 }],
+    cells: [{ rect: [0, 0, 1, 1], crop: [0, 0, 1, 1], fill: [255, 255, 255, 0], page: 0, atlas: [2, 2, 1, 1] }] };
+  const hash = data => crypto.createHash('sha256').update(data).digest('hex');
+  const portableAssetRoot = path.join(f.root, 'portable');
+  const relative = `assets/images/${hash(page)}/page-0.png`;
+  fs.mkdirSync(path.dirname(path.join(portableAssetRoot, relative)), { recursive: true });
+  fs.writeFileSync(path.join(portableAssetRoot, relative), page);
+  f.native.assets.preparationVersion = { processor: 'current' };
+  let replayedLayout;
+  f.native.assets.processImage = async (_source, output, _recipe, _input, layout) => {
+    replayedLayout = layout;
+    fs.writeFileSync(path.join(output, 'page-0.png'), page);
+    return { ...descriptor, safePremultipliedLinearTrimmedSampling: true };
+  };
+  const portableIndex = { processor: { processor: 'old' }, images: [{ source: f.source,
+    sourceHash: hash(PNG), recipe: null, encryptionSettingsSha256: null, descriptor,
+    outputs: [{ path: relative, hash: hash(page) }] }] };
+  const result = await prepareAssets({ ...f, portableIndex, portableAssetRoot });
+  assert.equal(result.indexedPageCopies, 0);
+  assert.deepEqual(replayedLayout, descriptor);
+  assert.equal(result.entries[0].descriptor.safePremultipliedLinearTrimmedSampling, true);
+});
+
+test('local preparation upgrade reuses compatible entries and replays transparent layouts', async () => {
+  for (const needsProof of [false, true]) {
+    const f = fixture();
+    const { png } = require('./helpers/png.cjs');
+    const oldVersion = { processor: 'images-v27-auto-texture-chunks-astcenc4.7' };
+    const newVersion = { processor: 'images-v28-premultiplied-trimmed-astcenc4.7' };
+    f.native.assets.preparationVersion = oldVersion;
+    const originalProcess = f.native.assets.processImage;
+    let replayedLayout;
+    f.native.assets.processImage = async (...args) => {
+      const descriptor = await originalProcess(...args);
+      fs.writeFileSync(path.join(args[1], 'page-0.png'), png(5, 5, Buffer.alloc(5 * 5 * 4)));
+      if (f.native.assets.preparationVersion === newVersion) replayedLayout = args[4];
+      return { ...descriptor, halo: 2,
+        pages: [{ path: 'page-0.png', width: 5, height: 5 }],
+        cells: [{ ...descriptor.cells[0], atlas: [2, 2, 1, 1],
+          fill: needsProof ? [255, 255, 255, 0] : [0, 0, 0, 0] }],
+        ...(replayedLayout ? { safePremultipliedLinearTrimmedSampling: true } : {}) };
+    };
+    const old = await prepareAssets(f);
+    assert.equal(old.generated, 1);
+    f.native.assets.preparationVersion = newVersion;
+    const upgraded = await prepareAssets(f);
+    assert.equal(upgraded.hits, needsProof ? 0 : 1);
+    assert.equal(upgraded.generated, needsProof ? 1 : 0, f.warnings.join('\n'));
+    assert.equal(upgraded.installed, 1);
+    if (needsProof) {
+      assert.deepEqual(replayedLayout, old.entries[0].descriptor);
+      assert.equal(upgraded.entries[0].descriptor.safePremultipliedLinearTrimmedSampling, true);
+    } else {
+      assert.equal(upgraded.entries[0].directory, old.entries[0].directory);
+    }
+  }
+});
+
 test('logical image limits allow tall sources without enlarging physical pages', () => {
   const descriptor = { version: 1, width: 16, height: 16384, halo: 1,
     uniform: [17, 29, 43, 0], pages: [], cells: [] };

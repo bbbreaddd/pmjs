@@ -215,6 +215,8 @@ napi_value descriptor(napi_env env, const PreparedAsset& asset, bool workspaceCo
   if (!asset.compression.empty()) set(env, result, "compression", string(env, asset.compression));
   if (asset.framePages) set(env, result, "framePages", boolean(env, true));
   if (asset.safeLinearTrimmedSampling) set(env, result, "safeLinearTrimmedSampling", boolean(env, true));
+  if (asset.safePremultipliedLinearTrimmedSampling)
+    set(env, result, "safePremultipliedLinearTrimmedSampling", boolean(env, true));
   if (!asset.textureArtifact.empty()) set(env, result, "textureArtifact", string(env, asset.textureArtifact.string()));
   switch (asset.texturePlan) {
     case TexturePlan::None: set(env, result, "texturePlan", string(env, "none")); break;
@@ -1038,7 +1040,7 @@ void registerAssetMethods(napi_env env, napi_value exports) {
 #else
   set(env, version, "colorManagement", string(env, "none"));
 #endif
-  set(env, version, "processor", string(env, "images-v27-auto-texture-chunks-astcenc4.7"));
+  set(env, version, "processor", string(env, "images-v28-premultiplied-trimmed-astcenc4.7"));
   set(env, version, "decoder", string(env, std::string("libpng-") + png_get_libpng_ver(nullptr) + "-rgba8-color-v2"));
   set(env, version, "pageSize", number(env, 2048));
   set(env, assets, "preparationVersion", version);

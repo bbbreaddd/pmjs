@@ -855,6 +855,9 @@ napi_value installPreparedAssetsImpl(napi_env env, napi_callback_info info, bool
       if (hasProperty(env, object, "safeLinearTrimmedSampling"))
         check(env, napi_get_value_bool(env, property(env, object, "safeLinearTrimmedSampling"),
           &descriptor.safeLinearTrimmedSampling), "invalid safe linear trimmed sampling descriptor");
+      if (hasProperty(env, object, "safePremultipliedLinearTrimmedSampling"))
+        check(env, napi_get_value_bool(env, property(env, object, "safePremultipliedLinearTrimmedSampling"),
+          &descriptor.safePremultipliedLinearTrimmedSampling), "invalid premultiplied linear trimmed sampling descriptor");
       descriptor.version = asInt32(env, property(env, object, "version"));
       if (hasProperty(env, object, "compression")) descriptor.compression = asString(env, property(env, object, "compression"));
       descriptor.width = asInt32(env, property(env, object, "width"));

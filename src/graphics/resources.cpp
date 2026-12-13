@@ -3423,8 +3423,14 @@ std::optional<SpriteImageRegion> ImageStore::resolveSpriteRegion(ImageHandle han
     ++preparedRegions_;
     return SpriteImageRegion{*physical, {x,y,width,height}, {0,0,1,1}, info->width, info->height};
   }
+  // The packed page is converted before filtering. Hidden RGB can only
+  // stand in for transparent black when the caller requests that conversion.
+  const bool certifiedPremultiplied = premultiplied &&
+    backing.spec->descriptor.safePremultipliedLinearTrimmedSampling &&
+    !backing.spec->descriptor.framePages && backing.spec->descriptor.halo >= 2;
   if (requireSafeLinearSampling &&
-      (!backing.spec->descriptor.safeLinearTrimmedSampling || backing.spec->descriptor.framePages ||
+      (!(backing.spec->descriptor.safeLinearTrimmedSampling || certifiedPremultiplied) ||
+       backing.spec->descriptor.framePages ||
        backing.spec->descriptor.halo < 2)) {
     return std::nullopt;
   }
@@ -3433,7 +3439,8 @@ std::optional<SpriteImageRegion> ImageStore::resolveSpriteRegion(ImageHandle han
     if (x < r[0] || y < r[1] || x + width > r[0] + r[2] || y + height > r[1] + r[3]) continue;
     if (colorEffect && !grayOffset &&
         (x != r[0] || y != r[1] || width != r[2] || height != r[3])) return std::nullopt;
-    const bool zero = std::all_of(cell.fill.begin(), cell.fill.end(), [](std::uint8_t v) { return v == 0; });
+    const bool zero = (certifiedPremultiplied && cell.fill[3] == 0) ||
+      std::all_of(cell.fill.begin(), cell.fill.end(), [](std::uint8_t v) { return v == 0; });
     if (!colorEffect && zero && (!cell.crop[2] || !cell.crop[3]) && !backing.spec->descriptor.framePages) {
       auto& image = backing.cellImages.back();
       if (!image) {

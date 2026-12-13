@@ -273,6 +273,7 @@ function validDescriptor(d) {
   }
   if (d.framePages !== undefined && typeof d.framePages !== 'boolean') return false;
   if (d.safeLinearTrimmedSampling !== undefined && typeof d.safeLinearTrimmedSampling !== 'boolean') return false;
+  if (d.safePremultipliedLinearTrimmedSampling !== undefined && typeof d.safePremultipliedLinearTrimmedSampling !== 'boolean') return false;
   if (d.compactEligible !== undefined && typeof d.compactEligible !== 'boolean') return false;
   if (d.blockChannels !== undefined && (!d.blockGrid || ![0, 1, 2].includes(d.blockChannels))) return false;
   if (d.blockGrid !== undefined) {
@@ -346,6 +347,13 @@ function validDescriptor(d) {
   }
   return area === d.width * d.height || (d.uniform !== undefined && d.cells.length === 0 && d.pages.length === 0);
 }
+function needsPremultipliedSamplingProof(descriptor) {
+  return descriptor?.halo >= 2 && descriptor.pages.length > 0 &&
+    !descriptor.safeLinearTrimmedSampling && !descriptor.safePremultipliedLinearTrimmedSampling &&
+    !descriptor.framePages && descriptor.cells.every(cell => cell.fill[3] === 0) &&
+    descriptor.cells.some(cell => cell.fill[0] || cell.fill[1] || cell.fill[2]);
+}
+
 async function validatePreparedOutputs(directory, manifest, files, reused = false) {
   const outputs = [...descriptorOutputs(manifest.descriptor), ...(manifest.decrypted ? [{ path: manifest.decrypted }] : [])];
   return files.validateOutputs(directory, outputs, page => manifest.outputs[page.path], async (page, file, checked) => {
@@ -465,6 +473,10 @@ async function prepareAssetsPhase({ gameRoot, cacheRoot, recipes, native, onProg
       throw new Error('image preparation is unavailable in this addon');
     }
 
+    // This revision adds a proof to transparent layouts without changing other image outputs.
+    const previousProcessor = processorIdentity.processor === 'images-v28-premultiplied-trimmed-astcenc4.7'
+      ? { ...processorIdentity, processor: 'images-v27-auto-texture-chunks-astcenc4.7' }
+      : null;
     const automaticRecipes = await automaticImageRecipes({ native, gameRoot, logger });
     const frames = new Map(automaticRecipes.sideview);
     session.automaticRecipes = automaticRecipes;
@@ -626,11 +638,12 @@ async function prepareAssetsPhase({ gameRoot, cacheRoot, recipes, native, onProg
           ? losslessPrefixes.some(prefix => hasPathPrefix(logicalSource, prefix))
           : policy.lossless ?? losslessPrefixes.some(prefix => hasPathPrefix(logicalSource, prefix));
         const allowAstc = imageAstc.enabled && !lossless;
-        const key = identity({ version: CACHE_VERSION, processorIdentity, sourceHash, source, recipe: recipe || null, allowAstc, allowPalettes,
+        const keyInputs = { version: CACHE_VERSION, processorIdentity, sourceHash, source, recipe: recipe || null, allowAstc, allowPalettes,
           automaticRecipes: { version: automaticRecipes.version, frame: frames.get(logicalSource.toLowerCase()) },
           astcQuality: allowAstc ? imageAstc.quality : null,
           ...(encrypted ? { encryption: { version: 1, settingsHash: settings.hash }, characterLayout: 'mz-standard-v1',
-            ...(directEncryptedImage ? { encryptedView: 1 } : {}), ...(encryptedJpeg ? { ordinaryJpeg: true } : {}) } : {}) });
+            ...(directEncryptedImage ? { encryptedView: 1 } : {}), ...(encryptedJpeg ? { ordinaryJpeg: true } : {}) } : {}) };
+        const key = identity(keyInputs);
         const findIndexed = () => !encryptedJpeg && !session.repairSources.has(source) && indexedImages.get(source)?.find(record => {
           const constrained = record.workspaceConstrained === true || record.descriptor?.workspaceConstrained === true;
           const cachedWorkspaceBytes = record.resolvedSettings?.workspaceBytes;
@@ -651,6 +664,18 @@ async function prepareAssetsPhase({ gameRoot, cacheRoot, recipes, native, onProg
           directory = session.directory('entries', key);
           let missReason = null;
           let manifest = await cachedEntry(directory, key, sourceHash, files, reason => { missReason = reason; });
+          let previousLayout;
+          if (!manifest && missReason === 'missing-entry' && previousProcessor && !session.repairSources.has(source)) {
+            const priorKey = identity({ ...keyInputs, processorIdentity: previousProcessor });
+            const priorDirectory = session.directory('entries', priorKey);
+            const priorManifest = await cachedEntry(priorDirectory, priorKey, sourceHash, files);
+            if (priorManifest && needsPremultipliedSamplingProof(priorManifest.descriptor)) {
+              previousLayout = priorManifest;
+            } else if (priorManifest) {
+              directory = priorDirectory;
+              manifest = priorManifest;
+            }
+          }
           if (manifest?.workspaceConstrained && workspaceBytes > (manifest.workspaceBytes || 0)) {
             fallbackEntry = { directory, manifest };
             session.touch(directory);
@@ -659,6 +684,7 @@ async function prepareAssetsPhase({ gameRoot, cacheRoot, recipes, native, onProg
             missReason = 'workspace-upgrade';
           }
           if (manifest && encrypted && !directEncryptedImage && manifest.decrypted !== 'source' + extension) {
+            directory = session.directory('entries', key);
             manifest = null;
             missReason = 'key-changed-unknown';
           }
@@ -689,10 +715,12 @@ async function prepareAssetsPhase({ gameRoot, cacheRoot, recipes, native, onProg
             let descriptor = null, copied = false, processorWorkspaceConstrained = false;
             const indexedFallback = indexed?.descriptor === null;
             if (indexedFallback) ++result.indexedNegative;
-            if (indexed?.descriptor && portableIndex?.imageOutputsCompatible !== false &&
-                (indexed.descriptor.compression === 'astc-4x4' || indexed.descriptor.pages.every(p => p.path.endsWith(pageCodec === 'lz4' ? '.pml4' : '.png'))) &&
-                (!indexed.descriptor.framePages || !native.assets.preparationVersion ||
-                  identity(portableIndex?.processor) === identity(native.assets.preparationVersion)) &&
+            if (!indexed && previousLayout) indexed = { descriptor: previousLayout.descriptor };
+            const indexedDescriptor = indexed?.descriptor;
+            if (indexedDescriptor && portableIndex?.imageOutputsCompatible !== false &&
+                (indexedDescriptor.compression === 'astc-4x4' || indexedDescriptor.pages.every(p => p.path.endsWith(pageCodec === 'lz4' ? '.pml4' : '.png'))) &&
+                (!(indexedDescriptor.framePages || needsPremultipliedSamplingProof(indexedDescriptor)) || !native.assets.preparationVersion ||
+                  portableIndex?.processor && identity(portableIndex.processor) === identity(native.assets.preparationVersion)) &&
                 portableAssetRoot && Array.isArray(indexed.outputs) &&
                 indexed.outputs.length === descriptorOutputs(indexed.descriptor).length) {
               const pages = descriptorOutputs(indexed.descriptor);

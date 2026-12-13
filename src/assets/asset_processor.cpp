@@ -712,7 +712,8 @@ struct PerimeterSample {
 std::vector<std::vector<std::uint8_t>> renderPages(PreparationSource& source, const PreparedAsset& asset,
                                                    const std::vector<int>& pageIndices, bool verifyFills,
                                                    const AssetRecipe* recipe = nullptr,
-                                                   bool* safeLinearOut = nullptr) {
+                                                   bool* safeLinearOut = nullptr,
+                                                   bool* safePremultipliedLinearOut = nullptr) {
   std::vector<std::vector<std::uint8_t>> pageBytes(pageIndices.size());
   std::vector<std::vector<std::uint8_t>> pageWritten(pageIndices.size());
   std::vector<int> pageSlot(asset.pages.size(), -1);
@@ -728,8 +729,10 @@ std::vector<std::vector<std::uint8_t>> renderPages(PreparationSource& source, co
     asset.halo >= 2 && (!recipe || (!recipe->crop && recipe->backdrop == AssetColor{})) &&
     asset.width == source.width && asset.height == source.height &&
     std::all_of(asset.cells.begin(), asset.cells.end(), [](const auto& cell) {
-      return cell.fill == AssetColor{} && (!cell.crop[2] || !cell.crop[3] || cell.page >= 0);
+      return cell.fill[3] == 0 && (!cell.crop[2] || !cell.crop[3] || cell.page >= 0);
     });
+  bool straightZero = std::all_of(asset.cells.begin(), asset.cells.end(),
+    [](const auto& cell) { return cell.fill == AssetColor{}; });
   struct CellSpan { int minY, maxY; std::size_t index; };
   std::vector<CellSpan> spans;
   spans.reserve(asset.cells.size());
@@ -753,10 +756,11 @@ std::vector<std::vector<std::uint8_t>> renderPages(PreparationSource& source, co
     }
     active.erase(std::remove_if(active.begin(), active.end(), [y](const CellSpan& s) { return s.maxY < y; }),
                  active.end());
-    const auto isZeroSpan = [&](int x0, int x1) {
+    const auto isTransparentSpan = [&](int x0, int x1) {
       for (int x = x0; x <= x1; ++x) {
-        if (pixel(rows.row.data() + static_cast<std::size_t>(std::clamp(x, 0, source.width - 1)) * 4) != AssetColor{})
-          return false;
+        const auto color = pixel(rows.row.data() + static_cast<std::size_t>(std::clamp(x, 0, source.width - 1)) * 4);
+        if (color[3] != 0) return false;
+        straightZero = straightZero && color == AssetColor{};
       }
       return true;
     };
@@ -771,13 +775,13 @@ std::vector<std::vector<std::uint8_t>> renderPages(PreparationSource& source, co
           (y == 0 && rTop < 0) || (y == source.height - 1 && rBottom >= source.height);
         if (inRectHaloY) {
           if (!cell.crop[2] || !cell.crop[3]) {
-            if (!isZeroSpan(rLeft, rRight)) safeLinear = false;
+            if (!isTransparentSpan(rLeft, rRight)) safeLinear = false;
           } else {
             if (y < cell.rect[1] || y >= cell.rect[1] + cell.rect[3]) {
-              if (!isZeroSpan(rLeft, rRight)) safeLinear = false;
+              if (!isTransparentSpan(rLeft, rRight)) safeLinear = false;
             } else {
-              if (!isZeroSpan(rLeft, cell.rect[0] - 1) ||
-                  !isZeroSpan(cell.rect[0] + cell.rect[2], rRight)) safeLinear = false;
+              if (!isTransparentSpan(rLeft, cell.rect[0] - 1) ||
+                  !isTransparentSpan(cell.rect[0] + cell.rect[2], rRight)) safeLinear = false;
             }
           }
         }
@@ -794,9 +798,9 @@ std::vector<std::vector<std::uint8_t>> renderPages(PreparationSource& source, co
           const bool inCropHaloY = (y >= cTop && y <= cBottom) ||
             (y == 0 && cTop < 0) || (y == source.height - 1 && cBottom >= source.height);
           if (onOuterY) {
-            if (!isZeroSpan(cLeft, cRight)) safeLinear = false;
+            if (!isTransparentSpan(cLeft, cRight)) safeLinear = false;
           } else if (inCropHaloY) {
-            if (!isZeroSpan(cLeft, cLeft + 1) || !isZeroSpan(cRight - 1, cRight)) safeLinear = false;
+            if (!isTransparentSpan(cLeft, cLeft + 1) || !isTransparentSpan(cRight - 1, cRight)) safeLinear = false;
           }
         }
       }
@@ -856,7 +860,8 @@ std::vector<std::vector<std::uint8_t>> renderPages(PreparationSource& source, co
     }
   }
   rows.finish();
-  if (safeLinearOut) *safeLinearOut = safeLinear;
+  if (safeLinearOut) *safeLinearOut = safeLinear && straightZero;
+  if (safePremultipliedLinearOut) *safePremultipliedLinearOut = safeLinear && !straightZero;
   return pageBytes;
 }
 
@@ -897,7 +902,8 @@ void emitLayout(PreparationSource& source, const std::filesystem::path& staging,
   if (multiReservation) {
     std::vector<int> allIndices(asset.pages.size());
     for (std::size_t i = 0; i < asset.pages.size(); ++i) allIndices[i] = static_cast<int>(i);
-    multiPages = renderPages(source, asset, allIndices, true, &recipe, &asset.safeLinearTrimmedSampling);
+    multiPages = renderPages(source, asset, allIndices, true, &recipe, &asset.safeLinearTrimmedSampling,
+      &asset.safePremultipliedLinearTrimmedSampling);
     source.releaseCache();
   }
   for (std::size_t index = 0; index < asset.pages.size(); ++index) {
@@ -905,7 +911,8 @@ void emitLayout(PreparationSource& source, const std::filesystem::path& staging,
     auto bytes = !multiPages.empty()
       ? std::move(multiPages[index])
       : std::move(renderPages(source, asset, {static_cast<int>(index)}, index == 0, &recipe,
-          index == 0 ? &asset.safeLinearTrimmedSampling : nullptr)[0]);
+          index == 0 ? &asset.safeLinearTrimmedSampling : nullptr,
+          index == 0 ? &asset.safePremultipliedLinearTrimmedSampling : nullptr)[0]);
     // No more source rows are needed for this emission. Keep encoding scratch
     // from overlapping the cached decode; a failed replay can reopen the source.
     if (multiPages.empty() && index + 1 == asset.pages.size()) source.releaseCache();
