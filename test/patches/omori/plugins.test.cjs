@@ -140,7 +140,7 @@ test('Photo Album Extended exports the decoded picture without decrypting it twi
 test('a guest turn-order option retains its fixed-order branch', () => {
   const context = { __pmjsBuiltinRequire: require,
     BattleManager: { fixedOrder: [0, 1] },
-    PMJS: { config: {}, plugins: { onLoaded() {} } } };
+    PMJS: { config: {}, plugins: { onLoaded() {} }, phases: { on() {} } } };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../../../js/pmjs-core/methods.js'), 'utf8'), context);
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../../../patches/omori/plugins.js'), 'utf8'), context);
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../../../patches/omori/legacy-array-sort.js'), 'utf8'), context);
@@ -191,4 +191,32 @@ test('legacy sort preserves NW.js short-array comparison order and delegates oth
   assert.equal(vm.runInContext('cases.every(make => observe(make(), [].sort) === observe(make(), nativeSort))',
     context), true);
   assert.throws(() => vm.runInContext('[].sort.call(null)', context), { name: 'TypeError' });
+});
+
+test('qualified action order matches the historical eleven-battler tie order', () => {
+  const guest = () => 'guest order';
+  let install;
+  const context = vm.createContext({
+    __pmjsBuiltinRequire: require,
+    BattleManager: { makeActionOrders: guest },
+    PMJS: { phases: { on(_phase, _id, callback) { install = callback; } },
+      methods: { matchesSource: () => false } }
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../../../patches/omori/legacy-array-sort.js'), 'utf8'), context);
+  install();
+  assert.equal(context.BattleManager.makeActionOrders, guest);
+  context.PMJS.methods.matchesSource = method => method === guest;
+  install();
+  const speeds = [11, 7, 15, 6, 15, 15, 15, 15, 15, 15, 15];
+  const calls = [];
+  const battlers = speeds.map((value, id) => ({ id, speed: () => value, makeSpeed() { calls.push(id); } }));
+  context.$gameParty = { members: () => battlers.slice(0, 4) };
+  context.$gameTroop = { members: () => battlers.slice(4) };
+  context.BattleManager.makeActionOrders();
+  assert.deepEqual(Array.from(context.BattleManager._actionBattlers, battler => battler.id),
+    [5, 10, 2, 9, 4, 8, 6, 7, 0, 1, 3]);
+  assert.deepEqual(calls, battlers.map(battler => battler.id));
+  context.BattleManager._preemptive = true;
+  context.BattleManager.makeActionOrders();
+  assert.deepEqual(Array.from(context.BattleManager._actionBattlers, battler => battler.id), [2, 0, 1, 3]);
 });

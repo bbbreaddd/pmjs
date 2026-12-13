@@ -7,10 +7,19 @@ function fixture(recognized = true, surfaces = [], enabled = true) {
   class Container {
     constructor() { this.children = []; this.visible = true; }
     addChild(child) { if (child.parent) child.parent.removeChild(child); this.children.push(child); child.parent = this; }
+    addChildAt(child, index) {
+      if (child.parent) child.parent.removeChild(child);
+      this.children.splice(index, 0, child);
+      child.parent = this;
+    }
     removeChild(child) { this.children.splice(this.children.indexOf(child), 1); child.parent = null; }
     destroy() { this.destroyed = true; for (const child of this.children) child.destroy(); }
   }
-  class Character { updateReflection() {} }
+  class Character {
+    updateReflection() {}
+    requestBalloon(id) { this._balloonId = id; }
+    requestAnimation(id) { this._animationId = id; }
+  }
   class Map { constructor() { this._reflection = []; } isOnReflection() {} }
   class Ordinary extends Container { update() { this.ticks = (this.ticks || 0) + 1; } }
   class Reflection extends Ordinary {
@@ -23,6 +32,7 @@ function fixture(recognized = true, surfaces = [], enabled = true) {
     constructor() { super(); this._tilemap = new Container(); this.addChild(this._tilemap); }
     createCharacters() {
       this._characterSprites = [new Ordinary(), new Reflection()];
+      this._characterSprites[0]._character = this._characterSprites[1]._character;
       this._characterSprites.forEach(sprite => this._tilemap.addChild(sprite));
       return 'created';
     }
@@ -113,7 +123,18 @@ function creationFixture({ enabled = true, recognized = true } = {}) {
     removeChild(child) { this.children.splice(this.children.indexOf(child),1);child.parent=null; }
     destroy() { this.destroyed=true;for(const child of this.children)child.destroy(); }
   }
-  class Model { updateReflection() {} }
+  class Model {
+    constructor() { this._animationId = this._balloonId = 0; }
+    updateReflection() {}
+    requestAnimation(id) { this._animationId = id; }
+    requestBalloon(id) { this._balloonId = id; }
+    animationId() { return this._animationId; }
+    balloonId() { return this._balloonId; }
+    startAnimation() { this._animationId = 0; this._animationPlaying = true; }
+    startBalloon() { this._balloonId = 0; this._balloonPlaying = true; }
+    endAnimation() { this._animationPlaying = false; }
+    endBalloon() { this._balloonPlaying = false; }
+  }
   const models=[new Model(),new Model()],player=new Model(),validity={valid:true};
   player.followers=()=>({reverseEach(){}});
   class Map {
@@ -124,8 +145,30 @@ function creationFixture({ enabled = true, recognized = true } = {}) {
     isOnReflection(){}
   }
   class Sprite extends Container {
-    constructor(character){super();this._character=character;this.spriteId=Sprite._counter++;}
-    update(){this._character.updateReflection();this.ticks=(this.ticks||0)+1;}
+    constructor(character){
+      super();this._character=character;this.spriteId=Sprite._counter++;
+      this._animationSprites=[];this.z=0;this.y=0;
+    }
+    update(){
+      this._character.updateReflection();
+      this.ticks=(this.ticks||0)+1;
+      this.updateAnimation();
+      this.updateBalloon();
+    }
+    startAnimation() { this._animationSprites.push({}); }
+    startBalloon() { this._balloonSprite={}; }
+    setupAnimation() {
+      if(this._character.animationId()){this.startAnimation();this._character.startAnimation();}
+    }
+    setupBalloon() {
+      if(this._character.balloonId()){this.startBalloon();this._character.startBalloon();}
+    }
+    updateAnimation() {
+      this.setupAnimation();
+      if(!this._animationSprites.length)this._character.endAnimation();
+      if(!this._balloonSprite)this._character.endBalloon();
+    }
+    updateBalloon() { this.setupBalloon(); }
   }
   Sprite._counter=0;
   class Reflection extends Sprite {
@@ -133,13 +176,21 @@ function creationFixture({ enabled = true, recognized = true } = {}) {
     updateReflect(){}
     updatePosition(){}
   }
-  class Tilemap extends Container { update(){for(const child of this.children.slice())child.update();} }
+  class Tilemap extends Container {
+    update(){for(const child of this.children.slice())child.update();}
+    _compareChildOrder(a,b){return a.z-b.z || a.y-b.y || a.spriteId-b.spriteId;}
+    addChildAt(child,index){
+      if(child.parent)child.parent.removeChild(child);
+      this.children.splice(index,0,child);child.parent=this;
+    }
+  }
   class Spriteset extends Container {
     constructor(){super();this._tilemap=new Tilemap();this.addChild(this._tilemap);}
     createCharacters(){this._characterSprites=models.concat(player).map(character=>new Sprite(character));for(const sprite of this._characterSprites)this._tilemap.addChild(sprite);}
     update(){this._tilemap.update();}
   }
   const known=new Set([Model.prototype.updateReflection,Map.prototype.isOnReflection,
+    Model.prototype.endAnimation,Model.prototype.endBalloon,
     Reflection.prototype.update,Reflection.prototype.updateReflect,Reflection.prototype.updatePosition]);
   const context=loadPmjsRuntime({Sprite,Sprite_Character:Sprite,Game_CharacterBase:Model,Game_Map:Map,
     Spriteset_Map:Spriteset,$gameMap:new Map(),$gamePlayer:player,PIXI:{Container}});
@@ -203,4 +254,100 @@ test('reflection construction remains eager for surfaces, changed callbacks and 
   const ordinary=creationFixture({enabled:false}),scene=new ordinary.Spriteset();scene.createCharacters();
   assert.equal(scene._characterSprites.length,6);
   const unknown=creationFixture({recognized:false});assert.equal(unknown.policy,undefined);
+});
+
+test('requested effects wake the mirror before traversal even when its ordinary peer consumes the request', () => {
+  for (const [request, property] of [ ['requestAnimation', '_animationId'], ['requestBalloon', '_balloonId'] ]) {
+    const { scene } = fixture();
+    const [ordinary, mirror] = scene._characterSprites;
+    const order = [];
+    ordinary.update = () => { order.push('ordinary'); ordinary._character[property] = 0; };
+    // This tilemap is already in depth order when the effect is requested.
+    ordinary.spriteId = 1;
+    mirror.spriteId = 2;
+    const neighbor = Object.assign(new ordinary.constructor(), { spriteId: 3 });
+    neighbor.update = () => order.push('neighbor');
+    scene._tilemap.addChild(neighbor);
+    scene._tilemap._compareChildOrder = (a, b) => a.spriteId - b.spriteId;
+    ordinary._character[request](1);
+    scene.update();
+    assert.equal(mirror.ticks, 1);
+    assert.equal(mirror._character[property], 0);
+    assert.deepEqual(scene._tilemap.children, [ordinary, mirror, neighbor]);
+    assert.deepEqual(order, ['ordinary', 'neighbor']);
+    scene.update();
+    assert.equal(mirror.ticks, 1);
+  }
+});
+
+test('a request restores deferred reflections before traversal and updates only the affected mirror', () => {
+  const h = creationFixture(), scene = new h.Spriteset();
+  scene.createCharacters();
+  const counter = h.Sprite._counter;
+  h.models[0].requestAnimation(1);
+  scene.update();
+  const mirrors = scene._characterSprites.filter(sprite => sprite instanceof h.Reflection);
+  assert.deepEqual(mirrors.map(sprite => sprite.ticks), [1]);
+  h.context.$gameMap._reflection.push({});
+  scene.update();
+  assert.deepEqual(scene._characterSprites.filter(sprite => sprite instanceof h.Reflection).map(sprite => sprite.spriteId),
+    [counter - 3, counter - 2, counter - 1]);
+  assert.equal(h.Sprite._counter, counter);
+});
+
+
+test('a pending mirror from a replaced tilemap stays with its original owner', () => {
+  const { scene } = fixture();
+  const [ordinary, mirror] = scene._characterSprites;
+  const holder = mirror.parent;
+  ordinary._character.requestBalloon(1);
+  scene._tilemap = new scene._tilemap.constructor();
+  scene.update();
+  assert.equal(mirror.parent, holder);
+  assert.equal(mirror.ticks, undefined);
+});
+
+test('an adjacent deferred mirror clears the effect before the following child update', () => {
+  for (const [request, flag] of [['requestBalloon', '_balloonPlaying'], ['requestAnimation', '_animationPlaying']]) {
+    const h=creationFixture(), scene=new h.Spriteset();
+    scene.createCharacters();
+    const observer=new h.Sprite(h.player);
+    observer.z=1;
+    const observations=[];
+    observer.update=()=>observations.push(h.player[flag]);
+    scene._tilemap.addChild(observer);
+    h.player[request](1);
+    scene.update();
+    assert.deepEqual(observations,[false]);
+    assert.equal(h.policy.diagnostics().effectsWithoutMirror,1);
+    assert.equal(h.policy.diagnostics().restored,0);
+    assert.equal(Object.hasOwn(scene._characterSprites[2], 'update'), false);
+  }
+});
+
+test('an intervening child observes the original playing flag before the real mirror clears it', () => {
+  const h=creationFixture(), scene=new h.Spriteset();
+  scene.createCharacters();
+  const observer=new h.Sprite(h.player);
+  observer.spriteId=scene._characterSprites[2].spriteId;
+  const observations=[];
+  observer.update=()=>observations.push(h.player._balloonPlaying);
+  scene._tilemap.addChild(observer);
+  h.player.requestBalloon(1);
+  scene.update();
+  assert.deepEqual(observations,[true]);
+  assert.equal(h.player._balloonPlaying,false);
+  assert.equal(h.policy.diagnostics().effectsWithoutMirror,0);
+  assert.equal(h.policy.diagnostics().restored,1);
+});
+
+test('a replaced model callback keeps the real deferred mirror on the effect path', () => {
+  const h=creationFixture(), scene=new h.Spriteset();
+  scene.createCharacters();
+  h.player.endBalloon=function(){this._balloonPlaying=false;this.ended=true;};
+  h.player.requestBalloon(1);
+  scene.update();
+  assert.equal(h.player.ended,true);
+  assert.equal(h.policy.diagnostics().effectsWithoutMirror,0);
+  assert.equal(h.policy.diagnostics().restored,1);
 });

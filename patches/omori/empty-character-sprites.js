@@ -40,6 +40,7 @@
           !sprite.parent || !(sprite.parent instanceof Tilemap) ||
           sprite.bitmap !== ImageManager.loadEmptyBitmap() ||
           sprite.children.length || sprite._balloonSprite || sprite._balloonDuration > 0 ||
+          character._balloonPlaying || character._animationPlaying ||
           sprite._animationSprites.length || character.animationId() || character.balloonId() ||
           character._inputIcon || character._shadow || character._eventIndex > 0 ||
           sprite._inputIconSprite || sprite._eventconSprite || sprite._shadowSprite ||

@@ -206,3 +206,20 @@ test('controller connection and active-controller removal refresh vendor hints w
   f.emit('gamepadconnected', { gamepad: sony });
   assert.equal(f.getHintRefreshes(), 5);
 });
+
+test('automatic input changes update the existing General row and cursor once per transition', () => {
+  const { scene, scope } = createFixture();
+  const row = { index: false };
+  const cursorUpdates = [];
+  scene._generalOptionsWindow = {
+    _optionsList: [{}, {}, row],
+    updateCursor() { cursorUpdates.push(row.index); }
+  };
+  const pad = { index: 0, buttons: [{ pressed: true }] };
+  scope.Input._updateGamepadState(pad);
+  scope.Input._updateGamepadState(pad);
+  scope.Input._onKeyDown({ keyCode: 90 });
+  scope.Input._onKeyDown({ keyCode: 90 });
+  assert.deepEqual(cursorUpdates, [1, 0]);
+  assert.equal(row.index, 0);
+});

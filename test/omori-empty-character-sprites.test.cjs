@@ -7,7 +7,12 @@ function fixture(){
  class Tilemap extends Container{update(){var n=this.children.length;for(var i=0;i<n;i++){var child=this.children[i];if(child&&child.update)child.update();}}}
  var PIXI={Container},empty={},ImageManager={loadEmptyBitmap(){return empty;}};
  class Game_CharacterBase{constructor(){this.name='';this.tile=0;this.animation=0;this.balloon=0;}characterName(){return this.name;}tileId(){return this.tile;}animationId(){return this.animation;}balloonId(){return this.balloon;}setImage(n){this.name=n;}setTileImage(t){this.tile=t;}requestAnimation(id){this.animation=id;}requestBalloon(id){this.balloon=id;}setupInputIcon(){this._inputIcon={};}setupShadow(){this._shadow={};}setupEventcon(){this._eventIndex=1;}createHorrorEffect(){this._horrorFilters={noiseFilter:{}};}}
- class Sprite_Character extends Container{constructor(character){super();this._character=character;this.bitmap=empty;this._animationSprites=[];this._miniLabel={_text:''};this._horrorFiltersSource=character;this.calls=0;}update(){this.calls++;}setCharacter(c){this._character=c;}refreshMiniLabel(){this._miniLabel._text='label';}destroy(){this._destroyed=true;if(this.parent)this.parent.children.splice(this.parent.children.indexOf(this),1);this.parent=null;}}
+ class Sprite_Character extends Container{constructor(character){super();this._character=character;this.bitmap=empty;this._animationSprites=[];this._miniLabel={_text:''};this._horrorFiltersSource=character;this.calls=0;}update(){this.calls++;
+  if(this._character._balloonPlaying){
+   if(this._balloonSprite)this._balloonSprite=null;
+   else this._character._balloonPlaying=false;
+  }
+ }setCharacter(c){this._character=c;}refreshMiniLabel(){this._miniLabel._text='label';}destroy(){this._destroyed=true;if(this.parent)this.parent.children.splice(this.parent.children.indexOf(this),1);this.parent=null;}}
  var character=new Game_CharacterBase(),map=new Tilemap(),sprite=new Sprite_Character(character);map.addChild(sprite);
  `,c);
  vm.runInContext(fs.readFileSync(require.resolve('../patches/omori/empty-character-sprites.js'),'utf8'),c);
@@ -94,4 +99,14 @@ test('prototype update overrides prevent parking and restore already parked spri
   assert.equal(f.run('extraCalls'),2);
   assert.equal(f.run('sprite.parent===map'),true);
  }
+});
+
+test('the frame after a balloon sprite is removed clears its interpreter wait before parking', () => {
+ const f=fixture();
+ f.run('character._balloonPlaying=true;sprite._balloonSprite={};map.update()');
+ assert.equal(f.run('sprite.parent===map'),true);
+ assert.equal(f.run('character._balloonPlaying'),true);
+ f.run('map.update()');
+ assert.equal(f.run('character._balloonPlaying'),false);
+ assert.equal(f.run('sprite.parent===map'),false);
 });

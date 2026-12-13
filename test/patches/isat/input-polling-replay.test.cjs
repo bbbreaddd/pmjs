@@ -163,7 +163,7 @@ test('real JsonEx restores polling, waits and branches for direct and child inte
     for (let tick = 0; tick < 3; tick++) {
       f.run('Graphics.frameCount++; restored.update();');
     }
-    assert(f.run('interpreter._freezeChecker') < 150, spec.id + ' must retain bounded polling');
+    assert(f.run('Input.reads') < 150, spec.id + ' must retain bounded polling');
     assert.equal(f.run('interpreter._waitCount'), 0, spec.id);
     assert.equal(f.state(), before, spec.id + ' must preserve idle game state');
   }
@@ -173,12 +173,18 @@ for (const spec of polls) {
   for (const savedCopy of [false, true]) {
     test(`authored ${spec.id} ${savedCopy ? 'saved copy' : 'database list'} bounds idle polling without changing state`, provisioned, () => {
       const f = fixture(spec, { savedCopy });
+      const reference = savedCopy ? null : fixture(spec, { enabled: false });
+      const position = 'JSON.stringify([interpreter._index, interpreter._branch, interpreter._freezeChecker])';
       const before = f.state();
       const authored = JSON.stringify(f.list);
       for (let update = 0; update < 3; update++) {
         f.update();
-        assert(f.run('interpreter._freezeChecker') < 150, 'idle work must finish far below the stock 100k guard');
-        assert.equal(f.run('interpreter._waitCount'), 0, 'cooperative yield must not insert authored wait frames');
+        assert(f.run('Input.reads') < 150, 'idle polling must bound actual input reads');
+        assert.equal(f.run('interpreter._waitCount'), 0);
+        if (reference) {
+          reference.update();
+          assert.equal(f.run(position), reference.run(position));
+        }
       }
       assert.equal(f.state(), before);
       assert.equal(JSON.stringify(f.list), authored);
@@ -229,15 +235,34 @@ test('Nap parallel timer advances normally and authored dialogue interrupts idle
   f.context.timerCommands = data('Map002.json').events[12].pages[0].list;
   f.run('var timer = new Game_Interpreter(); timer._list = timerCommands; timer._eventId = 12; timer._mapId = 2;');
   for (let update = 0; update < 240; update++) {
-    f.run('Graphics.frameCount++; timer.update(); interpreter.update();');
-    assert(f.run('interpreter._freezeChecker') < 150);
+    f.run('Graphics.frameCount++; Input.reads = 0; timer.update(); interpreter.update();');
+    assert(f.run('Input.reads') < 150);
     assert.equal(f.run('messages.length'), 0);
   }
-  f.run('Graphics.frameCount++; timer.update(); interpreter.update();');
+  f.run('Graphics.frameCount++; Input.reads = 0; timer.update(); interpreter.update();');
   assert.equal(f.run('$gameSwitches.value(174)'), true);
   assert.equal(f.run('interpreter._waitMode'), 'message');
   assert.equal(f.run('messages.length'), 1);
   assert.equal(f.run('messages[0]'), f.list[57].parameters[0]);
+});
+
+test('Nap resumes at the stock command after the parallel timer changes input conditions', provisioned, () => {
+  const candidate = fixture(polls[0]), reference = fixture(polls[0], { enabled: false });
+  const snapshot = 'JSON.stringify([interpreter._index, interpreter._branch, interpreter._freezeChecker, messages])';
+  for (const f of [candidate, reference]) {
+    f.context.timerCommands = data('Map002.json').events[12].pages[0].list;
+    f.run('var timer = new Game_Interpreter(); timer._list = timerCommands; timer._eventId = 12; timer._mapId = 2;');
+    f.run('for (var tick = 0; tick < 240; tick++) { Graphics.frameCount++; timer.update(); }');
+    f.run('Graphics.frameCount++; interpreter.update(); timer.update();');
+    assert.equal(f.run('$gameSwitches.value(174)'), true);
+  }
+  assert.equal(candidate.run(snapshot), reference.run(snapshot));
+  for (const f of [candidate, reference]) {
+    f.run('pressed.add("down"); $gameSwitches._data[144] = true; $gameSwitches._data[163] = true;');
+    f.update();
+  }
+  assert.equal(candidate.run(snapshot), reference.run(snapshot));
+  assert.equal(candidate.state(), reference.state());
 });
 
 test('fresh directional input leaves Nap and preserves the authored wake-up changes', provisioned, () => {

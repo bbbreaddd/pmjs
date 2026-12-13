@@ -229,7 +229,27 @@
         PMJS.optimizations.refuse(reflectionId, 'unrecognized reflection composition'); return;
       }
       var states = new WeakMap(), creationEligible, reflectionConstructor, reflectionType;
-      var stats = { captured: false, deferred: 0, restored: 0 };
+      var requests = new WeakMap();
+      for (var name of ['requestBalloon', 'requestAnimation']) {
+        var request = Game_CharacterBase.prototype[name];
+        if (typeof request !== 'function') continue;
+        Game_CharacterBase.prototype[name] = trackRequest(request);
+      }
+      function trackRequest(request) {
+        return function() {
+          var result = request.apply(this, arguments);
+          var map = globalThis.$gameMap;
+          if (map) requests.set(this, { map: map, id: mapId(map) });
+          return result;
+        };
+      }
+      function effectPending(state, character) {
+        var request = requests.get(character);
+        return request && request.map === state.map && request.id === state.mapId ||
+          character._balloonId > 0 || character._animationId > 0 ||
+          character._balloonPlaying || character._animationPlaying;
+      }
+      var stats = { captured: false, deferred: 0, restored: 0, effectsWithoutMirror: 0 };
       function mapId(map) { return typeof map.mapId === 'function' ? map.mapId() : undefined; }
       function idle(state) {
         var map = globalThis.$gameMap;
@@ -249,16 +269,41 @@
         }
         return true;
       }
+      function restore(tilemap, entry, ordered) {
+        var sprite = entry.sprite;
+        // On a sorted tilemap the reflection follows its ordinary sprite at the same position.
+        if (ordered && entry.peer && entry.peer.parent === tilemap &&
+            typeof tilemap._compareChildOrder === 'function' && typeof tilemap.addChildAt === 'function') {
+          sprite.x = entry.peer.x;
+          sprite.y = entry.peer.y;
+          sprite.z = entry.peer.z;
+          if (sprite.parent === tilemap) tilemap.removeChild(sprite);
+          var index = tilemap.children.indexOf(entry.peer) + 1;
+          while (index < tilemap.children.length && tilemap._compareChildOrder(sprite, tilemap.children[index]) > 0) {
+            index++;
+          }
+          tilemap.addChildAt(sprite, index);
+        } else {
+          tilemap.addChild(sprite);
+        }
+      }
       function reconcile(spriteset, state) {
         var inactive = idle(state);
         for (var i = 0; i < state.sprites.length; i++) {
           var entry = state.sprites[i], sprite = entry.sprite;
           var parent = sprite.parent;
-          var park = inactive && sprite.update === entry.update && sprite.updateReflect === entry.reflect &&
-            sprite.updatePosition === entry.position && sprite._character.updateReflection === model &&
+          var character = sprite._character;
+          var effect = inactive && character && character === entry.character &&
+            (parent === state.holder || parent === spriteset._tilemap) && effectPending(state, character);
+          if (effect) requests.delete(character);
+          var park = inactive && character && character === entry.character && !effect &&
+            sprite.update === entry.update && sprite.updateReflect === entry.reflect &&
+            sprite.updatePosition === entry.position && character.updateReflection === model &&
             !sprite._balloonSprite && !(sprite._animationSprites && sprite._animationSprites.length);
           if (park && parent === spriteset._tilemap) state.holder.addChild(sprite);
-          else if (!park && parent === state.holder) spriteset._tilemap.addChild(sprite);
+          else if (!park && (parent === state.holder)) {
+            restore(spriteset._tilemap, entry, effect);
+          }
         }
       }
       function register(spriteset) {
@@ -270,6 +315,15 @@
           return { sprite: sprite, update: sprite.update, reflect: sprite.updateReflect, position: sprite.updatePosition };
         });
         if (sprites.length) {
+          var mirrors = new Set(sprites.map(function(entry) { return entry.sprite; }));
+          var peers = new Map();
+          for (var sprite of spriteset._characterSprites) {
+            if (!mirrors.has(sprite)) peers.set(sprite._character, sprite);
+          }
+          for (var entry of sprites) {
+            entry.character = entry.sprite._character;
+            entry.peer = peers.get(entry.character);
+          }
           if (!reflectionConstructor) {
             reflectionConstructor = sprites[0].sprite.constructor;
             var p = reflectionConstructor.prototype;
@@ -280,34 +334,129 @@
           var holder = new PIXI.Container();
           holder.visible = false;
           spriteset.addChild(holder);
-          var state = { map: globalThis.$gameMap, mapId: mapId($gameMap), holder: holder, sprites: sprites };
+          var state = { map: globalThis.$gameMap, mapId: mapId($gameMap), tilemap: spriteset._tilemap, holder: holder, sprites: sprites };
           states.set(spriteset, state);
           reconcile(spriteset, state);
         }
       }
-      function materialize(spriteset, state) {
-        states.delete(spriteset);
-        var counter = Sprite._counter;
-        state.characters.forEach(function(character, index) {
+      function materialize(spriteset, state, all, target) {
+        var counter = Sprite._counter, created = 0;
+        for (var index = 0; index < state.characters.length; index++) {
+          var character = state.characters[index];
+          if (state.slots[index] || target && character !== target ||
+              !all && !effectPending(state, character)) continue;
           var sprite = new reflectionConstructor(character);
           sprite.spriteId = state.firstId + index;
-          spriteset._characterSprites.push(sprite);
-          spriteset._tilemap.addChild(sprite);
-        });
-        if (Sprite._counter === counter + state.characters.length) Sprite._counter = counter;
-        stats.restored += state.characters.length;
-        register(spriteset);
+          var peer = state.peers.get(character);
+          var entry = { sprite: sprite, character: character, peer: peer,
+            update: reflectionType.update, reflect: reflectionType.reflect, position: reflectionType.position };
+          var next = state.sprites.findIndex(function(existing) { return existing.sprite.spriteId > sprite.spriteId; });
+          if (next < 0) {
+            state.sprites.push(entry);
+            spriteset._characterSprites.push(sprite);
+          } else {
+            var position = spriteset._characterSprites.indexOf(state.sprites[next].sprite);
+            spriteset._characterSprites.splice(position < 0 ? spriteset._characterSprites.length : position, 0, sprite);
+            state.sprites.splice(next, 0, entry);
+          }
+          state.slots[index] = true;
+          if (!state.holder) {
+            state.holder = new PIXI.Container();
+            state.holder.visible = false;
+            spriteset.addChild(state.holder);
+          }
+          state.holder.addChild(sprite);
+          created++;
+        }
+        if (Sprite._counter === counter + created) Sprite._counter = counter;
+        stats.restored += created;
+        state.deferred = state.sprites.length < state.characters.length;
+      }
+      // Deferred construction is enabled only for reviewed guest sources.
+      var effectMethods;
+      var spriteEffectMethods = ['update', 'updateAnimation', 'updateBalloon',
+        'setupAnimation', 'setupBalloon', 'startAnimation', 'startBalloon'];
+      var modelEffectMethods = ['animationId', 'balloonId', 'startAnimation', 'startBalloon',
+        'endAnimation', 'endBalloon'];
+      function captureEffectMethods() {
+        if (typeof Sprite_Character !== 'function' ||
+            !PMJS.methods.matchesSource(Game_CharacterBase.prototype.endAnimation,
+            '9065933cc8e16535dd5f782b69aab944d2360820514ac4d992aeb275b14a571b') ||
+            !PMJS.methods.matchesSource(Game_CharacterBase.prototype.endBalloon,
+            '621e0e09cc96adeb02991c4eade244ac0ec0107efc0552692dd40db9b6508b9a')) return;
+        effectMethods = spriteEffectMethods.map(function(name) {
+          return Sprite_Character.prototype[name];
+        }).concat(modelEffectMethods.map(function(name) { return Game_CharacterBase.prototype[name]; }));
+        if (!effectMethods.every(function(method) { return typeof method === 'function'; })) effectMethods = null;
+      }
+      function effectPeer(spriteset, state, index) {
+        if (!effectMethods || state.sprites.length || spriteset._tilemap.update !== state.tileUpdate ||
+            state.tilemap._compareChildOrder !== state.compare || typeof state.compare !== 'function') return;
+        var character = state.characters[index], peer = state.peers.get(character);
+        var balloon = character._balloonId > 0, animation = character._animationId > 0;
+        if (balloon === animation || character._balloonPlaying || character._animationPlaying ||
+            character._eventIndex > 0 || character._eventconPlaying || character._inputIcon ||
+            character._shadow || character._horrorFilters &&
+              Object.keys(character._horrorFilters).some(function(key) { return !!character._horrorFilters[key]; }) ||
+            !peer || peer.constructor !== Sprite_Character || peer._character !== character ||
+            peer.parent !== state.tilemap || Object.hasOwn(peer, 'update') ||
+            !(balloon ? !peer._balloonSprite : peer._animationSprites && !peer._animationSprites.length)) return;
+        if (!spriteEffectMethods.every(function(name, i) { return peer[name] === effectMethods[i]; }) ||
+            !modelEffectMethods.every(function(name, i) {
+              return character[name] === effectMethods[spriteEffectMethods.length + i];
+            })) return;
+        var children = state.tilemap.children, position = children.indexOf(peer);
+        if (position < 0) return;
+        var mirrorOrder = { z: peer.z, y: peer.y, spriteId: state.firstId + index };
+        // A child between the peer and its mirror can observe the playing flag.
+        var next = children[position + 1];
+        if (next && state.compare.call(state.tilemap, mirrorOrder, next) > 0) return;
+        return { peer: peer, character: character, balloon: balloon };
+      }
+      function updateWithoutMirror(spriteset, state, effect, args) {
+        var peer = effect.peer, character = effect.character, tick = peer.update, completed = false;
+        function updatePeer() {
+          delete this.update;
+          var result = tick.apply(this, arguments);
+          if (this._character === character && this.parent === state.tilemap &&
+              character._balloonId === 0 && character._animationId === 0 &&
+              (effect.balloon ? this._balloonSprite && character._balloonPlaying :
+                this._animationSprites.length && character._animationPlaying)) {
+            if (effect.balloon) character.endBalloon();
+            else character.endAnimation();
+            requests.delete(character);
+            stats.effectsWithoutMirror++;
+            completed = true;
+          }
+          return result;
+        }
+        peer.update = updatePeer;
+        try {
+          var result = update.apply(spriteset, args);
+          if (!completed && spriteset._tilemap === state.tilemap && $gameMap === state.map &&
+              mapId($gameMap) === state.mapId) {
+            materialize(spriteset, state, false, character);
+            reconcile(spriteset, state);
+            for (var entry of state.sprites) {
+              if (entry.character === character && entry.sprite.parent === state.tilemap) entry.sprite.update();
+            }
+          }
+          return result;
+        } finally {
+          if (peer.update === updatePeer) delete peer.update;
+        }
       }
       PMJS.plugins.yedReflectionSprites = {
         deferCreation: function(eligible) {
           if (creationEligible || typeof eligible !== 'function' ||
               typeof normalCharacters !== 'function' || typeof Sprite !== 'function') return null;
           creationEligible = eligible;
+          captureEffectMethods();
           return { diagnostics: function() { return Object.assign({}, stats); } };
         }
       };
       var wrapped = prototype.createCharacters = function() {
-        var state = { map: globalThis.$gameMap, mapId: mapId($gameMap) };
+        var state = { map: globalThis.$gameMap, mapId: mapId($gameMap), tilemap: this._tilemap };
         var counter = typeof Sprite === 'function' && Object.getOwnPropertyDescriptor(Sprite, '_counter');
         if (creationEligible && creationEligible() && typeUnchanged() && idle(state) &&
             prototype.createCharacters === wrapped && this.createCharacters === wrapped &&
@@ -319,6 +468,12 @@
               Number.isSafeInteger(counter.value + characters.length)) {
             normalCharacters.call(this);
             state.characters = characters;
+            state.tileUpdate = state.tilemap.update;
+            state.compare = state.tilemap._compareChildOrder;
+            state.slots = [];
+            state.sprites = [];
+            state.peers = new Map();
+            for (var sprite of this._characterSprites) state.peers.set(sprite._character, sprite);
             state.firstId = Sprite._counter;
             state.deferred = true;
             Sprite._counter += characters.length;
@@ -333,14 +488,32 @@
       };
       prototype.update = function() {
         var state = states.get(this);
-        if (state && state.deferred) {
-          if (!creationEligible() || !typeUnchanged() || !idle(state) ||
-              !modelsUnchanged(state.characters)) {
-            materialize(this, state);
-            state = states.get(this);
-          }
+        if (state && state.tilemap !== this._tilemap) {
+          states.delete(this);
+          state = null;
         }
-        if (state && !state.deferred) reconcile(this, state);
+        if (state && state.deferred) {
+          var all = !creationEligible() || !typeUnchanged() || !idle(state) || !modelsUnchanged(state.characters);
+          if (!all) {
+            var index = -1;
+            for (var i = 0; i < state.characters.length; i++) {
+              if (state.slots[i] || !effectPending(state, state.characters[i])) continue;
+              if (index >= 0) { index = -1; break; }
+              index = i;
+            }
+            var effect = index >= 0 && effectPeer(this, state, index);
+            if (effect) {
+              reconcile(this, state);
+              return updateWithoutMirror(this, state, effect, arguments);
+            }
+            if (index < 0 && i === state.characters.length) {
+              reconcile(this, state);
+              return update.apply(this, arguments);
+            }
+          }
+          materialize(this, state, all);
+        }
+        if (state) reconcile(this, state);
         return update.apply(this, arguments);
       };
     }

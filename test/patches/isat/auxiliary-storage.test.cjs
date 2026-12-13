@@ -71,6 +71,13 @@ function setup(t, inputs = {}) {
         }
         return info;
       },
+      saveGameWithoutRescue(id, contents, fail = false) {
+        context.StorageManager.save(id, contents);
+        if (fail) throw new Error('save interrupted after writing slot');
+        const info = this.loadGlobalInfo();
+        info[id] = { title: 'Guest metadata' };
+        this.saveGlobalInfo(info);
+      },
       saveGlobalInfo(info) { context.StorageManager.save(0, JSON.stringify(info)); },
     },
   });
@@ -243,4 +250,24 @@ test('early reads defer index reconstruction until the database is available', t
     assert.equal(info[1].characters[0][0], 'Deferred');
     assert.equal(storage.readText('file1.rpgsave'), inputs['file1.rpgsave']);
   }
+});
+
+test('normal new and overwrite saves write the index once and a failed save remains recoverable', t => {
+  const { context, warnings, calls } = setup(t);
+  const manager = context.DataManager;
+  const writeIndex = manager.saveGlobalInfo;
+  let writes = 0;
+  manager.saveGlobalInfo = function(info) { writes++; return writeIndex.call(this, info); };
+  manager.saveGameWithoutRescue(1, slot('One'));
+  manager.saveGameWithoutRescue(1, slot('Overwrite'));
+  assert.equal(writes, 2);
+  assert.ok(!calls.includes(1));
+  assert.deepEqual(warnings, []);
+
+  assert.throws(() => manager.saveGameWithoutRescue(2, slot('Interrupted'), true), /save interrupted/);
+  const index = manager.loadGlobalInfo();
+  assert.equal(writes, 3);
+  assert.ok(calls.includes(2));
+  assert.equal(index[1].title, 'Guest metadata');
+  assert.equal(index[2].characters[0][0], 'Interrupted');
 });

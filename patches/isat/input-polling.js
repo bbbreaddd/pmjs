@@ -3,6 +3,8 @@
 (function() {
   // Reviewed MV event methods.
   var sources = {
+    checkFreeze: 'e7006d5a2f9c7ce83a02640743b7ad361d791a15f38569e70ad1dff78206a2e1',
+    update: 'c2456b886ee54899bc4068c16f9c26723487393cd1405ef05533641db282c626',
     "executeCommand": ['c6a9443115bd0cea0121f5486b7c9bf0778861dee46e14f7f572f90793c3e247'],
     "currentCommand": ['900f935c4e9b987e2f42cd4ffc67bdc1a2bf3d79fffde90542102d8560623049'],
     "skipBranch": ['d46200b0393442b183a909a658ad22589e712dffd36af5a4846d5778b07a96a6'],
@@ -116,11 +118,15 @@
       frame.list = list;
       frame.visited.clear();
       frame.input = false;
+      frame.commands = 0;
       frame.loop = null;
     }
 
     var originalUpdate = proto.update;
     var originalExecute = proto.executeCommand;
+    var checkFreeze = proto.checkFreeze;
+    var stockBudget = reviewed(originalUpdate, 'update') && reviewed(checkFreeze, 'checkFreeze');
+    var freezeLimit = 100000;
 
     function eligible(interpreter, command, frame) {
       if (frame.refused) return false;
@@ -133,6 +139,7 @@
           frame.refused = true;
           return false;
         }
+        reset(frame, interpreter._list);
         frame.loop = loop;
       }
       if (interpreter.executeCommand !== execute) return false;
@@ -155,9 +162,17 @@
         if (!command || !eligible(this, command, frame)) {
           reset(frame, this._list);
         } else {
-          if (frame.input && frame.visited.has(this._index)) return false;
+          if (frame.input && frame.visited.has(this._index) && !frame.skipped &&
+              this.checkFreeze === checkFreeze && this._frameCount === Graphics.frameCount &&
+              Number.isSafeInteger(this._freezeChecker) && this._freezeChecker >= 0) {
+            var cycle = frame.commands - frame.visited.get(this._index);
+            // Leave at least one real command for MV to stop through checkFreeze.
+            var remaining = Math.max(0, freezeLimit - this._freezeChecker);
+            this._freezeChecker += remaining - remaining % cycle;
+            frame.skipped = true;
+          }
           if (command.code === 111 && command.parameters[0] === 11) frame.input = true;
-          if (frame.input) frame.visited.add(this._index);
+          if (frame.input) frame.visited.set(this._index, frame.commands++);
         }
       }
       return originalExecute.apply(this, arguments);
@@ -167,8 +182,11 @@
       var parent = frames.get(this);
       // Reentrant execution can change the outer interpreter's branch and index.
       if (parent) reset(parent, this._list);
-      if (PMJS.isatSourceQualification !== qualification || !reviewedList(this)) return originalUpdate.apply(this, arguments);
-      frames.set(this, { list: this._list, visited: new Set(), input: false });
+      if (!stockBudget || this.checkFreeze !== checkFreeze ||
+          PMJS.isatSourceQualification !== qualification || !reviewedList(this)) {
+        return originalUpdate.apply(this, arguments);
+      }
+      frames.set(this, { list: this._list, visited: new Map(), input: false, commands: 0 });
       try {
         return originalUpdate.apply(this, arguments);
       } finally {

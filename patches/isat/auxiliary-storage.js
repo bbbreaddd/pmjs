@@ -1,6 +1,8 @@
 'use strict';
 
 (function() {
+  var pendingSlot;
+
   function parse(json, kind) {
     var value = JSON.parse(json);
     if (kind === 'global' ? !Array.isArray(value) :
@@ -79,6 +81,7 @@
   function rebuild(manager, info) {
     var changed = false;
     for (var id = 1; id <= manager.maxSavefiles(); id++) {
+      if (id === pendingSlot) continue;
       if (info[id] && typeof info[id] === 'object' && !Array.isArray(info[id])) continue;
       if (!StorageManager.exists(id)) continue;
       var json = StorageManager.load(id);
@@ -106,6 +109,24 @@
         console.warn('[pmjs-isat] Unreadable settings were preserved as ' + kept +
           '. Using the default settings until the next option save.');
         return this.applyData({});
+      };
+    }
+  });
+
+  PMJS.methods.wrap({
+    key: 'DataManager.saveGameWithoutRescue',
+    id: 'pmjs.isat.pending-save-slot',
+    getTarget: function() { return DataManager; },
+    method: 'saveGameWithoutRescue',
+    wrap: function(save) {
+      return function(slot) {
+        var previous = pendingSlot;
+        pendingSlot = slot;
+        try {
+          return save.apply(this, arguments);
+        } finally {
+          pendingSlot = previous;
+        }
       };
     }
   });

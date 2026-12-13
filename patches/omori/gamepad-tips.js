@@ -44,9 +44,18 @@
   function setGamepadTips(enabled, refresh) {
     if (typeof ConfigManager === 'undefined') return;
     var next = !!enabled;
-    if (ConfigManager.gamepadTips === next && !refresh) return;
+    var changed = ConfigManager.gamepadTips !== next;
+    if (!changed && !refresh) return;
     ConfigManager.gamepadTips = next;
     var scene = globalThis.SceneManager && SceneManager._scene;
+    if (changed && scene) {
+      var optionsWindow = scene._generalOptionsWindow;
+      var row = optionsWindow && optionsWindow._optionsList && optionsWindow._optionsList[2];
+      if (row) {
+        row.index = Number(next);
+        optionsWindow.updateCursor();
+      }
+    }
     if (scene && typeof scene.refreshCommandHints === 'function' && scene._commandHints) {
       scene.refreshCommandHints();
     }
