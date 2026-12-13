@@ -2732,3 +2732,34 @@ test('animated tile subsets stay adjacent to their static layer in the scene pac
   assert.equal(packet.metadata[2 * 7 + 2], 900);
   assert.notEqual(packet.metadata[3 * 7 + 2], 900);
 });
+
+test('qualified map stages use the guest tile transform and keep explicit planning available', () => {
+  const h = preparedHarness(), s = h.sandbox;
+  const root = new s.PIXI.Container(), spriteset = root.addChild(new s.PIXI.Container());
+  const tilemap = spriteset.addChild(new s.PIXI.Container());
+  root._spriteset = spriteset;
+  spriteset._tilemap = tilemap;
+  tilemap.addChild(h.sprite());
+  let guest = 0, native = 0;
+  const stock = tilemap.updateTransform;
+  tilemap.updateTransform = function() { guest++; return stock.call(this); };
+  s.pmjsPixiRenderPreflight.registerTransformPreparation(tilemap.updateTransform, () => { native++; }, () => true, true);
+  let reviewed = true;
+  s.pmjsPixiRenderPreflight.registerGuestMapTransforms(stage => reviewed && stage === root);
+
+  s.renderNativeStage(root);
+  assert.equal(s.PMJS.pixi4.getStageRenderState(root).transformTraversal, 'guest-map');
+  assert.deepEqual([guest, native], [1, 0]);
+  s.renderNativeStage(root, undefined, 1, false, false, null, { worldState: 'native' });
+  assert.equal(s.PMJS.pixi4.getStageRenderState(root).transformTraversal, 'plan');
+  assert.deepEqual([guest, native], [1, 1]);
+  assert.deepEqual(h.submitted[0], h.submitted[1]);
+
+  reviewed = false;
+  s.renderNativeStage(root);
+  assert.equal(s.PMJS.pixi4.getStageRenderState(root).transformTraversal, 'plan');
+  reviewed = true;
+  tilemap.updateTransform = stock;
+  s.renderNativeStage(root);
+  assert.equal(s.PMJS.pixi4.getStageRenderState(root).transformTraversal, 'plan');
+});

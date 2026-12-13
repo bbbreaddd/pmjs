@@ -51,6 +51,7 @@
   }
   var transformEquivalents = new Map();
   var renderTransformChecks = [];
+  var guestMapTransformGuard;
   var cachedTransformEntries = new WeakMap();
   var baselineWebGLMethods = new WeakMap();
   var cachedWebGL = PIXI.DisplayObject &&
@@ -97,11 +98,30 @@
 
   function producer(node) {
     var proto = Object.getPrototypeOf(node);
-    var baseline;
-    while (proto && !(baseline = baselineWebGLMethods.get(proto))) {
-      proto = Object.getPrototypeOf(proto);
+    if (!proto) return emptyMethods;
+    var entry = baselineWebGLMethods.get(proto);
+    if (entry && !entry.baseline) return entry;
+
+    var parent = Object.getPrototypeOf(proto), grandparent;
+    if (entry && parent === entry.parent) {
+      if (!entry.grandparent) return entry.baseline;
+      grandparent = Object.getPrototypeOf(parent);
+      if (grandparent === entry.grandparent) return entry.baseline;
     }
-    return baseline || emptyMethods;
+    var ancestor = parent, depth = 1;
+    while (ancestor) {
+      var baseline = baselineWebGLMethods.get(ancestor);
+      if (baseline && !baseline.baseline) {
+        // Keep the short-chain guards cheaper than the original lookups.
+        if (depth <= 2) baselineWebGLMethods.set(proto, {
+          parent: parent, grandparent: depth === 2 ? ancestor : null, baseline: baseline
+        });
+        return baseline;
+      }
+      ancestor = depth === 1 && grandparent !== undefined ? grandparent : Object.getPrototypeOf(ancestor);
+      depth++;
+    }
+    return emptyMethods;
   }
 
   function unsupportedMethod(node, baseline, entryOnly) {
@@ -204,10 +224,21 @@
     return true;
   }
 
-  function registerTransformPreparation(method, prepare, verify) {
+  function registerTransformPreparation(method, prepare, verify, guestPrepares) {
     if (typeof method !== 'function' || typeof prepare !== 'function' || typeof verify !== 'function') return false;
-    transformEquivalents.set(method, { kind: 'container', prepare: prepare, verify: verify });
+    transformEquivalents.set(method, { kind: 'container', prepare: prepare, verify: verify, guestPrepares: guestPrepares === true });
     return true;
+  }
+
+  function registerGuestMapTransforms(guard) {
+    guestMapTransformGuard = guard;
+  }
+
+  function usesGuestMapTransforms(stage) {
+    if (!guestMapTransformGuard || !guestMapTransformGuard(stage)) return false;
+    var tilemap = stage._spriteset && stage._spriteset._tilemap;
+    var equivalent = tilemap && transformEquivalents.get(tilemap.updateTransform);
+    return !!(equivalent && equivalent.guestPrepares);
   }
 
   var report = { rendererPlugins: [], renderMethodOverrides: [] };
@@ -241,5 +272,6 @@
     unsupportedMethod: unsupportedMethod, producer: producer, check: check,
     filters: filters, checkLeaf: checkLeaf,
     transformPlan: transformPlan, registerTransformEquivalent: registerTransformEquivalent,
-    registerTransformPreparation: registerTransformPreparation };
+    registerTransformPreparation: registerTransformPreparation,
+    registerGuestMapTransforms: registerGuestMapTransforms, usesGuestMapTransforms: usesGuestMapTransforms };
 })();

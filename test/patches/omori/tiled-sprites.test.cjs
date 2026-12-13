@@ -33,3 +33,32 @@ test('construction policies can still be disabled independently', () => {
   assert.equal(h.context.PMJS.omoriPriorityPool,undefined);
   assert.equal(h.context.PMJS.omoriReflectionSprites,h.diagnostics);
 });
+
+test('guest transform selection checks both map owners, live methods and source validity', () => {
+  class Spriteset_Map { updateTransform() {} }
+  class Scene_Map {
+    constructor() { this._spriteset = new Spriteset_Map(); }
+    updateTransform() {}
+  }
+  const mods = { valid: true };
+  let guard;
+  const context = loadPmjsRuntime({
+    Scene_Map, Spriteset_Map,
+    pmjsPixiRenderPreflight: { registerGuestMapTransforms(accept) { guard = accept; } },
+    PMJS: {
+      omori: { sourceIdentity: () => ({ reviewed: true, mods }) },
+      plugins: {},
+      optimizations: { register() {}, isEnabled: () => true, refuse() {} },
+      phases: { on(_phase, _id, install) { install(); } }
+    }
+  }, []);
+  runModule(context, 'patches/omori/tiled-sprites.js');
+  const scene = new Scene_Map();
+  assert.equal(guard(scene), true);
+  assert.equal(guard({ _spriteset: scene._spriteset }), false);
+  scene._spriteset.updateTransform = function() {};
+  assert.equal(guard(scene), false);
+  delete scene._spriteset.updateTransform;
+  mods.valid = false;
+  assert.equal(guard(scene), false);
+});

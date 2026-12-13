@@ -195,7 +195,7 @@
           prepare, function(instance) { return PIXI.Container.prototype.updateTransform === containerUpdateTransform &&
             methodsEligible(instance) && names.every(function(name) {
             return prototype[name] === effective[name];
-          }); });
+          }); }, true);
       }
       prototype._pmjsIndexedPaintLoops = true;
       prototype._pmjsIndexedAnimation = animation;

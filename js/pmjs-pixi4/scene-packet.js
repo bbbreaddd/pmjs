@@ -1003,8 +1003,10 @@ function renderNativeStage(stage, rootTransform, filterResolution, roundPixels,
   var renderHitsBefore = nativeRenderHitCount();
   try {
     if (NativeHost.scene) {
-      var plan = !skipUpdateTransform && !localTransforms && options.worldState !== 'pixi' &&
-        pmjsPixiRenderPreflight.transformPlan(stage);
+      var guestMapTransforms = !skipUpdateTransform && !options.worldState &&
+        pmjsPixiRenderPreflight.usesGuestMapTransforms(stage);
+      var plan = !skipUpdateTransform && !localTransforms && !guestMapTransforms &&
+        options.worldState !== 'pixi' && pmjsPixiRenderPreflight.transformPlan(stage);
       nativeSceneUsePixiWorldState = !!skipUpdateTransform || !localTransforms &&
         (!!plan || options.worldState === 'pixi' || typeof stage.updateTransform === 'function');
       nativeSceneTransformsPrepared = nativeSceneUsePixiWorldState;
@@ -1028,6 +1030,8 @@ function renderNativeStage(stage, rootTransform, filterResolution, roundPixels,
       state.renders++;
       state.worldState = localTransforms ? 'local' : nativeSceneUsePixiWorldState ? 'pixi' : 'native';
       state.skipUpdateTransform = !!skipUpdateTransform;
+      state.transformTraversal = skipUpdateTransform ? 'prepared' : localTransforms ? 'local' :
+        plan ? 'plan' : guestMapTransforms ? 'guest-map' : 'guest';
     }
   } catch (error) {
     renderNativeStage._ready = false;

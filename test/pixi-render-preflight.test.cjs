@@ -245,3 +245,35 @@ test('reviewed Pixi transforms admit both line endings and reject changed bodies
     }
   }
 });
+
+test('a cached producer follows changes to either prototype link even with identical render functions', () => {
+  class Container {}
+  Container.prototype.renderWebGL = function() {};
+  Container.prototype._renderWebGL = function() {};
+  class WindowLayer extends Container {}
+  class Intermediate extends Container {}
+  class Derived extends Intermediate {}
+  let inheritedLookups = 0;
+  class ObservedWeakMap extends WeakMap {
+    get(key) {
+      if (key === Intermediate.prototype || key === Container.prototype) inheritedLookups++;
+      return super.get(key);
+    }
+  }
+  const sandbox = { PIXI: { Container }, WindowLayer, WeakMap: ObservedWeakMap };
+  vm.runInNewContext(source, sandbox);
+  const { producer, unsupportedMethod } = sandbox.pmjsPixiRenderPreflight;
+  const node = new Derived();
+  const backing = producer(node);
+  assert.equal(backing.filterAccess, 'backing');
+  assert.equal(inheritedLookups, 2);
+  assert.equal(producer(node), backing);
+  assert.equal(inheritedLookups, 2);
+  Object.setPrototypeOf(Intermediate.prototype, WindowLayer.prototype);
+  const publicFilters = producer(node);
+  assert.equal(publicFilters.filterAccess, 'public');
+  assert.equal(publicFilters.renderWebGL, backing.renderWebGL);
+  assert.equal(unsupportedMethod(node), null);
+  Object.setPrototypeOf(Derived.prototype, Container.prototype);
+  assert.equal(producer(node), backing);
+});

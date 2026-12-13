@@ -9,9 +9,22 @@
   policies.forEach(function(policy) {
     PMJS.optimizations.register({ id: policy.id, owner: 'pmjs-omori', fallback: policy.fallback });
   });
+  var guestTransforms = 'omori.guest-map-transforms';
+  PMJS.optimizations.register({ id: guestTransforms, owner: 'pmjs-omori', fallback: 'ordinary transform planning' });
   PMJS.phases.on('beforeBoot', 'omori.tiled-sprites', function() {
     var identity;
     try { identity = PMJS.omori.sourceIdentity(); } catch (_) {}
+    if (PMJS.optimizations.isEnabled(guestTransforms) && identity && identity.reviewed &&
+        typeof Scene_Map === 'function' && typeof Spriteset_Map === 'function') {
+      var sceneTransform = Scene_Map.prototype.updateTransform;
+      var spritesetTransform = Spriteset_Map.prototype.updateTransform;
+      pmjsPixiRenderPreflight.registerGuestMapTransforms(function(stage) {
+        var spriteset = stage._spriteset;
+        return stage.constructor === Scene_Map && stage.updateTransform === sceneTransform &&
+          spriteset && spriteset.constructor === Spriteset_Map && spriteset.updateTransform === spritesetTransform &&
+          PMJS.optimizations.isEnabled(guestTransforms) && !(identity.mods && !identity.mods.valid);
+      });
+    }
     policies.forEach(function(policy) {
       if (!PMJS.optimizations.isEnabled(policy.id)) return;
       if (!identity || !identity.reviewed) {
