@@ -295,6 +295,58 @@ test('private reached constructor qualifies before guest resource loading', () =
   assert.notEqual(Guest.prototype._paintAllTiles, original._paintAllTiles);
 });
 
+test('qualified batch loading runs after tilemap activation and before refresh', () => {
+  const { context, Guest } = fixture({ privateConstructor: true });
+  const prototype = context.Spriteset_Map.prototype;
+  const bitmaps = [], calls = [], tilesets = [{ image: 'A.png' }, { image: 'B.png' }];
+  context.$gameMap = { isTiledMap: () => true, tiledData: { tilesets } };
+  context.PMJS.maps.loadParserTilesets = function(names, target) {
+    assert.equal(context.PMJS.maps.tiledContract(), true);
+    assert.deepEqual(names, ['A.png', 'B.png']);
+    assert.equal(target, bitmaps);
+    calls.push('load');
+  };
+  const id = 'test.yed-tileset-batch';
+  context.PMJS.optimizations.register({ id, owner: 'test', fallback: 'guest load' });
+  context.PMJS.plugins.enableYedTilesetBatch(id, prototype.loadTileset.toString());
+  context.PMJS.methods.install();
+  const spriteset = new context.Spriteset_Map();
+  spriteset._tilemap = new Guest();
+  spriteset._tilemap.bitmaps = bitmaps;
+  spriteset._tilemap.refreshTileset = () => calls.push('refresh');
+  spriteset.loadTileset();
+  assert.deepEqual(calls, ['load', 'refresh']);
+  assert.equal(spriteset._tileset, tilesets);
+  assert.equal(spriteset.loaded, undefined);
+
+  spriteset._tileset = undefined;
+  context.PMJS.maps.loadParserTilesets = () => { throw new Error('load failed'); };
+  assert.throws(() => spriteset.loadTileset(), /load failed/);
+  assert.deepEqual(calls, ['load', 'refresh']);
+  assert.equal(spriteset._tileset, undefined);
+
+  context.$gameMap.isTiledMap = () => false;
+  spriteset.loadTileset();
+  assert.equal(spriteset.loaded, true);
+});
+
+test('disabled and unrecognized tileset batches retain guest loading', () => {
+  const id = 'test.yed-tileset-batch';
+  for (const disabled of [[], [id]]) {
+    const { context, Guest } = fixture({ privateConstructor: true, disabled });
+    context.$gameMap = { isTiledMap: () => true };
+    context.PMJS.maps.loadParserTilesets = () => assert.fail('unexpected batch');
+    context.PMJS.optimizations.register({ id, owner: 'test', fallback: 'guest load' });
+    const original = context.Spriteset_Map.prototype.loadTileset;
+    context.PMJS.plugins.enableYedTilesetBatch(id, disabled.length ? original.toString() : 'wrong source');
+    context.PMJS.methods.install();
+    const spriteset = new context.Spriteset_Map();
+    spriteset._tilemap = new Guest();
+    spriteset.loadTileset();
+    assert.equal(spriteset.loaded, true);
+  }
+});
+
 test('unknown private constructors reach guest loading after policy finalization', () => {
   const { context, Guest, original } = fixture({ privateConstructor: true, unknown: '_paintTile' });
   context.$gameMap = { isTiledMap() { return true; } };

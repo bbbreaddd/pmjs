@@ -519,17 +519,37 @@
     }
   });
 
+  var tilesetBatch;
+  PMJS.plugins.enableYedTilesetBatch = function(id, source) {
+    tilesetBatch = { id: id, source: source };
+  };
+
   PMJS.methods.wrap({
     key: 'Spriteset_Map.loadTileset', id: 'pmjs.yed-map-contract',
     getTarget: function() { return typeof Spriteset_Map === 'function' ? Spriteset_Map.prototype : null; },
     method: 'loadTileset',
-    wrap: function(guest) { return function() {
-      if (this._tilemap && typeof $gameMap !== 'undefined' &&
-          typeof $gameMap.isTiledMap === 'function' && $gameMap.isTiledMap()) {
-        activate(this._tilemap.constructor);
+    wrap: function(guest) {
+      var batch = tilesetBatch && PMJS.optimizations.isEnabled(tilesetBatch.id);
+      if (batch && (!PMJS.maps || !PMJS.maps.loadParserTilesets ||
+          !PMJS.methods.matchesSource(guest, tilesetBatch.source))) {
+        PMJS.optimizations.refuse(tilesetBatch.id, 'unrecognized tileset loader');
+        batch = false;
       }
-      return guest.apply(this, arguments);
-    }; }
+      return function() {
+        if (this._tilemap && typeof $gameMap !== 'undefined' &&
+            typeof $gameMap.isTiledMap === 'function' && $gameMap.isTiledMap()) {
+          activate(this._tilemap.constructor);
+          if (batch) {
+            var tilesets = $gameMap.tiledData.tilesets;
+            PMJS.maps.loadParserTilesets(tilesets.map(function(set) { return set.image; }), this._tilemap.bitmaps);
+            this._tilemap.refreshTileset();
+            this._tileset = tilesets;
+            return;
+          }
+        }
+        return guest.apply(this, arguments);
+      };
+    }
   });
   PMJS.plugins.onLoaded('YED_Tiled', 'pmjs.adapter.yed-tiled', function() {
     PMJS.phases.on('afterGuestPlugins', 'pmjs.adapter.yed-tiled', function() {

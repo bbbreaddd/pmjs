@@ -2,7 +2,8 @@
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../../../patches/omori/autorun-index.js'), 'utf8');
-function fixture({ enabled = true, recognized = true, unreadable = false, modSources = null, plugins = [],
+const sourceContract = fs.readFileSync(path.join(__dirname, '../../../patches/omori/source-contract.js'), 'utf8');
+function fixture({ enabled = true, recognized = true, unreadable = false, primed = false, modSources = null, plugins = [],
   digest = '84d5cde4540aa73b02d9e60fbaf636d229cc8957f9b9b28c0f00ece295591369' } = {}) {
   function Game_Map() {}
   const original = Game_Map.prototype.setupAutorunCommonEvent = () => 'fallback';
@@ -16,7 +17,10 @@ function fixture({ enabled = true, recognized = true, unreadable = false, modSou
     PMJS: { omori: { modSourceIdentity: () => modSources }, methods: { matchesSource: () => recognized },
       optimizations: { register() {}, isEnabled: () => enabled, refuse(_id, reason) { refused.push(reason); }, reportFallback() {} },
       phases: { on(_phase, _id, callback) { install = callback; } } } };
-  vm.runInNewContext(source, context); install();
+  vm.createContext(context);
+  vm.runInContext(sourceContract, context);
+  if (primed) context.PMJS.omori.sourceIdentity();
+  vm.runInContext(source, context); install();
   const map = new Game_Map(); map._interpreter = { setup(list) { selected.push(list); } };
   return { context, switches, selected, refused, map, original, hashInputs };
 }
@@ -24,12 +28,14 @@ function event(id, trigger = 1) { return { trigger, switchId: id, list: ['event'
 test('CEP graphs hash stable plugin identities and the qualified hook sources', () => {
   for (const digest of ['49967111be0f44acf26094e21c3d23bd675a531e42b1b753f3bbaad4ce4b6e47',
     '5957dd220f5c03fae866667f2d804b0ba739a60e2570950777e02c915c7ad9e3']) {
-    const { map, original, hashInputs } = fixture({ digest, plugins: [{name:'random',status:true}],
+    const { map, original, hashInputs } = fixture({ digest, primed: true, plugins: [{name:'random',status:true}],
       modSources: {digest:'hooks',pluginNames:{random:'@oneloader/0'},valid:true} });
     assert.notEqual(map.setupAutorunCommonEvent, original);
     assert.ok(hashInputs.includes('@oneloader/0\0'));
     assert.ok(!hashInputs.includes('random\0'));
     assert.ok(hashInputs.includes('\0modloader\0hooks'));
+    assert.equal(hashInputs.filter(value => value === '\0modloader\0hooks').length, 1);
+    assert.equal(map.setupAutorunCommonEvent(), false);
   }
 });
 test('changed execution hooks return to the original selector before using cached membership', () => {

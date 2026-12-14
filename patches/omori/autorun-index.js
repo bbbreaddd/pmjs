@@ -12,19 +12,9 @@
     }
     var modSources;
     try {
-      var hash = __pmjsBuiltinRequire('node:crypto').createHash('sha256');
-      var Buffer = __pmjsBuiltinRequire('node:buffer').Buffer;
-      modSources = PMJS.omori && PMJS.omori.modSourceIdentity ? PMJS.omori.modSourceIdentity() : null;
-      function source(file) {
-        return Buffer.from(readGameBytes(file)).toString('utf8').replace(/\r\n/g, '\n');
-      }
-      hash.update(source('js/plugins.js'));
-      $plugins.forEach(function(plugin) {
-        if (plugin.status) hash.update((modSources && modSources.pluginNames[plugin.name] || plugin.name) + '\0')
-          .update(source('js/plugins/' + plugin.name + '.js'));
-      });
-      if (modSources) hash.update('\0modloader\0' + modSources.digest);
-      var digest = hash.digest('hex');
+      var identity = PMJS.omori.sourceIdentity();
+      var digest = identity.digest;
+      modSources = identity.mods;
       if (![
         '4ba742bff415f762939fc1aa61d93ed3a95de7fe2764de19e6a93cbf82fed489',
         '48c9f0905ec88a61d0650a12135dfaad95b5757315362f29a381eaf7c33e7d0a',

@@ -1,5 +1,11 @@
 'use strict';
 (function() {
+  var tilesetLoading = 'omori.tileset-loading';
+  PMJS.optimizations.register({ id: tilesetLoading, owner: 'pmjs-omori', fallback: 'ordinary tileset loading' });
+  if (PMJS.plugins && PMJS.plugins.enableYedTilesetBatch) {
+    PMJS.plugins.enableYedTilesetBatch(tilesetLoading,
+      'c781bcae7395f63ce89a5a5014c90fad8349449230db93bfbb092224fdafee33');
+  }
   var policies = [
     { id: 'omori.priority-pool', fallback: 'eager priority sprite pool',
       owner: function() { return PMJS.yedPriorityUpdates; }, diagnostics: 'omoriPriorityPool' },
