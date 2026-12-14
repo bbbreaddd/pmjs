@@ -114,6 +114,8 @@ inline void mixVoiceInto(VoiceMixState& voice, float* output, int frames,
     } else if (voice.samples.size() < 4) {
       if (voice.eof && voice.samples.empty()) { voice.playing = false; break; }
       if (!voice.eof) {
+        if (!voice.automation && voice.absoluteGainEnvelope) advanceGain();
+        if (!voice.playing) break;
         continue;
       }
     }

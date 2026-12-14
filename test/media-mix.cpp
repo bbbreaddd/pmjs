@@ -448,6 +448,30 @@ void testContextAutomation() {
   pmjs::mixVoiceInto(starved, recovery, 1, 1, 4800);
   CHECK(near(recovery[0], 0.28) && starved.positionFrame == 1,
         "recovery uses current context gain and the retained source frame");
+  pmjs::VoiceMixState absolute;
+  absolute.playing = true;
+  absolute.absoluteGainEnvelope = true;
+  absolute.gain = 1;
+  absolute.targetGain = 0;
+  absolute.gainStep = -0.25;
+  float fadeOutput[8]{};
+  pmjs::mixVoiceInto(absolute, fadeOutput, 4, 1);
+  CHECK(absolute.playing && absolute.positionFrame == 0 && near(absolute.gain, 0),
+        "absolute fades advance during decoder underruns without advancing source time");
+  absolute.samples.append({1, 1, 1, 1});
+  float fadeRecovery[2]{};
+  pmjs::mixVoiceInto(absolute, fadeRecovery, 1, 1);
+  CHECK(near(fadeRecovery[0], 0) && absolute.positionFrame == 1,
+        "resumed samples use the completed fade");
+
+  pmjs::GainAutomation inactive(1);
+  inactive.schedule(Kind::set, 1, 0, 0);
+  inactive.schedule(Kind::linear, 0, 1, 0);
+  inactive.renderBlock(0, 24000);
+  CHECK(near(inactive.renderBlock(72000, 128).front(), 0),
+        "the first block after an inactive gap applies the elapsed endpoint");
+  CHECK(near(inactive.value(), 0), "the elapsed endpoint remains the current gain");
+
   pmjs::VoiceMixState legacy;
   legacy.playing = true; legacy.samples = {1, 1};
   legacy.gain = 0.1; legacy.targetGain = 0; legacy.gainStep = -0.1; legacy.stopAfterFade = true;

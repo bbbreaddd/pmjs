@@ -60,7 +60,8 @@ class GainAutomation {
     const auto first = std::lower_bound(events_.begin(), events_.end(), time,
       [](const Event& event, double timestamp) { return event.time < timestamp; });
     events_.erase(first, events_.end());
-    invalidate();
+    cursor_ = std::min(cursor_, events_.size());
+    cached_ = false;
     return true;
   }
   // Shared voices reuse each block so automation advances only once.
@@ -123,8 +124,8 @@ class GainAutomation {
   void invalidate() { cached_ = false; cursor_ = 0; }
   void prune(double time) {
     if (events_.empty()) return;
-    // Keep enough history to interpolate active ramps.
-    if (events_.back().time + 192.0 / 48000 < time) {
+    // Apply elapsed endpoints before dropping their history.
+    if (cursor_ == events_.size() && events_.back().time + 192.0 / 48000 < time) {
       events_.clear();
       cursor_ = 0;
       return;
