@@ -101,9 +101,12 @@
       }
       var unsafe = {};
       var admittedEvents = new WeakSet(), terrainRecords = new WeakMap();
+      var eventRecords = new WeakMap();
       var profile, sourceIdentity, revoked = false;
+      var qualifiedActorLookup;
+      var partyMethods = new WeakMap(), partyRecord;
       var dataFiles = new Map(), databaseReviewed;
-      var qualificationStats = { terrainAudits: 0, terrainHits: 0, eventLayouts: 0, eventHits: 0, invalidations: 0, revocations: 0 };
+      var qualificationStats = { methodAudits: 0, methodHits: 0, terrainAudits: 0, terrainHits: 0, eventLayouts: 0, eventHits: 0, eventArrayAudits: 0, eventArrayHits: 0, partyAudits: 0, partyHits: 0, invalidations: 0, revocations: 0 };
       function lifecycleEnabled() {
         if (revoked) return false;
         if (profile === undefined) {
@@ -157,7 +160,10 @@
         invalidateMap: invalidateMap,
         revoke: function() {
           if (profile) { revoked = true; qualificationStats.revocations++; }
+          qualifiedActorLookup = undefined;
+          partyMethods = new WeakMap(); partyRecord = undefined;
           admittedEvents = new WeakSet(); terrainRecords = new WeakMap();
+          eventRecords = new WeakMap();
         },
         validate: function(mover, map, limit) { return PMJS.mv.pathfinding.isPureSearch(mover, map, limit, true); }
       };
@@ -187,24 +193,43 @@
         }
         return unsafe;
       }
-      function known(object, names) {
-        return object && names.every(function(name) { return sets.get(name).has(method(object, name)); });
+      function partyMethod(object, name) {
+        if (!object || isProxy(object)) return unsafe;
+        if (hasOwn(object, name)) return lookupGetter.call(object, name) === undefined ? object[name] : unsafe;
+        var prototype = Object.getPrototypeOf(object);
+        if (!prototype || isProxy(prototype)) return unsafe;
+        var methods = partyMethods.get(prototype);
+        if (!methods) {
+          methods = new Map();
+          partyMethods.set(prototype, methods);
+        }
+        if (!methods.has(name)) {
+          var current = method(prototype, name);
+          if (current === unsafe) return unsafe;
+          methods.set(name, current);
+        }
+        return methods.get(name);
       }
-      function array(value) {
+      function known(object, names, lookup) {
+        lookup = lookup || method;
+        return object && names.every(function(name) { return sets.get(name).has(lookup(object, name)); });
+      }
+      function array(value, lookup) {
+        lookup = lookup || method;
         return Array.isArray(value) && !isProxy(value) && Object.getPrototypeOf(value) === Array.prototype &&
-          method(value, 'constructor') === Array && method(value, 'filter') === filter && method(value, 'map') === mapArray &&
-          method(value, 'slice') === slice && method(value, 'some') === some && method(value, 'contains') === contains && method(value, 'indexOf') === indexOf;
+          lookup(value, 'constructor') === Array && lookup(value, 'filter') === filter && lookup(value, 'map') === mapArray &&
+          lookup(value, 'slice') === slice && lookup(value, 'some') === some && lookup(value, 'contains') === contains && lookup(value, 'indexOf') === indexOf;
       }
-      function primitives(value) {
-        if (!array(value)) return false;
+      function primitives(value, lookup) {
+        if (!array(value, lookup)) return false;
         for (var i = 0; i < value.length; i++) {
           var item = field(value, i);
           if (item !== undefined && typeof item !== 'number' && typeof item !== 'boolean') return false;
         }
         return true;
       }
-      function character(value) {
-        if (!known(value, ['pos', 'posNt', 'isThrough']) ||
+      function character(value, lookup) {
+        if (!known(value, ['pos', 'posNt', 'isThrough'], lookup) ||
             !Number.isFinite(field(value, '_x')) || !Number.isFinite(field(value, '_y')) ||
             typeof field(value, '_through') !== 'boolean') return false;
         for (var axis = 0; axis < 2; axis++) {
@@ -215,21 +240,47 @@
           var extent = field(value, name);
           if (extent !== undefined && !Number.isFinite(extent)) return false;
         }
-        return field(value, '_addedHitboxUp') === undefined || known(value, ['isWithinHitboxes']);
+        return field(value, '_addedHitboxUp') === undefined || known(value, ['isWithinHitboxes'], lookup);
       }
-      function eventFields(events, admitted) {
+      function liveEventFields(event, extents) {
+        if (!Number.isFinite(event._x) || !Number.isFinite(event._y) || typeof event._through !== 'boolean' ||
+            !Number.isFinite(event._priorityType)) return false;
+        for (var e = 0; e < extents.length; e++) {
+          var extent = event[extents[e]];
+          if (extent !== undefined && !Number.isFinite(extent)) return false;
+        }
+        return true;
+      }
+      function eventFields(events, admitted, revision) {
         var prototype = Game_Event.prototype;
         var names = ['pos', 'posNt', 'isThrough', 'isNormalPriority', 'isWithinHitboxes'];
+        var extents = ['_addedHitboxUp', '_addedHitboxDown', '_addedHitboxLeft', '_addedHitboxRight'];
         if (!known(prototype, names) || method(prototype, 'pos') !== eventPosition ||
             (descriptor(prototype, 'x') || {}).get !== positionGetters[0] ||
             (descriptor(prototype, 'y') || {}).get !== positionGetters[1]) return false;
+        var entries;
+        if (revision !== undefined) {
+          var record = eventRecords.get(events);
+          if (record && record.revision === revision && record.length === events.length) {
+            entries = record.entries;
+            for (var index = 0; index < entries.length; index++) {
+              if (!liveEventFields(entries[index], extents)) return false;
+            }
+            qualificationStats.eventArrayHits++;
+            qualificationStats.eventHits += entries.length;
+            return true;
+          }
+          entries = [];
+        }
         for (var i = 0; i < events.length; i++) {
           if (!hasOwn(events, i)) {
             if (i in events) return false;
             continue;
           }
-          var event = field(events, i);
+          if (lookupGetter.call(events, i) !== undefined) return false;
+          var event = events[i];
           if (!event) continue;
+          if (entries) entries.push(event);
           if (isProxy(event) || Object.getPrototypeOf(event) !== prototype || hasOwn(event, 'x') || hasOwn(event, 'y')) return false;
           for (var n = 0; n < names.length; n++) {
             if (!hasOwn(event, names[n])) continue;
@@ -237,58 +288,122 @@
             if (names[n] === 'pos' ? current !== eventPosition : !sets.get(names[n]).has(current)) return false;
           }
           if (admitted && admitted.has(event)) {
-            if (!Number.isFinite(event._x) || !Number.isFinite(event._y) || typeof event._through !== 'boolean' ||
-                !Number.isFinite(event._priorityType)) return false;
-            for (var extentName of ['_addedHitboxUp', '_addedHitboxDown', '_addedHitboxLeft', '_addedHitboxRight']) {
-              var currentExtent = event[extentName];
-              if (currentExtent !== undefined && !Number.isFinite(currentExtent)) return false;
-            }
+            if (!liveEventFields(event, extents)) return false;
             qualificationStats.eventHits++;
             continue;
           }
           if (!Number.isFinite(field(event, '_x')) || !Number.isFinite(field(event, '_y')) ||
               typeof field(event, '_through') !== 'boolean' || !Number.isFinite(field(event, '_priorityType'))) return false;
-          for (var name of ['_addedHitboxUp', '_addedHitboxDown', '_addedHitboxLeft', '_addedHitboxRight']) {
-            var extent = field(event, name);
+          for (var e = 0; e < extents.length; e++) {
+            var extent = field(event, extents[e]);
             if (extent !== undefined && !Number.isFinite(extent)) return false;
           }
           if (admitted) { admitted.add(event); qualificationStats.eventLayouts++; }
         }
+        if (entries) {
+          eventRecords.set(events, { revision: revision, length: events.length, entries: entries });
+          qualificationStats.eventArrayAudits++;
+        }
         return true;
       }
-      function followersReady(player, actorLookup) {
+      function followersReady(player, actorLookup, lookup, record) {
         var followers = field(player, '_followers'), data = field(followers, '_data');
-        if (!known(player, ['followers', 'isCollided']) || !known(followers, ['isSomeoneCollided', 'visibleFollowers', 'isVisible']) ||
-            typeof field(followers, '_visible') !== 'boolean' || !array(data)) return false;
+        if (!known(player, ['followers', 'isCollided'], lookup) || !known(followers, ['isSomeoneCollided', 'visibleFollowers', 'isVisible'], lookup) ||
+            typeof field(followers, '_visible') !== 'boolean' || !array(data, lookup)) return false;
+        var members = record && [];
         for (var i = 0; i < data.length; i++) {
           var follower = field(data, i);
-          if (!character(follower) || method(follower, 'actor') !== actorLookup || !known(follower, ['isVisible']) ||
+          if (!character(follower, lookup) || lookup(follower, 'actor') !== actorLookup || !known(follower, ['isVisible'], lookup) ||
               !Number.isInteger(field(follower, '_memberIndex')) || field(follower, '_graphicsData') === unsafe) return false;
+          if (members) members.push(follower);
         }
         var party = globalThis.$gameParty, actors = globalThis.$gameActors, switches = globalThis.$gameSwitches;
-        if (!known(party, ['allMembers', 'battleMembers', 'maxBattleMembers', 'isInFaraway']) ||
-            !known(actors, ['actor']) || !known(switches, ['value'])) return false;
+        if (!known(party, ['allMembers', 'battleMembers', 'maxBattleMembers', 'isInFaraway'], lookup) ||
+            !known(actors, ['actor'], lookup) || !known(switches, ['value'], lookup)) return false;
         var ids = field(party, '_actors'), actorData = field(actors, '_data'), switchData = field(switches, '_data');
-        if (!primitives(ids) || !array(actorData) || !array(switchData) || !array($dataActors) || field(switchData, 7) === unsafe) return false;
+        if (!primitives(ids, lookup) || !array(actorData, lookup) || !array(switchData, lookup) || !array($dataActors, lookup) || field(switchData, 7) === unsafe) return false;
+        var bindings = record && [];
+        var faraway = field(switchData, 7);
         function ready(id) {
           var actor = field(actorData, id), definition = field($dataActors, id);
-          return definition && definition !== unsafe && known(actor, ['isAppeared', 'isHidden']) &&
+          if (bindings) bindings.push({ id: id, actor: actor, definition: definition, replacement: field(actor, '_farawayActorId') });
+          return definition && definition !== unsafe && known(actor, ['isAppeared', 'isHidden'], lookup) &&
             typeof field(actor, '_hidden') === 'boolean' && field(actor, '_farawayActorId') !== unsafe;
         }
         for (var i = 0; i < ids.length; i++) {
           if (!Number.isInteger(ids[i]) || !ready(ids[i])) return false;
           var replacement = field(actorData[ids[i]], '_farawayActorId');
-          if (field(switchData, 7) && replacement && (!Number.isInteger(replacement) || !ready(replacement))) return false;
+          if (faraway && replacement && (!Number.isInteger(replacement) || !ready(replacement))) return false;
+        }
+        if (record) {
+          record.player = player;
+          record.followers = followers;
+          record.data = data;
+          record.members = members;
+          record.party = party;
+          record.ids = ids;
+          record.actorIds = ids.slice();
+          record.actors = actors;
+          record.actorData = actorData;
+          record.definitions = $dataActors;
+          record.switches = switches;
+          record.switchData = switchData;
+          record.faraway = faraway;
+          record.bindings = bindings;
+        }
+        return true;
+      }
+      function livePartyCharacter(character) {
+        if (!Number.isFinite(character._x) || !Number.isFinite(character._y) ||
+            typeof character._through !== 'boolean') return false;
+        return character._addedHitboxUp === undefined &&
+          (character._addedHitboxDown === undefined || Number.isFinite(character._addedHitboxDown)) &&
+          (character._addedHitboxLeft === undefined || Number.isFinite(character._addedHitboxLeft)) &&
+          (character._addedHitboxRight === undefined || Number.isFinite(character._addedHitboxRight));
+      }
+      function partyRecordReady(record, player) {
+        if (record.player !== player || player._followers !== record.followers ||
+            record.followers._data !== record.data || typeof record.followers._visible !== 'boolean' ||
+            record.data.length !== record.members.length || !livePartyCharacter(player) ||
+            globalThis.$gameParty !== record.party || record.party._actors !== record.ids ||
+            record.ids.length !== record.actorIds.length ||
+            globalThis.$gameActors !== record.actors || record.actors._data !== record.actorData ||
+            $dataActors !== record.definitions || globalThis.$gameSwitches !== record.switches ||
+            record.switches._data !== record.switchData || record.switchData[7] !== record.faraway) return false;
+        for (var i = 0; i < record.members.length; i++) {
+          var follower = record.members[i];
+          if (record.data[i] !== follower || !Number.isInteger(follower._memberIndex) ||
+              !livePartyCharacter(follower)) return false;
+        }
+        for (var i = 0; i < record.actorIds.length; i++) {
+          if (record.ids[i] !== record.actorIds[i]) return false;
+        }
+        for (var i = 0; i < record.bindings.length; i++) {
+          var binding = record.bindings[i];
+          if (record.actorData[binding.id] !== binding.actor || record.definitions[binding.id] !== binding.definition ||
+              typeof binding.actor._hidden !== 'boolean' || binding.actor._farawayActorId !== binding.replacement) return false;
+        }
+        return true;
+      }
+      function partyReady(player, actorLookup, lifetime) {
+        if (lifetime && partyRecord && partyRecordReady(partyRecord, player)) {
+          qualificationStats.partyHits++;
+          return true;
+        }
+        var lookup = lifetime ? partyMethod : method;
+        var record = lifetime ? {} : null;
+        if (!character(player, lookup) || !followersReady(player, actorLookup, lookup, record)) return false;
+        if (record) {
+          partyRecord = record;
+          qualificationStats.partyAudits++;
         }
         return true;
       }
       function reject(reason) { PMJS.optimizations.reportFallback(id, reason); return false; }
-      PMJS.mv.pathfinding.isPureSearch = function(mover, gameMap, limit, forceFull) {
-        var followerPrototype = Game_Follower.prototype;
-        var actorLookup = method(followerPrototype, 'actor');
+      function queryMethodsReady(followerPrototype, actorLookup) {
         var followerOptimization = PMJS.omoriFollowerActor;
-        if (!PMJS.optimizations.isEnabled(id) || !Number.isInteger(limit) || limit > 64 ||
-            parseInt !== parse || Array.prototype.filter !== filter || Array.prototype.map !== mapArray ||
+        qualificationStats.methodAudits++;
+        return !(parseInt !== parse || Array.prototype.filter !== filter || Array.prototype.map !== mapArray ||
             Array.prototype.slice !== slice || Array.prototype.some !== some ||
             Array.prototype.contains !== contains || Array.prototype.indexOf !== indexOf ||
             (Object.getOwnPropertyDescriptor(Array, Symbol.species) || {}).get !== species || String.prototype.toLowerCase !== lowerCase ||
@@ -299,7 +414,25 @@
               var current = method(row[0], row[1]);
               return current !== row[2] && !(row[0] === followerPrototype && row[1] === 'actor' &&
                 followerOptimization && followerOptimization.matchesActorLookup(row[2], current));
-            })) return reject('query-method-changed');
+            }));
+      }
+      PMJS.mv.pathfinding.isPureSearch = function(mover, gameMap, limit, forceFull) {
+        if (!PMJS.optimizations.isEnabled(id) || !Number.isInteger(limit) || limit > 64)
+          return reject('query-method-changed');
+        var followerPrototype = Game_Follower.prototype;
+        var actorLookup = method(followerPrototype, 'actor');
+        var lifetime = !forceFull && lifecycleEnabled() && dataReviewed(gameMap);
+        if (lifetime && qualifiedActorLookup !== undefined && qualifiedActorLookup === actorLookup) {
+          qualificationStats.methodHits++;
+        } else {
+          if (!queryMethodsReady(followerPrototype, actorLookup)) return reject('query-method-changed');
+          if (lifetime) {
+            if (qualifiedActorLookup !== actorLookup) {
+              partyMethods = new WeakMap(); partyRecord = undefined;
+            }
+            qualifiedActorLookup = actorLookup;
+          }
+        }
         if (method(mover, 'isCollidedWithCharacters') !== eventCollision || !known(mover, ['canPass', 'isThrough', 'isDebugThrough', 'isNormalPriority', 'isMapPassable',
             'isPlayer', 'isEvent', 'isEventRegionForbid', 'isPlayerRegionForbid', 'isEventRegionAllow',
             'isPlayerRegionAllow', 'getRegionId', 'reverseDir',
@@ -328,9 +461,11 @@
         if (!Number.isInteger(field(tileData, 'width')) || !Number.isInteger(field(tileData, 'height')) ||
             !Number.isInteger(level) || !Number.isInteger(field(gameMap, '_mapId'))) return reject('map-data');
         var events = field(gameMap, '_events'), vehicles = field(gameMap, '_vehicles');
-        if (isProxy(events) || !array(events) || !array(vehicles) || !character($gamePlayer) || !followersReady($gamePlayer, actorLookup)) return reject('party-or-collections');
-        var lifetime = !forceFull && lifecycleEnabled() && dataReviewed(gameMap);
-        if (!eventFields(events, lifetime ? admittedEvents : null)) return reject('event-fields');
+        if (isProxy(events) || !array(events) || !array(vehicles) ||
+            !partyReady($gamePlayer, actorLookup, lifetime)) return reject('party-or-collections');
+        var eventStorage = lifetime && PMJS.omoriEventArray;
+        var revision = eventStorage ? eventStorage.layoutRevision(events) : undefined;
+        if (!eventFields(events, lifetime ? admittedEvents : null, revision)) return reject('event-fields');
         for (var i = 0; i < 2; i++) {
           var vehicle = field(vehicles, i);
           if (!character(vehicle) || !Number.isInteger(field(vehicle, '_mapId'))) return reject('vehicle-fields');

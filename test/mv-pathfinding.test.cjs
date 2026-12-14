@@ -46,6 +46,21 @@ test('looping geometry and replacement maps use current geometry',()=>{
   h.realm.$gameMap=Object.assign({},h.map,{loop:false,w:10,blocked:new Set()});
   assert.equal(c.findDirectionTo(6,1),6);
 });
+test('geometry changed by searchLimit is observed during neighbor selection', () => {
+  const { realm, map, character } = fixture();
+  const roundX = map.roundXWithDirection;
+  let calls = 0;
+  character.searchLimit = () => {
+    map.roundXWithDirection = function(x, direction) {
+      calls++;
+      return roundX.call(this, x, direction);
+    };
+    return 3;
+  };
+  realm.PMJS.mv.pathfinding.prepareEventSearch = () => ({ canPass: () => true });
+  assert.equal(character.findDirectionTo(3, 1), 6);
+  assert.ok(calls > 0);
+});
 test('nested and disabled calls use the original; exceptions release the workspace',()=>{
   const h=fixture(),c=h.character,pass=c.passable;let nested=false;
   c.passable=function(x,y,d){if(!nested){nested=true;assert.equal(c.findDirectionTo(4,1),7);}return pass.call(this,x,y,d);};

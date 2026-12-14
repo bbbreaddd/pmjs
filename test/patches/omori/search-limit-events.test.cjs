@@ -6,7 +6,7 @@ const vm = require('node:vm');
 const test = require('node:test');
 const source = fs.readFileSync(require.resolve('../../../patches/omori/search-limit.js'), 'utf8');
 const fields = source.slice(source.indexOf('function field('), source.indexOf('function descriptor('));
-const events = source.slice(source.indexOf('function eventFields('), source.indexOf('function followersReady('));
+const events = source.slice(source.indexOf('function liveEventFields('), source.indexOf('function followersReady('));
 
 function Game_Event() {
   this._x = 0; this._y = 0; this._through = false; this._priorityType = 1;
@@ -16,12 +16,12 @@ Object.defineProperty(Game_Event.prototype, 'x', { get: positionGetters[0] });
 Object.defineProperty(Game_Event.prototype, 'y', { get: positionGetters[1] });
 const names = ['pos', 'posNt', 'isThrough', 'isNormalPriority', 'isWithinHitboxes'];
 for (const name of names) Game_Event.prototype[name] = function() {};
-function check(array, admitted) {
-  const context = vm.createContext({ array, admitted, qualificationStats: {eventHits:0,eventLayouts:0}, Game_Event, eventPosition: Game_Event.prototype.pos, positionGetters, descriptor: Object.getOwnPropertyDescriptor,
+function check(array, admitted, revision, eventRecords) {
+  const context = vm.createContext({ array, admitted, revision, eventRecords, qualificationStats: {eventHits:0,eventLayouts:0,eventArrayHits:0,eventArrayAudits:0}, Game_Event, eventPosition: Game_Event.prototype.pos, positionGetters, descriptor: Object.getOwnPropertyDescriptor,
     known: () => true, method: (object,name) => object[name], hasOwn: Object.hasOwn, lookupGetter: Object.prototype.__lookupGetter__,
     isProxy: require('node:util').types.isProxy,
     sets: new Map(names.map(name => [name, new Set([Game_Event.prototype[name]])])) });
-  return vm.runInContext('var unsafe = {};\n' + fields + '\n' + events + '\neventFields(array, admitted)', context);
+  return vm.runInContext('var unsafe = {};\n' + fields + '\n' + events + '\neventFields(array, admitted, revision)', context);
 }
 
 test('holes are skipped while non-enumerable events and invalid replacements are checked', () => {
@@ -123,4 +123,130 @@ test('admitted events retain live collision fields and still reject changed inst
   event._priorityType = 'invalid'; assert.equal(check(array, admitted), false); event._priorityType = 1;
   event.posNt = function changed() {}; assert.equal(check(array, admitted), false); delete event.posNt;
   array.push({}); assert.equal(check(array, admitted), false);
+});
+
+test('reviewed maps reuse method qualification while other searches recheck it', () => {
+  const start = source.indexOf('PMJS.mv.pathfinding.isPureSearch = function');
+  const end = source.indexOf("if (method(mover, 'isCollidedWithCharacters')", start);
+  const firstActorLookup = function actor() {};
+  let actorLookup = firstActorLookup;
+  let recognizedMethods = true;
+  let revoked = false;
+  let audits = 0;
+  const reviewedMap = {};
+  const pathfinding = {};
+  const qualificationStats = { methodHits: 0 };
+  vm.runInNewContext('var qualifiedActorLookup;\n' + source.slice(start, end) + 'return true; };', {
+    id: 'search-limit',
+    PMJS: { mv: { pathfinding }, optimizations: { isEnabled: () => true } },
+    Game_Follower: function Game_Follower() {},
+    method: () => actorLookup,
+    lifecycleEnabled: () => !revoked,
+    dataReviewed: map => map === reviewedMap,
+    queryMethodsReady: () => { audits++; return recognizedMethods; },
+    qualificationStats,
+    reject: () => false
+  });
+
+  assert.equal(pathfinding.isPureSearch({}, reviewedMap, 15), true);
+  assert.equal(pathfinding.isPureSearch({}, reviewedMap, 15), true);
+  assert.equal(audits, 1);
+  assert.equal(qualificationStats.methodHits, 1);
+
+  recognizedMethods = false;
+  assert.equal(pathfinding.isPureSearch({}, {}, 15), false);
+  assert.equal(pathfinding.isPureSearch({}, reviewedMap, 15, true), false);
+  actorLookup = function changedActor() {};
+  assert.equal(pathfinding.isPureSearch({}, reviewedMap, 15), false);
+  actorLookup = firstActorLookup;
+  revoked = true;
+  assert.equal(pathfinding.isPureSearch({}, reviewedMap, 15), false);
+  assert.equal(audits, 5);
+});
+
+test('reviewed party methods reuse inherited lookups and check instance overrides', () => {
+  const start = source.indexOf('function partyMethod(');
+  const end = source.indexOf('function known(', start);
+  const unsafe = {};
+  let inheritedLookups = 0;
+  const lookup = vm.runInNewContext(
+    'var partyMethods = new WeakMap();\n(' + source.slice(start, end) + ')',
+    {
+      unsafe,
+      hasOwn: Object.hasOwn,
+      isProxy: require('node:util').types.isProxy,
+      lookupGetter: Object.prototype.__lookupGetter__,
+      method(prototype, name) {
+        inheritedLookups++;
+        return prototype[name];
+      }
+    }
+  );
+  function ordinaryActor() {}
+  const prototype = { actor: ordinaryActor };
+  const first = Object.create(prototype), second = Object.create(prototype);
+  assert.equal(lookup(first, 'actor'), ordinaryActor);
+  assert.equal(lookup(second, 'actor'), ordinaryActor);
+  assert.equal(inheritedLookups, 1);
+
+  function replacementActor() {}
+  second.actor = replacementActor;
+  assert.equal(lookup(second, 'actor'), replacementActor);
+  Object.setPrototypeOf(first, { actor: replacementActor });
+  assert.equal(lookup(first, 'actor'), replacementActor);
+  assert.equal(inheritedLookups, 2);
+  Object.defineProperty(second, 'actor', { get() { throw Error('getter executed'); } });
+  assert.equal(lookup(second, 'actor'), unsafe);
+});
+
+test('reviewed event layouts retain live fields and recheck same-length slot writes', () => {
+  const event = new Game_Event();
+  const array = [event];
+  const admitted = new WeakSet(), records = new WeakMap();
+  assert.equal(check(array, admitted, 0, records), true);
+  event._x = 3;
+  assert.equal(check(array, admitted, 0, records), true);
+  event._through = null;
+  assert.equal(check(array, admitted, 0, records), false);
+  event._through = false;
+  array[0] = {};
+  assert.equal(check(array, admitted, 1, records), false);
+  let calls = 0;
+  Object.defineProperty(array, 0, { get() { calls++; return event; } });
+  assert.equal(check(array, admitted, 2, records), false);
+  assert.equal(calls, 0);
+});
+
+test('party readiness checks live values and rejects changed actor selection', () => {
+  const start = source.indexOf('function livePartyCharacter(');
+  const end = source.indexOf('function partyReady(', start);
+  const follower = { _x: 1, _y: 1, _through: false, _memberIndex: 1 };
+  const followers = { _visible: true, _data: [follower] };
+  const player = { _x: 2, _y: 1, _through: false, _followers: followers };
+  const actor = { _hidden: false, _farawayActorId: 2 };
+  const party = { _actors: [1] }, actors = { _data: [null, actor] };
+  const switches = { _data: [] }, definitions = [null, {}];
+  const context = { $gameParty: party, $gameActors: actors, $gameSwitches: switches, $dataActors: definitions };
+  const ready = vm.runInNewContext(source.slice(start, end) + '\npartyRecordReady', context);
+  const record = {
+    player, followers, data: followers._data, members: [follower], party,
+    ids: party._actors, actorIds: [1], actors, actorData: actors._data,
+    definitions, switches, switchData: switches._data, faraway: undefined,
+    bindings: [{ id: 1, actor, definition: definitions[1], replacement: 2 }]
+  };
+
+  follower._x = 4;
+  actor._hidden = true;
+  assert.equal(ready(record, player), true);
+  switches._data[7] = true;
+  assert.equal(ready(record, player), false);
+  delete switches._data[7];
+  actors._data[1] = undefined;
+  assert.equal(ready(record, player), false);
+  actors._data[1] = actor;
+  party._actors[0] = 2;
+  assert.equal(ready(record, player), false);
+  party._actors[0] = 1;
+  follower._addedHitboxUp = 1;
+  assert.equal(ready(record, player), false);
 });

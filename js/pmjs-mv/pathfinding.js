@@ -4,9 +4,11 @@
   var id = 'mv.pathfinding';
   var workspaces = new WeakMap();
   var geometryMethods = null;
+  var geometryNames = ['distance', 'deltaX', 'deltaY', 'isLoopHorizontal', 'isLoopVertical',
+    'roundXWithDirection', 'roundYWithDirection', 'roundX', 'roundY'];
   if (globalThis.Game_Map) {
     geometryMethods = {};
-    ['distance','deltaX','deltaY','isLoopHorizontal','isLoopVertical','roundXWithDirection','roundYWithDirection','roundX','roundY'].forEach(function(name) {
+    geometryNames.forEach(function(name) {
       geometryMethods[name] = Game_Map.prototype[name];
     });
   }
@@ -22,9 +24,17 @@
     roundY: ["237ac8ee961b028e9354f8a4d58a872bbaee56c19980d55005c1833e18843c39", "2b6f8bbb91373b5546dfadca8a37d29c6ffa4515069a2bc73c5f5ea26bc1f4ca"]
   };
   var modulo = Number.prototype.mod;
-  if (!geometryMethods || !Object.keys(geometryMethods).every(function(name) {
+  if (!geometryMethods || !geometryNames.every(function(name) {
     return PMJS.methods.matchesSource(geometryMethods[name], geometrySources[name]);
   }) || !PMJS.methods.matchesSource(modulo, ["8af4e6c0190f098f5e79fb8fdacfeff39552e6248436dda26098db4945dacb9d", "81f33747890eff75e8f1f98ba7409c5560afa9901618aabba34a4e9778680ab5"])) geometryMethods = null;
+  function usesKnownGeometry(map) {
+    if (!geometryMethods) return false;
+    for (var i = 0; i < geometryNames.length; i++) {
+      var name = geometryNames[i];
+      if (map[name] !== geometryMethods[name]) return false;
+    }
+    return true;
+  }
   var ordinaryPassSources = ["c4e5a41faf7d52f73306eec25cb8a82f7bcd4616a628af7a507930b7c569b2f7", "3157b43e6bf024acf6f594c99319d77784c00c263650d4f174e5da5007072167"];
   var hitboxPassSources = ["63d998290245adc33eb6a2ee728f14bc97e1d45a1088822f9caa51b183ed6e98"];
   var ordinaryPass = globalThis.Game_CharacterBase && Game_CharacterBase.prototype.canPass;
@@ -62,8 +72,8 @@
         if (!PMJS.optimizations.isEnabled(id) || !map || !passSupported || this.canPass !== pass ||
             !valid || map.isValid !== valid || this._addedHitboxUp || this._addedHitboxDown ||
             this._addedHitboxLeft || this._addedHitboxRight ||
-            wrappedHitboxes && hitboxes.Game_CharacterBase_canPass !== ordinaryPass || !geometryMethods || Number.prototype.mod !== modulo ||
-            !Object.keys(geometryMethods).every(function(name) { return map[name] === geometryMethods[name]; }) || work && work.busy) {
+            wrappedHitboxes && hitboxes.Game_CharacterBase_canPass !== ordinaryPass || Number.prototype.mod !== modulo ||
+            !usesKnownGeometry(map) || work && work.busy) {
           stats.fallback++;
           return original.apply(this, arguments);
         }
@@ -83,9 +93,7 @@
         stats.accelerated++;
         try {
           var limit = this.searchLimit();
-          var geometry = geometryMethods && Object.keys(geometryMethods).every(function(name) {
-            return map[name] === geometryMethods[name];
-          });
+          var geometry = usesKnownGeometry(map);
           var loopX = geometry && map.isLoopHorizontal(), loopY = geometry && map.isLoopVertical();
           if (this.x === goalX && this.y === goalY) return 0;
           var seen = work.seen, closed = work.closed, open = work.open;

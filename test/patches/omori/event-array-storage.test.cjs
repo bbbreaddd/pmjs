@@ -294,3 +294,29 @@ test('insertion during active iterations preserves visits and length behavior', 
     assert.deepEqual(c.prepared, c.ordinary, mode);
   }
 });
+
+test('writer coverage tracks same-length inserts and refuses replaced writers', () => {
+  const plugin = `
+    var Game_Map = function() {};
+    Game_Map.prototype.spawnEvent = function(spawnId, spawnedEvent) {
+      this._events[spawnId] = spawnedEvent;
+    };
+    Game_Map.prototype.restoreSpawnedEvents = function(i, spawnedEvent) {
+      this._events[i + Yanfly.Param.EventSpawnerID] = spawnedEvent;
+    };`;
+  const { c, transform } = harness(plugin);
+  vm.runInContext(transform(plugin), c);
+  c.Yanfly = { Param: { EventSpawnerID: 2 } };
+  const map = new c.Game_Map();
+  map._events = new Array(4);
+  const storage = c.PMJS.omoriEventArray;
+  assert.equal(storage.layoutRevision(map._events), 0);
+  map.spawnEvent(2, {});
+  assert.equal(map._events.length, 4);
+  assert.equal(storage.layoutRevision(map._events), 1);
+  map.restoreSpawnedEvents(0, {});
+  assert.equal(map._events.length, 4);
+  assert.equal(storage.layoutRevision(map._events), 2);
+  c.Game_Map.prototype.spawnEvent = () => {};
+  assert.equal(storage.layoutRevision(map._events), undefined);
+});

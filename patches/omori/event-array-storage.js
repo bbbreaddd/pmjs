@@ -18,6 +18,9 @@
   var markChecked = Function.prototype.call.bind(WeakSet.prototype.add);
   var growths = 0;
   var rebuilds = 0;
+  var revisions = new WeakMap();
+  var instrumented = false, spawn, restore;
+  var sourceOf = Function.prototype.call.bind(Function.prototype.toString);
   function indexed(name) {
     var number = +name;
     return number >= 0 && number < 4294967295 && isInteger(number) && string(number) === name;
@@ -59,8 +62,24 @@
     rebuilds++;
   }
   PMJS.omoriEventArray = {
+    layoutRevision: function(array) {
+      if (!instrumented || !PMJS.optimizations.isEnabled(id)) return undefined;
+      var prototype = Game_Map.prototype;
+      if (!spawn) {
+        var currentSpawn = prototype.spawnEvent, currentRestore = prototype.restoreSpawnedEvents;
+        if (typeof currentSpawn !== 'function' || typeof currentRestore !== 'function' ||
+            !sourceOf(currentSpawn).includes('PMJS.omoriEventArray.prepare(this._events, spawnId)') ||
+            !sourceOf(currentRestore).includes('PMJS.omoriEventArray.prepare(pmjsEvents, pmjsIndex)')) return undefined;
+        spawn = currentSpawn;
+        restore = currentRestore;
+      }
+      if (prototype.spawnEvent === spawn && prototype.restoreSpawnedEvents === restore)
+        return revisions.get(array) || 0;
+    },
     prepare: function(array, index) {
-      if (!isProxy(array) && isArray(array) && isInteger(index) &&
+      if (isProxy(array) || !isArray(array)) return array;
+      revisions.set(array, (revisions.get(array) || 0) + 1);
+      if (isInteger(index) &&
           index >= array.length && index < 65536 && isExtensible(array) &&
           getOwnPropertyDescriptor(array, 'length').writable) {
         var prototype = getPrototypeOf(array);
@@ -89,6 +108,7 @@
           PMJS.optimizations.refuse(id, 'unrecognized event spawner');
           return source;
         }
+        instrumented = true;
         return source.replace('this._events[spawnId] = spawnedEvent;',
           'PMJS.omoriEventArray.prepare(this._events, spawnId)[spawnId] = spawnedEvent;')
           .replace('this._events[i + Yanfly.Param.EventSpawnerID] = spawnedEvent;',
