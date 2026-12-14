@@ -101,35 +101,52 @@ for (const mz of [false, true]) {
   });
 }
 
+function tilesets(...filenames) {
+ return filenames.map(image => ({ image }));
+}
+
 test('one parser batch validates once and preserves image scopes, target ownership and unused sheets',()=>{
  const f=fixture();let checks=0;f.PMJS.maps.tiledContract=()=>{checks++;return true;};
  f.index[1].sources=['img/tilesets/Used.png'];f.PMJS.images.preparedTileSet='caller';
  const names=['../img/tilesets/Used.png','../img/tilesets/Unused.png','../img/tilesets/Used.png'];
  const tail={retained:true},bitmaps=[null,null,null,tail];
- f.PMJS.maps.loadParserTilesets(names,bitmaps);
+ f.PMJS.maps.loadParserTilesets(tilesets(...names),bitmaps);
  assert.equal(checks,1);assert.equal(f.PMJS.images.preparedTileSet,'caller');
  assert.deepEqual(f.loads.map(x=>x.context),['set-a','','set-a']);assert.equal(bitmaps[0]._pmjsPreparedTileSet,'set-a');
  assert.equal(bitmaps[1]._pmjsPreparedTileSet,undefined);assert.equal(bitmaps[3],tail);
  assert.deepEqual(names,['../img/tilesets/Used.png','../img/tilesets/Unused.png','../img/tilesets/Used.png']);
 });
 test('each new parser batch observes map edits and refuses stale prepared content',()=>{
- const f=fixture(),bitmaps=[];f.PMJS.maps.loadParserTilesets(['Used.png'],bitmaps);
- f.data.layers[0].data[0]=99;f.PMJS.maps.loadParserTilesets(['Used.png'],bitmaps);
+ const f=fixture(),bitmaps=[];f.PMJS.maps.loadParserTilesets(tilesets('Used.png'),bitmaps);
+ f.data.layers[0].data[0]=99;f.PMJS.maps.loadParserTilesets(tilesets('Used.png'),bitmaps);
  assert.equal(f.loads.at(-1).context,'');assert.equal(bitmaps[0]._pmjsPreparedTileSet,undefined);
  assert.equal(f.PMJS.maps.stats.reasons['tiled-content-changed'],1);
 });
 test('parser overrides keep their ordinary per-image callbacks and mutation checks',()=>{
  const f=fixture(),original=f.ImageManager.loadParserTileset;let callbacks=0;
  f.ImageManager.loadParserTileset=function(){if(++callbacks===2)f.data.layers[0].data[0]=99;return original.apply(this,arguments);};
- f.PMJS.maps.loadParserTilesets(['A.png','B.png'],[]);
+ f.PMJS.maps.loadParserTilesets(tilesets('A.png','B.png'),[]);
  assert.equal(callbacks,2);assert.deepEqual(f.loads.map(x=>x.context),['set-a','']);
 });
 test('parser batch exceptions retain earlier results and restore outer preparation scope',()=>{
  const f=fixture({onParserLoad(name){if(name==='Broken.png')throw new Error('decode failed');return {};}});
  const untouched={},bitmaps=[null,untouched];f.PMJS.images.preparedTileSet='caller';
- assert.throws(()=>f.PMJS.maps.loadParserTilesets(['Good.png','Broken.png'],bitmaps),/decode failed/);
+ assert.throws(()=>f.PMJS.maps.loadParserTilesets(tilesets('Good.png','Broken.png'),bitmaps),/decode failed/);
  assert.equal(bitmaps[0]._pmjsPreparedTileSet,'set-a');assert.equal(bitmaps[1],untouched);
  assert.equal(f.PMJS.images.preparedTileSet,'caller');
+});
+
+test('parser batches read each tileset and current loader after the preceding load', () => {
+ const second = { image: 'Before.png' };
+ const f = fixture({ onParserLoad() {
+  second.image = 'After.png';
+  f.ImageManager.loadParserTileset = function(name) { return { name }; };
+  return { first: true };
+ } });
+ const bitmaps = [];
+ f.PMJS.maps.loadParserTilesets([{ image: 'First.png' }, second], bitmaps);
+ assert.equal(bitmaps[0].first, true);
+ assert.deepEqual(bitmaps[1], { name: 'After.png' });
 });
 
 test('empty parser batches do not validate or disturb an existing bitmap array',()=>{
@@ -143,7 +160,7 @@ test('nested parser batches restore the outer image selection after unused-sourc
  f = fixture({onParserLoad(name) {
   if (name === 'Used.png') {
    assert.equal(f.PMJS.images.preparedTileSource, resolved);
-   f.PMJS.maps.loadParserTilesets(['Unused.png'], []);
+   f.PMJS.maps.loadParserTilesets(tilesets('Unused.png'), []);
    assert.equal(f.PMJS.images.preparedTileSet, 'set-a');
    assert.equal(f.PMJS.images.preparedTileSource, resolved);
   } else {
@@ -156,7 +173,7 @@ test('nested parser batches restore the outer image selection after unused-sourc
  f.PMJS.images.preparedTileSet = 'caller';
  f.PMJS.images.preparedTileSource = 'caller.png';
  const bitmaps = [];
- f.PMJS.maps.loadParserTilesets(['Used.png'], bitmaps);
+ f.PMJS.maps.loadParserTilesets(tilesets('Used.png'), bitmaps);
  assert.equal(bitmaps[0]._pmjsPreparedTileSource, resolved);
  assert.deepEqual(f.loads.map(x => x.context), ['set-a', '']);
  assert.equal(f.PMJS.images.preparedTileSet, 'caller');

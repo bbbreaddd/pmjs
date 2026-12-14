@@ -28,7 +28,7 @@ const tone = [[0.5,-0.5,1.5], [-255,255,127.5], [1e100,-1e100,0], [1,0,0]];
 const hues = [-720,-60,-0.5,0.5,59.999999,60,120,180,240,300,360,719.75,1e100];
 let comparisons = 0;
 try {
-  for (const [w,h] of [[1,1],[17,13],[256,256],[640,480]]) {
+  for (const [w,h] of [[1,1],[17,13],[256,256],[256,257],[640,480]]) {
     const pair = contexts.map(c => bitmap(c,w,h));
     if (w === 17) for (const b of pair) {
       b._context.translate(9, -2); b._context.globalAlpha = 0.25;
@@ -38,6 +38,8 @@ try {
     const input = pixels(w,h);
     if (w === 256) for (let alpha=0;alpha<256;alpha++) for (let color=0;color<256;color++)
       input.set([color,255-color,(color*73+alpha)&255,alpha],(alpha*256+color)*4);
+    if (h === 257) for (let alpha=0;alpha<256;alpha++) for (let color=0;color<256;color++)
+      input.set([color,color,color,alpha],(alpha*256+color)*4);
     for (const [name,args] of [...tone.map(a=>['adjustTone',a]), ...hues.map(h=>['rotateHue',[h]])]) {
       for (const b of pair) {
         native.canvas.writePremultipliedPixels(handle(b),0,0,w,h,input);

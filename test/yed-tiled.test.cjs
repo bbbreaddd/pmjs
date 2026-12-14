@@ -300,9 +300,9 @@ test('qualified batch loading runs after tilemap activation and before refresh',
   const prototype = context.Spriteset_Map.prototype;
   const bitmaps = [], calls = [], tilesets = [{ image: 'A.png' }, { image: 'B.png' }];
   context.$gameMap = { isTiledMap: () => true, tiledData: { tilesets } };
-  context.PMJS.maps.loadParserTilesets = function(names, target) {
+  context.PMJS.maps.loadParserTilesets = function(sets, target) {
     assert.equal(context.PMJS.maps.tiledContract(), true);
-    assert.deepEqual(names, ['A.png', 'B.png']);
+    assert.equal(sets, tilesets);
     assert.equal(target, bitmaps);
     calls.push('load');
   };

@@ -530,7 +530,7 @@
     method: 'loadTileset',
     wrap: function(guest) {
       var batch = tilesetBatch && PMJS.optimizations.isEnabled(tilesetBatch.id);
-      if (batch && (!PMJS.maps || !PMJS.maps.loadParserTilesets ||
+      if (batch && (!PMJS.maps || typeof PMJS.maps.loadParserTilesets !== 'function' ||
           !PMJS.methods.matchesSource(guest, tilesetBatch.source))) {
         PMJS.optimizations.refuse(tilesetBatch.id, 'unrecognized tileset loader');
         batch = false;
@@ -541,10 +541,12 @@
           activate(this._tilemap.constructor);
           if (batch) {
             var tilesets = $gameMap.tiledData.tilesets;
-            PMJS.maps.loadParserTilesets(tilesets.map(function(set) { return set.image; }), this._tilemap.bitmaps);
-            this._tilemap.refreshTileset();
-            this._tileset = tilesets;
-            return;
+            if (Array.isArray(tilesets)) {
+              PMJS.maps.loadParserTilesets(tilesets, this._tilemap.bitmaps);
+              this._tilemap.refreshTileset();
+              this._tileset = $gameMap.tiledData.tilesets;
+              return;
+            }
           }
         }
         return guest.apply(this, arguments);

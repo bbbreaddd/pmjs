@@ -43,6 +43,15 @@
     },
     {
       "plugins": [
+        "YEP_X_ExtMesPack1",
+        "YEP_X_ExtMesPack2"
+      ],
+      "modules": [
+        "js/pmjs-plugins/yanfly/extended-message-packs.js"
+      ]
+    },
+    {
+      "plugins": [
         "Olivia_HorrorEffects"
       ],
       "modules": [

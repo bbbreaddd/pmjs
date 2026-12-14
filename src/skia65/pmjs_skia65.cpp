@@ -821,7 +821,8 @@ int pmjs_skia65_bounds(pmjs_skia65_font* font, const char* utf8, size_t utf8Byte
 
 static int draw(pmjs_skia65_font* font, const char* utf8, size_t utf8Bytes,
   const pmjs_skia65_style* style, float x, float baseline, uint8_t* rgba,
-  int width, int height, size_t rowBytes, int originX, int originY, bool bgra) try {
+  int width, int height, size_t rowBytes, int originX, int originY, bool bgra,
+  int* drawnBounds = nullptr) try {
   if (!rgba || rowBytes < static_cast<size_t>(width) * 4 || height <= 0 ||
       rowBytes > SIZE_MAX / static_cast<size_t>(height)) return 0;
   Clock::time_point start;
@@ -832,6 +833,7 @@ static int draw(pmjs_skia65_font* font, const char* utf8, size_t utf8Bytes,
       !std::isfinite(x) || !std::isfinite(baseline)) return 0;
   auto run = layout(font, std::string(utf8, utf8Bytes), *style);
   boundsOf(run, style, x, baseline, width, height, originX, originY, bounds);
+  if (drawnBounds) std::copy_n(bounds, 4, drawnBounds);
   ++counters.draw_calls;
   const int left = bounds[0], top = bounds[1];
   const int croppedWidth = bounds[2] - left, croppedHeight = bounds[3] - top;
@@ -897,6 +899,12 @@ int pmjs_skia65_draw_bgra(pmjs_skia65_font* font, const char* utf8, size_t utf8B
   const pmjs_skia65_style* style, float x, float baseline, uint8_t* bgra,
   int width, int height, size_t rowBytes, int originX, int originY) {
   return draw(font, utf8, utf8Bytes, style, x, baseline, bgra, width, height, rowBytes, originX, originY, true);
+}
+
+int pmjs_skia65_draw_bgra_with_bounds(pmjs_skia65_font* font, const char* utf8, size_t utf8Bytes,
+  const pmjs_skia65_style* style, float x, float baseline, uint8_t* bgra,
+  int width, int height, size_t rowBytes, int bounds[4]) {
+  return draw(font, utf8, utf8Bytes, style, x, baseline, bgra, width, height, rowBytes, 0, 0, true, bounds);
 }
 
 void pmjs_skia65_font_cache_stats(pmjs_skia65_font* font, size_t* bytes, size_t* entries, size_t* metricBytes) {

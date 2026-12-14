@@ -90,18 +90,19 @@
       return bitmap;
     }, source);
   }
-  function loadParserTilesets(filenames, bitmaps) {
-    if (!filenames.length) return;
-    if (ImageManager.loadParserTileset !== parserEntry) {
-      filenames.forEach(function(filename, index) { bitmaps[index] = ImageManager.loadParserTileset(filename, 0); });
-      return;
-    }
-    var identity = selected();
+  function loadParserTilesets(tilesets, bitmaps) {
+    if (!tilesets.length) return;
+    var batch = ImageManager.loadParserTileset === parserEntry;
+    var identity = batch ? selected() : '';
     var entry = identity && NativeHost.assets.preparedMapIndex[$gameMap.mapId()];
-    var identities = filenames.map(function(filename) { return sourceIdentity(identity, parserSource(filename), entry); });
-    filenames.forEach(function(filename, index) {
-      bitmaps[index] = parserImage(ImageManager, [filename, 0], identities[index]);
-    });
+    var index = 0;
+    for (var tileset of tilesets) {
+      var load = ImageManager.loadParserTileset;
+      var filename = tileset.image;
+      bitmaps[index++] = batch && load === parserEntry
+        ? parserImage(ImageManager, [filename, 0], sourceIdentity(identity, parserSource(filename), entry))
+        : load.call(ImageManager, filename, 0);
+    }
   }
   function scope(identity, callback, source) {
     var previous = PMJS.images.preparedTileSet;

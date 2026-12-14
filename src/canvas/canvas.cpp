@@ -2031,17 +2031,19 @@ bool CanvasStore::transformColor(CanvasHandle handle, bool hue, double red, doub
     transformStraightPixels(surface->pixels, [&](auto& pixel) {
       const double r = pixel[0], g = pixel[1], b = pixel[2];
       const double cmin = std::min({r, g, b}), cmax = std::max({r, g, b});
-      const double l = (cmin + cmax) / 2, delta = cmax - cmin;
-      double h = 0, saturation = 0;
-      if (delta > 0) {
-        if (r == cmax) {
-          const double sector = (g - b) / delta + 6;
-          h = 60 * (sector >= 6 ? sector - 6 : sector);
-        }
-        else if (g == cmax) h = 60 * ((b - r) / delta + 2);
-        else h = 60 * ((r - g) / delta + 4);
-        saturation = delta / (255 - std::abs(2 * l - 255));
+      const double delta = cmax - cmin;
+      if (delta == 0) return;
+      const double l = (cmin + cmax) / 2;
+      double h;
+      if (r == cmax) {
+        const double sector = (g - b) / delta + 6;
+        h = 60 * (sector >= 6 ? sector - 6 : sector);
+      } else if (g == cmax) {
+        h = 60 * ((b - r) / delta + 2);
+      } else {
+        h = 60 * ((r - g) / delta + 4);
       }
+      const double saturation = delta / (255 - std::abs(2 * l - 255));
       h += offset;
       if (h >= 360) h -= 360;
       const double c = (255 - std::abs(2 * l - 255)) * saturation;

@@ -38,6 +38,13 @@ function compare(item) {
 for (const item of fixture.cases) compare(item);
 for (const item of fixture.cases.slice().reverse()) compare(item);
 const font = 'text-shaping.ttf';
+const clipped = native.canvas.create(224, 72);
+const beforeClipped = native.canvas.glyphStats();
+native.canvas.drawText(clipped.handle, font, 'AV To', 12.25, 200.75, 24.5, 0xffffffff, 1);
+const clippedPixels = native.canvas.readPixels(clipped.handle, 0, 0, 224, 72);
+assert.ok(clippedPixels.every(channel => channel === 0));
+assert.equal(native.canvas.glyphStats().layoutRequests - beforeClipped.layoutRequests, 1);
+native.canvas.release(clipped.handle);
 const characterFonts = [font, font];
 const characters = Array.from({ length: 64 }, (_, index) => String.fromCharCode(33 + index));
 const characterStart = native.canvas.glyphStats();
@@ -65,8 +72,10 @@ native.canvas.drawText(retained.handle, font, 'AV To', 12.25, 38.75, 24.5, 0xfff
 for (let count = 1; count <= 17; ++count)
   native.canvas.measureText(Array(count).fill(font), 'AV To', 24.5);
 const reference = fixture.records.find(row => row.name === 'fractional' && row.layer === 'fill');
+const beforeRetained = native.canvas.glyphStats();
 assert.deepEqual(premul(native.canvas.readPixels(retained.handle, 0, 0, 224, 72)),
   Buffer.from(reference.pixels, 'base64'), 'Queued text survives font-stack eviction');
+assert.equal(native.canvas.glyphStats().layoutRequests - beforeRetained.layoutRequests, 1);
 native.canvas.release(retained.handle);
 for (const item of fixture.cases) compare(item);
 assert.equal(native.canvas.memory().liveCount, 0);

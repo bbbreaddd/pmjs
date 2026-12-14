@@ -85,16 +85,8 @@ bool TextBackend::draw(const std::vector<std::filesystem::path>& paths, const st
   // Match the default Canvas acceleration area; select before cropping ink.
   constexpr size_t acceleratedCanvasArea = 257 * 256;
   style.accelerated_blend = static_cast<size_t>(width) * height >= acceleratedCanvasArea;
-  int region[4];
-  if (!pmjs_skia65_bounds(font, text.data(), text.size(), &style, x, y, width, height, region)) return false;
-  dirty[0] = width; dirty[1] = height; dirty[2] = dirty[3] = 0;
-  const int left = region[0], top = region[1], croppedWidth = region[2] - left, croppedHeight = region[3] - top;
-  if (croppedWidth <= 0 || croppedHeight <= 0) return true;
-  const size_t stride = static_cast<size_t>(width) * 4;
-  if (!pmjs_skia65_draw_bgra(font, text.data(), text.size(), &style, x, y,
-      pixels.data() + top * stride + left * 4, croppedWidth, croppedHeight, stride, left, top)) return false;
-  std::copy_n(region, 4, dirty);
-  return true;
+  return pmjs_skia65_draw_bgra_with_bounds(font, text.data(), text.size(), &style, x, y,
+    pixels.data(), width, height, static_cast<size_t>(width) * 4, dirty);
 #else
   (void)paths; (void)text; (void)x; (void)y; (void)size; (void)color; (void)stroke;
   (void)options; (void)pixels; (void)width; (void)height; (void)dirty;

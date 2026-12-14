@@ -526,7 +526,9 @@ test('automatic adapter selection follows truthy plugin status', async () => {
 
 for (const [plugin, module] of [
   ['Olivia_AnimatedPictures', 'js/pmjs-plugins/olivia/animated-pictures.js'],
-  ['YEP_ItemCore', 'js/pmjs-plugins/yanfly/item-core.js']
+  ['YEP_ItemCore', 'js/pmjs-plugins/yanfly/item-core.js'],
+  ['YEP_X_ExtMesPack1', 'js/pmjs-plugins/yanfly/extended-message-packs.js'],
+  ['YEP_X_ExtMesPack2', 'js/pmjs-plugins/yanfly/extended-message-packs.js']
 ]) {
   test(`${plugin} selects its shared adapter without game patches`, async () => {
     const root = temporaryDirectory('pmjs-shared-plugin-');

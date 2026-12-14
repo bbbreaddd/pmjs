@@ -108,6 +108,10 @@ PMJS_SKIA65_API int pmjs_skia65_draw(pmjs_skia65_font* font, const char* utf8, s
 PMJS_SKIA65_API int pmjs_skia65_draw_bgra(pmjs_skia65_font* font, const char* utf8, size_t utf8_bytes,
   const pmjs_skia65_style* style, float x, float baseline, uint8_t* bgra,
   int width, int height, size_t row_bytes, int origin_x, int origin_y);
+
+PMJS_SKIA65_API int pmjs_skia65_draw_bgra_with_bounds(pmjs_skia65_font* font, const char* utf8, size_t utf8_bytes,
+  const pmjs_skia65_style* style, float x, float baseline, uint8_t* bgra,
+  int width, int height, size_t row_bytes, int bounds[4]);
 PMJS_SKIA65_API int pmjs_skia65_measure_metrics(pmjs_skia65_font* font, const char* utf8, size_t utf8_bytes,
   const pmjs_skia65_style* style, pmjs_skia65_metrics* metrics);
 PMJS_SKIA65_API void pmjs_skia65_get_stats(pmjs_skia65_stats* stats);
