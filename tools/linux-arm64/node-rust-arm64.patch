@@ -1,0 +1,26 @@
+--- a/deps/crates/crates.gyp
++++ b/deps/crates/crates.gyp
+@@ -111,6 +111,23 @@
+             }
+           ],
+         }],
++        ['_toolset=="target" and OS=="linux" and target_arch=="arm64"', {
++          'variables': {
++            'arm64_crates_libpath': '<(SHARED_INTERMEDIATE_DIR)/aarch64-unknown-linux-gnu/release/libnode_crates.a',
++          },
++          'link_settings': {
++            'libraries=': ['<(arm64_crates_libpath)'],
++          },
++          'actions=': [{
++            'action_name': 'cargo_build',
++            'inputs': ['Cargo.toml', 'Cargo.lock', 'src/lib.rs'],
++            'outputs': ['<(arm64_crates_libpath)'],
++            'action': [
++              '<(cargo)', 'rustc', '--release', '--target', 'aarch64-unknown-linux-gnu',
++              '--frozen', '--target-dir', '<(SHARED_INTERMEDIATE_DIR)'
++            ],
++          }],
++        }],
+       ],
+     },
+     {

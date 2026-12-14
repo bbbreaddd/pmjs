@@ -3,7 +3,7 @@
 On Debian:
 
 ```bash
-sudo apt install build-essential cmake ninja-build pkg-config python3 git binutils dpkg-dev llvm-19 ca-certificates
+sudo apt install build-essential cmake ninja-build pkg-config python3 git binutils dpkg-dev clang llvm-19 ca-certificates
 ```
 
 ### Build
@@ -12,7 +12,11 @@ sudo apt install build-essential cmake ninja-build pkg-config python3 git binuti
 ./build.sh --target arm64
 ```
 
-The first build downloads and prepares the target compiler, libraries, and Node.js. Binary will by default be placed in `dist/pmjs-arm64/`.
+The first build downloads the target compiler and libraries, then builds Node.js
+26 from pinned sources with V8 pointer compression. Install a Rust toolchain
+with Cargo and the `aarch64-unknown-linux-gnu` target before building. The
+prepared Node SDK is reused on subsequent builds. Output defaults to
+`dist/pmjs-arm64/`.
 
 Use `--jobs N` to set the number of parallel jobs or `--output PATH` to choose another output directory.
 

@@ -4,7 +4,11 @@ import argparse
 import fcntl
 import hashlib
 import json
+import os
+import shlex
 import shutil
+import subprocess
+import sys
 import tarfile
 import urllib.request
 from pathlib import Path
@@ -49,7 +53,51 @@ def verify(root, spec, *, stat_cache=None):
             raise ValueError('Node SDK missing ' + name)
 
 
-def prepare(root, cache, spec):
+def build_arm64(source, output, sdk, jobs):
+    from llvm_tools import llvm_strip
+
+    def run(*args, env=None):
+        subprocess.run([str(arg) for arg in args], cwd=source, env=env, check=True)
+
+    env = os.environ.copy()
+    tools = source / 'pmjs-toolchain'
+    tools.mkdir()
+    for name, compiler in [('cc', 'clang'), ('c++', 'clang++')]:
+        host = shutil.which(compiler + '-20') or shutil.which(compiler)
+        if not host:
+            raise ValueError('Node ARM64 build requires ' + compiler)
+        wrapper = tools / name
+        wrapper.write_text(
+            '#!/bin/sh\nfor arg in "$@"; do\n'
+            f'  if [ "$arg" = -E ]; then exec {shlex.quote(host)} --target=aarch64-linux-gnu "$@"; fi\n'
+            'done\n'
+            f'exec {shlex.quote(str(sdk / "bin" / name))} "$@"\n')
+        wrapper.chmod(0o755)
+        variable = 'CC' if name == 'cc' else 'CXX'
+        env[variable] = env[variable + '_target'] = str(wrapper)
+        env[variable + '_host'] = host
+    archive = tools / 'ar'
+    archive.write_text('#!/bin/sh\ncase "$1" in crsT) shift; set -- crs "$@";; esac\n'
+                       f'exec {shlex.quote(str(sdk / "bin/ar"))} "$@"\n')
+    archive.chmod(0o755)
+    env.update(AR=str(archive), AR_target=str(archive),
+               CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=str(tools / 'cc'))
+
+    run('git', 'apply', ROOT / 'node-rust-arm64.patch')
+    run(sys.executable, 'configure', '--dest-cpu=arm64', '--dest-os=linux',
+        '--cross-compiling', '--without-npm', '--with-intl=full-icu',
+        '--experimental-enable-pointer-compression', env=env)
+    run('make', '-C', 'out', f'-j{jobs}', 'BUILDTYPE=Release', 'V=0',
+        'CFLAGS=-g0', 'CXXFLAGS=-g0', 'CFLAGS_host=-g0', 'CXXFLAGS_host=-g0', 'node', env=env)
+    run(sys.executable, 'tools/install.py', 'install', '--headers-only',
+        '--prefix=/', '--dest-dir', output)
+    (output / 'bin').mkdir()
+    strip, _ = llvm_strip()
+    run(strip, '--strip-debug', '-o', output / 'bin/node', source / 'out/Release/node')
+    shutil.copyfile(source / 'LICENSE', output / 'LICENSE')
+
+
+def prepare(root, cache, spec, sdk, jobs):
     stat_file = root.parent / (root.name + '.stat-cache.json')
     stat_cache = read_digest_cache(stat_file) if read_digest_cache is not None else {}
     before = dict(stat_cache)
@@ -73,15 +121,21 @@ def prepare(root, cache, spec):
     stage = root.with_name(root.name + '.stage')
     shutil.rmtree(stage, ignore_errors=True)
     stage.mkdir(parents=True)
+    prefix = spec['artifact'].removesuffix('.tar.xz')
     with tarfile.open(archive) as source:
-        prefix = spec['artifact'].removesuffix('.tar.xz') + '/'
-        required = ['bin/node', 'LICENSE', 'include/node/']
-        members = [member for member in source.getmembers()
-                   if member.name.startswith(prefix) and
-                   (member.name.removeprefix(prefix) in required[:2] or
-                    member.name.removeprefix(prefix).startswith(required[2]))]
-        source.extractall(stage, members=members, filter='data')
-    extracted = stage / spec['artifact'].removesuffix('.tar.xz')
+        if spec.get('build') == 'arm64-pointer-compression':
+            source.extractall(stage, filter='data')
+            extracted = stage / 'runtime-sdk'
+            build_arm64(stage / prefix, extracted, sdk, jobs)
+            shutil.rmtree(stage / prefix)
+        else:
+            required = ['bin/node', 'LICENSE', 'include/node/']
+            members = [member for member in source.getmembers()
+                       if member.name.startswith(prefix + '/') and
+                       (member.name.removeprefix(prefix + '/') in required[:2] or
+                        member.name.removeprefix(prefix + '/').startswith(required[2]))]
+            source.extractall(stage, members=members, filter='data')
+            extracted = stage / prefix
     record = {'layout': 'runtime-sdk', 'source': spec, 'files': inventory(extracted)}
     (extracted / 'pmjs-node.json').write_text(json.dumps(record, indent=2) + '\n')
     verify(extracted, spec)
@@ -96,6 +150,8 @@ if __name__ == '__main__':
     parser.add_argument('--output', type=Path, default=ROOT.parent.parent / '.cache/linux-arm64/node')
     parser.add_argument('--cache', type=Path, default=ROOT.parent.parent / '.cache/linux-arm64/downloads')
     parser.add_argument('--spec', type=Path, default=ROOT / 'node.json')
+    parser.add_argument('--sdk', type=Path, default=ROOT.parent.parent / '.cache/linux-arm64/sdk')
+    parser.add_argument('--jobs', type=int, default=os.cpu_count() or 1)
     parser.add_argument('--verify', action='store_true')
     args = parser.parse_args()
     try:
@@ -106,6 +162,8 @@ if __name__ == '__main__':
             args.output.parent.mkdir(parents=True, exist_ok=True)
             with args.output.with_suffix('.lock').open('a') as guard:
                 fcntl.flock(guard, fcntl.LOCK_EX)
-                prepare(args.output.resolve(), args.cache.resolve(), spec)
-    except (OSError, ValueError, KeyError) as error:
+                if args.jobs < 1:
+                    raise ValueError('--jobs must be positive')
+                prepare(args.output.resolve(), args.cache.resolve(), spec, args.sdk.resolve(), args.jobs)
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         parser.exit(1, str(error) + '\n')

@@ -18,7 +18,7 @@ jobs:
   build:
     name: Build Linux ARM64 runtime
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 360
     outputs:
       build-id: ${{ steps.identity.outputs.build-id }}
       title: ${{ steps.identity.outputs.title }}
@@ -54,7 +54,7 @@ jobs:
           key: >-
             ${{ runner.os }}-${{ runner.arch }}-arm64-v2-${{
             hashFiles('Dockerfile', 'tools/dependencies.py', 'tools/runtime_artifact.py', 'tools/llvm_tools.py',
-            'tools/linux-arm64/*.py', 'tools/linux-arm64/*.json',
+            'tools/linux-arm64/*.py', 'tools/linux-arm64/*.json', 'tools/linux-arm64/*.patch',
             'tools/skia65/*.py', 'tools/skia65/*.json',
             'tools/effekseer.lock.json', 'tools/lz4.lock.json', 'tools/astcenc.lock.json',
             'cmake/toolchains/**', 'third_party/skia65-*', 'src/skia65/**',

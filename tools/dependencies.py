@@ -92,7 +92,8 @@ def prepare_arm64(jobs):
     component = Path(env["PMJS_SKIA65_COMPONENT_DIR"])
     run(sys.executable, ROOT / "tools/linux-arm64/prepare-sdk.py",
         "--sdk", sdk, "--jobs", jobs)
-    run(sys.executable, ROOT / "tools/linux-arm64/prepare-node.py", "--output", node)
+    run(sys.executable, ROOT / "tools/linux-arm64/prepare-node.py",
+        "--output", node, "--sdk", sdk, "--jobs", jobs)
     for dependency in ("effekseer", "lz4", "astcenc"):
         archive = Path(env["PMJS_" + dependency.upper() + "_ARCHIVE"])
         lock = json.loads((ROOT / f"tools/{dependency}.lock.json").read_text())
