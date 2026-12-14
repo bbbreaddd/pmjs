@@ -21,6 +21,7 @@ extern "C" {
 #include <cmath>
 #include <cstring>
 #include <deque>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 
@@ -307,6 +308,20 @@ std::optional<std::uint64_t> metadataNumber(AVDictionary* first,
                                   : std::nullopt;
 }
 
+std::pair<std::uint64_t, std::uint64_t> audioLoopPoints(
+    AVDictionary* stream, AVDictionary* format, int inputRate, int outputRate) {
+  const auto start = metadataNumber(stream, format, "LOOPSTART").value_or(0);
+  const auto length = metadataNumber(stream, format, "LOOPLENGTH");
+  const auto maxFrame = static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
+  if (start > maxFrame || (length && *length > maxFrame - start)) return {};
+  const auto end = length ? start + *length : metadataNumber(stream, format, "LOOPEND").value_or(0);
+  if (end <= start || end > maxFrame) return {};
+  const auto first = av_rescale_rnd(start, outputRate, inputRate, AV_ROUND_NEAR_INF);
+  const auto last = av_rescale_rnd(end, outputRate, inputRate, AV_ROUND_NEAR_INF);
+  if (first < 0 || last <= first) return {};
+  return {first, last};
+}
+
 }  // namespace
 
 double DecodedAudio::duration() const {
@@ -361,12 +376,6 @@ std::optional<DecodedAudio> MediaDecoder::decodeAudio(
   }
 
   DecodedAudio output;
-  const auto loopStart = metadataNumber(format->streams[streamIndex]->metadata,
-                                         format->metadata, "LOOPSTART");
-  const auto loopLength = metadataNumber(format->streams[streamIndex]->metadata,
-                                          format->metadata, "LOOPLENGTH");
-  const auto loopEnd = metadataNumber(format->streams[streamIndex]->metadata,
-                                       format->metadata, "LOOPEND");
   Packet packet(av_packet_alloc());
   Frame frame(av_frame_alloc());
   if (!packet || !frame) {
@@ -422,14 +431,10 @@ std::optional<DecodedAudio> MediaDecoder::decodeAudio(
     output.samples.resize(start + static_cast<std::size_t>(converted) * 2U);
     if (converted == 0) break;
   }
-  if (loopStart) {
-    output.loopStartFrame = av_rescale_rnd(*loopStart, output.sampleRate,
-      codec->sample_rate, AV_ROUND_NEAR_INF);
-    const auto sourceEnd = loopLength ? *loopStart + *loopLength
-                                     : loopEnd.value_or(0);
-    if (sourceEnd > *loopStart) output.loopEndFrame = av_rescale_rnd(
-      sourceEnd, output.sampleRate, codec->sample_rate, AV_ROUND_NEAR_INF);
-  }
+  const auto [loopStart, loopEnd] = audioLoopPoints(format->streams[streamIndex]->metadata,
+    format->metadata, codec->sample_rate, output.sampleRate);
+  output.loopStartFrame = loopStart;
+  output.loopEndFrame = loopEnd;
   return output;
 }
 
@@ -774,6 +779,12 @@ struct AudioDecoderSession::Impl {
     streamIndex = opened.first; codec = std::move(opened.second);
     if (!codec) throw std::runtime_error(error);
     stream = format->streams[streamIndex];
+    if (stream->start_time != AV_NOPTS_VALUE) {
+      audioStart = stream->start_time * av_q2d(stream->time_base);
+    } else if (format->start_time != AV_NOPTS_VALUE) {
+      audioStart = static_cast<double>(format->start_time) / AV_TIME_BASE;
+    }
+    timelineStart = audioStart;
     AVChannelLayout layout{};
     av_channel_layout_default(&layout, 2);
     SwrContext* raw = nullptr;
@@ -787,20 +798,29 @@ struct AudioDecoderSession::Impl {
     if (!packet || !frame) throw std::runtime_error("cannot allocate audio stream buffers");
     if (format->duration != AV_NOPTS_VALUE)
       durationSeconds = static_cast<double>(format->duration) / AV_TIME_BASE;
-    const auto start = metadataNumber(stream->metadata, format->metadata, "LOOPSTART");
-    const auto length = metadataNumber(stream->metadata, format->metadata, "LOOPLENGTH");
-    const auto end = metadataNumber(stream->metadata, format->metadata, "LOOPEND");
-    if (start) {
-      loopStart = av_rescale_rnd(*start, 48000, codec->sample_rate, AV_ROUND_NEAR_INF);
-      const auto sourceEnd = length ? *start + *length : end.value_or(0);
-      if (sourceEnd > *start) loopEnd = av_rescale_rnd(sourceEnd, 48000,
-        codec->sample_rate, AV_ROUND_NEAR_INF);
-    }
+    const auto points = audioLoopPoints(stream->metadata, format->metadata, codec->sample_rate, 48000);
+    loopStart = points.first;
+    loopEnd = points.second;
+  }
+
+  void alignToContainerTimeline() {
+    const int videoIndex = av_find_best_stream(format.get(), AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
+    if (videoIndex < 0) return;
+    timelineStart = videoTimelineStart(*format, *format->streams[videoIndex]);
+    containerTimeline = true;
+    aligningSeek = true;
   }
 
   bool seek(double timestamp, std::string* error) {
+    std::int64_t requestedFrame = 0;
+    if (!timeToStreamTimestamp(timestamp, {1, 48000}, &requestedFrame)) {
+      fail(error, "invalid audio seek timestamp");
+      return false;
+    }
+    const double firstSample = std::max(0.0, audioStart - timelineStart);
+    const double seekTime = std::max(timestamp, firstSample);
     std::int64_t target = 0;
-    if (!timeToStreamTimestamp(timestamp, stream->time_base, &target)) {
+    if (!timeToStreamTimestamp(seekTime, stream->time_base, &target, timelineStart)) {
       fail(error, "invalid seek timestamp or stream time base");
       return false;
     }
@@ -809,10 +829,12 @@ struct AudioDecoderSession::Impl {
     std::int64_t replayFrames = 0;
     // Short FLAC streams may have no usable interior seek point. Rewind and
     // discard resampled frames so recovery preserves the requested position.
-    if (result < 0 && target > 0 && codec->codec_id == AV_CODEC_ID_FLAC &&
-        timeToStreamTimestamp(timestamp, {1, 48000}, &replayFrames)) {
-      replayFrames = std::llround(timestamp * 48000);
-      result = av_seek_frame(format.get(), streamIndex, 0, AVSEEK_FLAG_BACKWARD);
+    std::int64_t startTarget = 0;
+    if (result < 0 && codec->codec_id == AV_CODEC_ID_FLAC &&
+        timeToStreamTimestamp(firstSample, stream->time_base, &startTarget, timelineStart) &&
+        target > startTarget) {
+      replayFrames = std::llround((seekTime - firstSample) * 48000);
+      result = av_seek_frame(format.get(), streamIndex, startTarget, AVSEEK_FLAG_BACKWARD);
     }
     if (result < 0) { fail(error, "audio seek failed: " + ffError(result)); return false; }
     avcodec_flush_buffers(codec.get()); swr_close(resampler.get());
@@ -820,6 +842,9 @@ struct AudioDecoderSession::Impl {
     pending.clear(); pendingOffset = 0; sentEof = false;
     seekFramesToDiscard = replayFrames;
     discardUntil = replayFrames > 0 ? 0.0 : timestamp;
+    nextTimelineFrame = requestedFrame;
+    silenceRemaining = 0;
+    aligningSeek = containerTimeline;
     return true;
   }
 
@@ -831,10 +856,37 @@ struct AudioDecoderSession::Impl {
     seekFramesToDiscard -= frames;
   }
 
+  void alignDecodedFrame(int converted, std::int64_t delay) {
+    if (converted == 0) return;
+    if (frame->best_effort_timestamp != AV_NOPTS_VALUE) {
+      const double time = frame->best_effort_timestamp * av_q2d(stream->time_base) - timelineStart;
+      const double offset = time * 48000;
+      if (std::isfinite(offset) && std::abs(offset) <= 9e18) {
+        const auto first = std::llround(offset) - delay;
+        const auto distance = static_cast<double>(first) - nextTimelineFrame;
+        // Container timestamps can be rounded to a coarser unit than a PCM frame.
+        const auto tolerance = aligningSeek ? 0 : std::ceil(av_q2d(stream->time_base) * 48000) + 1;
+        if (distance > tolerance) {
+          silenceRemaining = first - nextTimelineFrame;
+          nextTimelineFrame = first;
+        } else if (distance < -tolerance) {
+          const auto discard = static_cast<std::size_t>(std::min(-distance, static_cast<double>(converted)));
+          pendingOffset = discard * 2;
+          converted -= static_cast<int>(discard);
+        }
+      }
+    }
+    if (converted > 0) {
+      nextTimelineFrame += converted;
+      aligningSeek = false;
+    }
+  }
+
   bool decodeOne(std::string* error) {
     while (true) {
       int result = avcodec_receive_frame(codec.get(), frame.get());
       if (result >= 0) {
+        const auto delay = containerTimeline ? swr_get_delay(resampler.get(), 48000) : 0;
         const int capacity = av_rescale_rnd(
           swr_get_delay(resampler.get(), codec->sample_rate) + frame->nb_samples,
           48000, codec->sample_rate, AV_ROUND_UP);
@@ -845,9 +897,11 @@ struct AudioDecoderSession::Impl {
           const_cast<const std::uint8_t**>(frame->extended_data), frame->nb_samples);
         if (converted < 0) { fail(error, "audio conversion failed: " + ffError(converted)); return false; }
         pending.resize(start + static_cast<std::size_t>(converted) * 2U);
-        if (discardUntil > 0.0) {
+        if (containerTimeline) {
+          alignDecodedFrame(converted, delay);
+        } else if (discardUntil > 0.0) {
           const auto frameTime = frame->best_effort_timestamp == AV_NOPTS_VALUE ? 0.0
-            : frame->best_effort_timestamp * av_q2d(stream->time_base);
+            : frame->best_effort_timestamp * av_q2d(stream->time_base) - timelineStart;
           const double remaining = std::max(0.0, discardUntil - frameTime);
           std::int64_t frames = 0;
           if (!timeToStreamTimestamp(remaining, {1, 48000}, &frames)) {
@@ -857,7 +911,7 @@ struct AudioDecoderSession::Impl {
           seekFramesToDiscard = std::llround(remaining * 48000);
           discardUntil = 0.0;
         }
-        discardSeekFrames(start);
+        if (!containerTimeline) discardSeekFrames(start);
         av_frame_unref(frame.get());
         return true;
       }
@@ -871,7 +925,8 @@ struct AudioDecoderSession::Impl {
             const int converted = swr_convert(resampler.get(), &destination, delay, nullptr, 0);
             if (converted > 0) {
               pending.resize(start + static_cast<std::size_t>(converted) * 2U);
-              discardSeekFrames(start);
+              if (containerTimeline && aligningSeek) pendingOffset = pending.size();
+              else if (!containerTimeline) discardSeekFrames(start);
               return true;
             }
             pending.resize(start);
@@ -909,6 +964,9 @@ struct AudioDecoderSession::Impl {
   int streamIndex = -1; double durationSeconds = 0.0, discardUntil = 0.0;
   std::uint64_t loopStart = 0, loopEnd = 0; bool sentEof = false;
   std::uint64_t seekFramesToDiscard = 0;
+  double audioStart = 0.0, timelineStart = 0.0;
+  std::int64_t nextTimelineFrame = 0, silenceRemaining = 0;
+  bool containerTimeline = false, aligningSeek = false;
   std::vector<float> pending; std::size_t pendingOffset = 0;
 };
 
@@ -925,12 +983,32 @@ double AudioDecoderSession::duration() const { return impl_->durationSeconds; }
 int AudioDecoderSession::sourceChannels() const { return impl_->codec->ch_layout.nb_channels; }
 std::uint64_t AudioDecoderSession::loopStartFrame() const { return impl_->loopStart; }
 std::uint64_t AudioDecoderSession::loopEndFrame() const { return impl_->loopEnd; }
+void AudioDecoderSession::alignToContainerTimeline() { impl_->alignToContainerTimeline(); }
 bool AudioDecoderSession::seek(double timestamp, std::string* error) {
   return std::isfinite(timestamp) && timestamp >= 0.0 && impl_->seek(timestamp, error);
 }
 std::vector<float> AudioDecoderSession::read(std::size_t frames,
                                              std::string* error) {
   const std::size_t requested = frames * 2U;
+  if (impl_->containerTimeline) {
+    std::vector<float> output;
+    while (output.size() < requested) {
+      const auto silentFrames = std::min<std::uint64_t>(
+        (requested - output.size()) / 2, impl_->silenceRemaining);
+      output.resize(output.size() + silentFrames * 2, 0.0F);
+      impl_->silenceRemaining -= silentFrames;
+      const auto available = std::min(requested - output.size(),
+        impl_->pending.size() - impl_->pendingOffset);
+      output.insert(output.end(), impl_->pending.begin() + impl_->pendingOffset,
+                    impl_->pending.begin() + impl_->pendingOffset + available);
+      impl_->pendingOffset += available;
+      if (output.size() == requested) break;
+      impl_->pending.clear();
+      impl_->pendingOffset = 0;
+      if (!impl_->decodeOne(error)) break;
+    }
+    return output;
+  }
   while (impl_->pending.size() - impl_->pendingOffset < requested)
     if (!impl_->decodeOne(error)) break;
   const auto available = std::min(requested,

@@ -57,17 +57,20 @@ assert.equal(shared.entries - initial.entries, 1, 'identified bytes share one ca
 assert.equal(shared.sampleVoices, 2);
 assert.equal(shared.cacheBytes, 480 * 2 * 4, 'identified bytes retain PCM only');
 assert.equal(first.duration, second.duration);
+const changedPayload = native.media.loadAudioBytes(wavBytes(720), options);
+assert.notEqual(changedPayload.duration, first.duration, 'changed bytes at the same path never alias');
+assert.equal(native.media.audioStats().entries, 2);
 assert.throws(() => native.media.loadAudioBytes(wavBytes(), { intent: 'unsupported' }), /audio intent/);
 fs.writeFileSync(path.join(path.resolve(process.argv[3]), 'replacement.rpgmvo'), wavBytes(960));
 fs.renameSync(path.join(path.resolve(process.argv[3]), 'replacement.rpgmvo'),
   path.join(path.resolve(process.argv[3]), 'fixture-encrypted.rpgmvo'));
 const replacement = native.media.loadAudioBytes(wavBytes(960), options);
 assert.notEqual(replacement.duration, first.duration);
-assert.equal(native.media.audioStats().entries, 2);
+assert.equal(native.media.audioStats().entries, 3);
 const anonymous = native.media.loadAudioBytes(wavBytes(), { intent: 'effect' });
 assert.equal(native.media.audioStats().streamVoices, 1, 'anonymous effect bytes stream');
-assert.equal(native.media.audioStats().entries, 2);
-for (const handle of [first.handle, second.handle, replacement.handle, anonymous.handle])
+assert.equal(native.media.audioStats().entries, 3);
+for (const handle of [first.handle, second.handle, changedPayload.handle, replacement.handle, anonymous.handle])
   native.media.releaseAudio(handle);
 const released = native.media.audioStats();
 assert.equal(released.sampleVoices, 0);
@@ -81,6 +84,21 @@ assert.equal(fromBytes.duration, fromFile.duration);
 for (const handle of [fromFile.handle, fromBytes.handle]) native.media.releaseAudio(handle);
 assert.equal(native.media.audioStats().sampleVoices, 0);
 async function contextContracts() {
+  const unknownDuration = fs.readFileSync(path.join(path.resolve(process.argv[3]), 'short-audio.flac'));
+  // Clear the 36-bit total-sample field in FLAC STREAMINFO.
+  unknownDuration.writeBigUInt64BE(unknownDuration.readBigUInt64BE(18) & ~((1n << 36n) - 1n), 18);
+  const unknown = native.media.loadAudioBytes(unknownDuration);
+  try {
+    assert.equal(unknown.duration, 0);
+    native.media.setAudioSuspended(unknown.handle, true);
+    assert.equal(native.media.playAudio(unknown.handle, false, 0.1), true);
+    assert.equal(native.media.audioPosition(unknown.handle), 0.1);
+    native.media.setAudioSuspended(unknown.handle, false);
+    await new Promise(resolve => setTimeout(resolve, 60));
+    assert.equal(native.media.audioError(unknown.handle), '');
+    assert.ok(native.media.audioPosition(unknown.handle) > 0.1);
+  } finally { native.media.releaseAudio(unknown.handle); }
+
   const mutedLoop = native.media.loadAudioBytes(wavBytes());
   try {
     assert.equal(native.media.playAudio(mutedLoop.handle, true, 0), true);

@@ -529,7 +529,9 @@ if(BUILD_TESTING)
     ${NODE_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/test/node-video-load-failure.cjs"
     $<TARGET_FILE:pmjs_native> "${CMAKE_CURRENT_BINARY_DIR}/test-assets")
   pmjs_add_asset_test(NAME native-audio-seek COMMAND pmjs-audio-seek-test
-    "${CMAKE_CURRENT_BINARY_DIR}/test-assets/short-audio.flac")
+    "${CMAKE_CURRENT_BINARY_DIR}/test-assets/short-audio.flac"
+    "${CMAKE_CURRENT_BINARY_DIR}/test-assets/delayed-audio.mkv"
+    "${CMAKE_CURRENT_BINARY_DIR}/test-assets/gapped-audio.mkv")
   pmjs_add_asset_test(NAME native-audio-failure COMMAND pmjs-audio-failure-test
     "${CMAKE_CURRENT_BINARY_DIR}/test-assets/short-audio.flac")
   set_tests_properties(native-audio-failure PROPERTIES FIXTURES_REQUIRED pmjs_assets TIMEOUT 15)

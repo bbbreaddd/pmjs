@@ -71,6 +71,7 @@ class AudioDecoderSession {
   int sourceChannels() const;
   std::uint64_t loopStartFrame() const;
   std::uint64_t loopEndFrame() const;
+  void alignToContainerTimeline();
   bool seek(double timestamp, std::string* error = nullptr);
   std::vector<float> read(std::size_t frames,
                           std::string* error = nullptr);

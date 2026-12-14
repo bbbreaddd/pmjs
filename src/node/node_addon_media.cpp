@@ -158,6 +158,7 @@ void executeVideoLoad(napi_env, void* opaque) noexcept {
       load->audio = load->bytes
         ? std::make_unique<pmjs::AudioDecoderSession>(load->bytes)
         : std::make_unique<pmjs::AudioDecoderSession>(load->path);
+      load->audio->alignToContainerTimeline();
     } catch (...) {
     }
     if (load->telemetryEnabled) load->audioOpenMs = std::chrono::duration<double, std::milli>(

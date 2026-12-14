@@ -59,10 +59,45 @@ void checkSeek(pmjs::AudioDecoderSession& decoder,
   require(decoder.seek(0.1, &error), "seek after EOF failed");
   checkSamples(decoder, reference, 4800, 64);
 }
+
+void checkDelayedAudio(const std::filesystem::path& path) {
+  std::string error;
+  auto decoded = pmjs::MediaDecoder::decodeAudio(path, &error);
+  require(decoded && decoded->loopStartFrame == 0 && decoded->loopEndFrame == 4800,
+          "full decode defaults omitted loop start to zero");
+  pmjs::AudioDecoderSession decoder(path);
+  require(decoder.loopStartFrame() == 0 && decoder.loopEndFrame() == 4800,
+          "stream decode defaults omitted loop start to zero");
+  require(decoder.seek(0.02, &error), "standalone seek uses the audio stream origin");
+  checkSamples(decoder, decoded->samples, 960, 64);
+  pmjs::AudioDecoderSession videoAudio(path);
+  videoAudio.alignToContainerTimeline();
+  constexpr std::size_t silence = 5760;
+  std::vector<float> reference(silence * 2, 0);
+  reference.insert(reference.end(), decoded->samples.begin(), decoded->samples.end());
+  checkSamples(videoAudio, reference, 0, silence + 64);
+  require(videoAudio.seek(0.1, &error), "seek into the video lead-in succeeds");
+  checkSamples(videoAudio, reference, 4800, 1024);
+  require(videoAudio.seek(0.14, &error), "seek after the video lead-in succeeds");
+  checkSamples(videoAudio, reference, 6720, 64);
+}
+
+void checkAudioGap(const std::filesystem::path& path) {
+  std::string error;
+  auto decoded = pmjs::MediaDecoder::decodeAudio(path, &error);
+  require(decoded && decoded->samples.size() == 7680, "packet fixture has two 40 ms segments");
+  auto reference = decoded->samples;
+  reference.insert(reference.begin() + 3840, 7680, 0.0F);
+  pmjs::AudioDecoderSession decoder(path);
+  decoder.alignToContainerTimeline();
+  checkSamples(decoder, reference, 0, 7680);
+  require(decoder.seek(0.08, &error), "seek into an internal audio gap");
+  checkSamples(decoder, reference, 3840, 2048);
+}
 }
 
 int main(int argc, char** argv) {
-  if (argc != 2) return 2;
+  if (argc != 4) return 2;
   try {
     const std::filesystem::path path(argv[1]);
     std::string error;
@@ -78,6 +113,8 @@ int main(int argc, char** argv) {
                                    std::istreambuf_iterator<char>());
     pmjs::AudioDecoderSession memory(std::move(bytes));
     checkSeek(memory, reference->samples);
+    checkDelayedAudio(argv[2]);
+    checkAudioGap(argv[3]);
     std::cout << "audio seek position tests passed\n";
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

@@ -1,4 +1,5 @@
 #include "core/log.hpp"
+#include "core/sha256.hpp"
 #include "media_service.hpp"
 #include "media_mix.hpp"
 #include <SDL.h>
@@ -19,6 +20,11 @@
 
 namespace pmjs {
 namespace {
+void clampLoopPoints(VoiceMixState& mix, std::uint64_t frames) {
+  mix.loopEnd = std::min(mix.loopEnd, frames);
+  if (mix.loopStart >= mix.loopEnd) mix.loopStart = mix.loopEnd = 0;
+}
+
 std::string audioFileKey(const std::filesystem::path& path) {
   std::error_code error;
   const auto resolved = std::filesystem::canonical(path, error);
@@ -52,11 +58,15 @@ struct MediaService::Impl {
       mix.duration = decoder->duration();
       mix.loopStart = decoder->loopStartFrame();
       mix.loopEnd = decoder->loopEndFrame();
+      const auto durationFrames = std::round(mix.duration * 48000);
+      if (durationFrames > 0 && durationFrames < static_cast<double>(mix.loopEnd))
+        clampLoopPoints(mix, static_cast<std::uint64_t>(durationFrames));
     }
     explicit Voice(std::shared_ptr<const PreparedAudioAsset> asset) : sourceChannels(asset->sourceChannels) {
       mix.duration = asset->sourceDuration;
-      mix.loopStart = std::min<std::uint64_t>(asset->loopStartFrame, asset->samples.size() / 2);
-      mix.loopEnd = std::min<std::uint64_t>(asset->loopEndFrame, asset->samples.size() / 2);
+      mix.loopStart = asset->loopStartFrame;
+      mix.loopEnd = asset->loopEndFrame;
+      clampLoopPoints(mix, asset->samples.size() / 2);
       mix.asset = std::move(asset);
     }
     std::unique_ptr<AudioDecoderSession> decoder;
@@ -197,6 +207,10 @@ struct MediaService::Impl {
         }
         voice->mix.samples.append(decoded.begin(), decoded.end());
         voice->producerFrame += count;
+        if (decoded.empty() && voice->mix.loop && voice->producerFrame > 0) {
+          clampLoopPoints(voice->mix, voice->producerFrame);
+          if (!voice->mix.loopEnd) voice->mix.loopEnd = voice->producerFrame;
+        }
         const bool boundary = voice->mix.loop && voice->mix.loopEnd > voice->mix.loopStart &&
                               voice->producerFrame >= voice->mix.loopEnd;
         if (count) voice->emptyLoopRestart = false;
@@ -401,6 +415,11 @@ std::uint32_t MediaService::loadAudioBytes(std::vector<std::uint8_t> bytes,
       if (!identity.empty()) key = "bytes:file:" + identity;
     }
   }
+  if (!key.empty()) {
+    const auto digest = sha256(bytes);
+    key.push_back(':');
+    key.append(reinterpret_cast<const char*>(digest.data()), digest.size());
+  }
   if (auto asset = impl_->cached(key, options.intent))
     return impl_->installVoice(std::make_shared<Impl::Voice>(std::move(asset)));
   std::unique_ptr<AudioDecoderSession> decoder;
@@ -480,19 +499,19 @@ bool MediaService::play(std::uint32_t handle, bool loop, double offset) {
   std::lock_guard lock(voice->mutex);
   if (voice->failure || impl_->serviceFailed) return false;
   voice->emptyLoopRestart = false;
-  if (voice->mix.duration > 0) {
-    if (loop && voice->mix.loopEnd > voice->mix.loopStart) {
-      const double loopStartSec = static_cast<double>(voice->mix.loopStart) / 48000.0;
-      const double loopEndSec = static_cast<double>(voice->mix.loopEnd) / 48000.0;
-      const double loopLen = loopEndSec - loopStartSec;
-      if (loopLen > 0 && offset >= loopEndSec) {
-        offset = loopStartSec + std::fmod(offset - loopStartSec, loopLen);
-      }
-    } else if (loop) {
-      offset = std::fmod(offset, voice->mix.duration);
+  if (loop && voice->mix.loopEnd > voice->mix.loopStart) {
+    const double loopStartSec = static_cast<double>(voice->mix.loopStart) / 48000.0;
+    const double loopEndSec = static_cast<double>(voice->mix.loopEnd) / 48000.0;
+    const double loopLen = loopEndSec - loopStartSec;
+    if (loopLen > 0 && offset >= loopEndSec) {
+      offset = loopStartSec + std::fmod(offset - loopStartSec, loopLen);
     }
+  } else if (loop && voice->mix.duration > 0) {
+    offset = std::fmod(offset, voice->mix.duration);
   }
-  offset = std::clamp(offset, 0.0, voice->mix.duration);
+  offset = std::max(0.0, offset);
+  if (voice->mix.duration > 0) offset = std::min(offset, voice->mix.duration);
+  if (offset * 48000 > 9e18) return false;
   voice->mix.samples.clear(); voice->mix.phase = 0;
   voice->mix.positionFrame = voice->producerFrame = static_cast<std::uint64_t>(offset * 48000);
   if (!voice->mix.asset) voice->requestedSeek = offset;
