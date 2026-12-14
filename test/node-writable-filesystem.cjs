@@ -70,6 +70,41 @@ test('OMORI descriptors and stream ranges see the decoded bytes even after repla
   assert.equal(f.guest.readFileSync(name, 'utf8'), '{"name":"other"}');
 });
 
+test('OMORI writable descriptors and backup renames preserve decoded bytes', t => {
+  const f = fixture(t);
+  const key = 'a'.repeat(32), iv = Buffer.alloc(16, 17);
+  const cipher = require('node:crypto').createCipheriv('aes-256-ctr', key, iv);
+  const contents = Buffer.from('{"name":"René"}');
+  const ciphertext = Buffer.concat([iv, cipher.update(contents), cipher.final()]);
+  f.host.writeBytes('main.key', Buffer.from(key));
+  f.host.writeBytes('data/Append.KEL', ciphertext);
+  f.host.writeBytes('data/Backup.KEL', ciphertext);
+  const { createGameFiles } = require('../patches/omori/game-files.cjs');
+  function install(host) {
+    const files = createGameFiles({ native: { fs: host }, configuration: { omori: { encryptionKeyFile: 'main.key' } },
+      read: name => Buffer.from(host.readBytes(name)) });
+    f.context.NativeHost.fs = host;
+    f.context.NativeHost.runtime = { gameFiles: { ...files,
+      readBytes: name => files.exists(name) ? files.read(name) : null } };
+  }
+  install(f.host);
+  const name = '/game/data/Append.json';
+  const numeric = f.guest.openSync(name, fs.constants.O_RDONLY | fs.constants.O_SYNC);
+  const buffer = Buffer.alloc(ciphertext.length);
+  assert.equal(f.guest.readSync(numeric, buffer, 0, buffer.length, 0), contents.length);
+  assert.deepEqual(buffer.subarray(0, contents.length), contents);
+  f.guest.closeSync(numeric);
+
+  const append = f.guest.openSync(name, 'a');
+  f.guest.writeSync(append, ' ');
+  f.guest.closeSync(append);
+  f.guest.renameSync('/game/data/Backup.json', '/game/data/Backup.bak');
+  install(f.restart());
+  assert.deepEqual(f.guest.readFileSync(name), Buffer.concat([contents, Buffer.from(' ')]));
+  assert.deepEqual(f.guest.readFileSync('/game/data/Backup.bak'), contents);
+  assert.equal(f.guest.existsSync('/game/data/Backup.json'), false);
+});
+
 test('deleting a logical OMORI file hides every encrypted/plain variant across remounts', t => {
   const f = fixture(t); installOmoriFiles(f.context, f.host);
   assert.equal(f.guest.readFileSync('/game/aliases/Alias.KEL', 'utf8'), '{"value":"replacement"}');

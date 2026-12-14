@@ -78,8 +78,21 @@ test('append avoids reading existing save files and preserves virtual initial co
   assert.equal(storage.readText('existing'), 'large existing value+tail');
 
   context.PMJS.config.missingTextFiles = { 'virtual.txt': 'configured initial value' };
+  guest.writeFileSync('/save/virtual.txt', '+first', { flag: 'a' });
+  guest.appendFileSync('/save/virtual.txt', '+tail');
+  assert.equal(storage.readText('virtual.txt'), 'configured initial value+first+tail');
+  storage.remove('virtual.txt');
   guest.appendFileSync('/save/virtual.txt', '+tail');
   assert.equal(storage.readText('virtual.txt'), 'configured initial value+tail');
+
+  storage.remove('virtual.txt');
+  const write = storage.writeBytes;
+  storage.writeBytes = function(name, bytes, options) {
+    if (options.exclusive) write(name, Buffer.from('concurrent value'));
+    return write(name, bytes, options);
+  };
+  guest.writeFileSync('/save/virtual.txt', '+tail', { flag: 'a' });
+  assert.equal(storage.readText('virtual.txt'), 'concurrent value+tail');
 });
 
 

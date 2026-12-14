@@ -329,6 +329,18 @@ var fsModule = {
       ? Buffer.from(contents.buffer, contents.byteOffset, contents.byteLength)
       : Buffer.from(String(contents), encoding || 'utf8');
     var resolved = writable !== null ? writable : gameReadPath(path);
+    if (flag === 'a' && writable !== null) {
+      var missingFiles = PMJS.config.missingTextFiles || {};
+      if (Object.prototype.hasOwnProperty.call(missingFiles, resolved) && !host.exists(resolved)) {
+        var initial = Buffer.from(String(missingFiles[resolved]), 'utf8');
+        try {
+          host.writeBytes(resolved, Buffer.concat([initial, bytes]), { exclusive: true });
+          return;
+        } catch (error) {
+          if (error.code !== 'EEXIST') throw error;
+        }
+      }
+    }
     if (typeof host.writeBytes === 'function') host.writeBytes(resolved, bytes, {
       flag: flag || 'w',
       readPrevious: flag === 'a' && writable === null && needsDecodedGameRead(resolved)
@@ -347,25 +359,8 @@ var fsModule = {
   },
   appendFileSync: function(path, contents, options) {
     var flag = typeof options === 'object' && options && options.flag !== undefined ? options.flag : 'a';
-    if (flag !== 'a') return fsModule.writeFileSync(path, contents, options);
     var encoding = typeof options === 'string' ? options : options && options.encoding;
-    var bytes = ArrayBuffer.isView(contents)
-      ? Buffer.from(contents.buffer, contents.byteOffset, contents.byteLength)
-      : Buffer.from(String(contents), encoding || 'utf8');
-    var writable = writablePath(path);
-    if (writable !== null && NativeHost.storage && typeof NativeHost.storage.writeBytes === 'function') {
-      if (fsModule.existsSync(path)) {
-        NativeHost.storage.writeBytes(writable, bytes, { flag: 'a' });
-        return;
-      }
-      var initial = Buffer.alloc(0);
-      try { initial = fsReadContents(path); } catch (error) {
-        if (error.code !== 'ENOENT') throw error;
-      }
-      fsModule.writeFileSync(path, Buffer.concat([initial, bytes]));
-      return;
-    }
-    fsModule.writeFileSync(path, bytes, { flag: 'a' });
+    fsModule.writeFileSync(path, contents, { flag: flag, encoding: encoding });
   },
   mkdirSync: function(path, options) {
     var writable = writablePath(path);
@@ -393,8 +388,7 @@ var fsModule = {
     var writable = writablePath(path);
     var host = writable !== null ? NativeHost.storage : NativeHost.fs;
     if (!host) throw new Error('EACCES: ' + path);
-    if (!fsModule.existsSync(path)) throw Object.assign(new Error('ENOENT: ' + path), { code: 'ENOENT' });
-    if (fsModule.statSync(path).isDirectory()) throw Object.assign(new Error('EISDIR: ' + path), { code: 'EISDIR' });
+    if (fsModule.lstatSync(path).isDirectory()) throw Object.assign(new Error('EISDIR: ' + path), { code: 'EISDIR' });
     var files = NativeHost.runtime && NativeHost.runtime.gameFiles;
     var resolved = writable !== null ? writable : gameReadPath(path);
     if (writable === null && files && typeof files.remove === 'function') files.remove(resolved);
@@ -515,9 +509,13 @@ fsModule.openSync = function(path, flags, mode) {
   var writable = writablePath(path), host = writable !== null ? NativeHost.storage : NativeHost.fs;
   if (!host || !host.openFile) throw Object.assign(new Error('file descriptors unavailable: ' + path), { code: 'ENOSYS' });
   var resolved = writable !== null ? writable : gameReadPath(path);
-  var readOnly = flags === undefined || flags === 'r' || flags === 'rs' || flags === 'sr' || flags === 0;
-  var handle = host.openFile(resolved, flags, mode);
-  if (writable === null && readOnly && needsDecodedGameRead(resolved)) handle = decodedFileHandle(handle, resolved);
+  var constants = fsModule.constants;
+  var readOnly = typeof flags === 'number'
+    ? !(flags & (constants.O_WRONLY | constants.O_RDWR | constants.O_CREAT | constants.O_TRUNC | constants.O_APPEND))
+    : flags === undefined || flags === 'r' || flags === 'rs' || flags === 'sr';
+  var decode = writable === null && needsDecodedGameRead(resolved);
+  var handle = host.openFile(resolved, flags, mode, decode && !readOnly ? readGameBytes : undefined);
+  if (decode && readOnly) handle = decodedFileHandle(handle, resolved);
   var fd = nextFsDescriptor++; fsDescriptors.set(fd, handle); return fd;
 };
 fsModule.closeSync = function(fd) {

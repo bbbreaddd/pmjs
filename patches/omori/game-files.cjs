@@ -69,7 +69,8 @@ function createGameFiles({ native, read, readAsync = async name => read(name), c
   }
   function rename(from, to) {
     const input = source(from) || canonical(from), output = source(to) || canonical(to);
-    native.fs.rename(input, output);
+    const changesFormat = path.extname(canonical(input)).toLowerCase() !== path.extname(canonical(output)).toLowerCase();
+    native.fs.rename(input, output, changesFormat ? get : undefined);
     const fold = name => canonical(name).replace(/[A-Z]/g, letter => letter.toLowerCase());
     if (fold(from) !== fold(to)) remove(from);
   }
