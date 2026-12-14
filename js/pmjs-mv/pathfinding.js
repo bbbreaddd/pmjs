@@ -99,12 +99,45 @@
           var seen = work.seen, closed = work.closed, open = work.open;
           var g = work.g, f = work.f, parent = work.parent;
           work.stamp = (work.stamp + 1) >>> 0;
-          if (!work.stamp) { seen.fill(0); closed.fill(0); work.stamp = 1; }
+          if (!work.stamp) {
+            seen.fill(0); closed.fill(0);
+            if (work.bucketStamp) work.bucketStamp.fill(0);
+            work.stamp = 1;
+          }
           var stamp = work.stamp, start = this.y * width + this.x;
-          open.length = 0;
           seen[start] = stamp; g[start] = 0;
           f[start] = map.distance(this.x, this.y, goalX, goalY); parent[start] = -1;
-          open.push(start);
+          var useBuckets = geometry && Number.isInteger(limit) && limit >= 0 && limit <= 256 &&
+            Number.isInteger(goalX) && Number.isInteger(goalY) && goalX >= 0 && goalX < width &&
+            goalY >= 0 && goalY < height && Number.isInteger(f[start]);
+          var fBase = f[start], minBucket = 0, maxBucket = 0, openCount = 0;
+          var bucketCap = useBuckets ? limit * 2 + 2 : 0;
+          var buckets, bucketHead, bucketStamp, insertionOrder, nextOrder = 1;
+          if (useBuckets) {
+            if (!work.insertionOrder) work.insertionOrder = new Uint32Array(size);
+            insertionOrder = work.insertionOrder;
+            insertionOrder[start] = 0;
+            if (!work.buckets || work.buckets.length <= bucketCap) {
+              var oldLength = work.buckets ? work.buckets.length : 0;
+              var nextLength = Math.max(bucketCap + 1, 130);
+              var nextBuckets = new Array(nextLength);
+              for (var bi = 0; bi < oldLength; bi++) nextBuckets[bi] = work.buckets[bi];
+              work.buckets = nextBuckets;
+              work.bucketHead = new Int32Array(nextLength);
+              work.bucketStamp = new Uint32Array(nextLength);
+            }
+            buckets = work.buckets;
+            bucketHead = work.bucketHead;
+            bucketStamp = work.bucketStamp;
+            bucketStamp[0] = stamp;
+            bucketHead[0] = 0;
+            if (!buckets[0]) buckets[0] = [start];
+            else { buckets[0].length = 1; buckets[0][0] = start; }
+            openCount = 1;
+          } else {
+            open.length = 0;
+            open.push(start);
+          }
           var best = start, expanded = 0;
           var minimumDistance = Number.isInteger(limit) && limit >= 0 && Number.isInteger(goalX) && Number.isInteger(goalY) &&
             goalX >= 0 && goalX < width && goalY >= 0 && goalY < height ? Math.max(0, f[start] - limit) : -1;
@@ -116,10 +149,24 @@
               if (eventQuery.terminal) { stats.blockedGoals++; stats.finalized++; }
             }
           }
-          search: while (!(eventQuery && eventQuery.terminal) && open.length) {
-            var at = 0;
-            for (var i = 1; i < open.length; i++) if (f[open[i]] < f[open[at]]) at = i;
-            var current = open[at]; open.splice(at,1); expanded++;
+          search: while (!(eventQuery && eventQuery.terminal) && (useBuckets ? openCount > 0 : open.length > 0)) {
+            var current;
+            if (useBuckets) {
+              while (minBucket <= maxBucket &&
+                  (bucketStamp[minBucket] !== stamp || bucketHead[minBucket] >= buckets[minBucket].length)) {
+                minBucket++;
+              }
+              if (minBucket > maxBucket) break;
+              var queue = buckets[minBucket];
+              current = queue[bucketHead[minBucket]++];
+              openCount--;
+              if (closed[current] === stamp || f[current] !== fBase + minBucket) continue;
+            } else {
+              var at = 0;
+              for (var i = 1; i < open.length; i++) if (f[open[i]] < f[open[at]]) at = i;
+              current = open[at]; open.splice(at,1);
+            }
+            expanded++;
             var x1 = current % width, y1 = Math.floor(current / width), g1 = g[current];
             closed[current] = stamp;
             if (x1 === goalX && y1 === goalY) { best = current; break; }
@@ -167,10 +214,8 @@
               if (x2 === goalX && y2 === goalY) stats.reachableGoals++;
               var g2 = g1 + 1, neighbor = position;
               if (seen[neighbor] !== stamp || g2 < g[neighbor]) {
-                if (seen[neighbor] !== stamp) {
-                  seen[neighbor] = stamp;
-                  open.push(neighbor);
-                }
+                var wasSeen = seen[neighbor] === stamp;
+                if (!wasSeen) seen[neighbor] = stamp;
                 parent[neighbor] = current;
                 g[neighbor] = g2;
                 var distance;
@@ -180,7 +225,35 @@
                   if (loopY && dy > height / 2) dy = Math.abs(dy - height);
                   distance = dx + dy;
                 } else distance = map.distance(x2, y2, goalX, goalY);
-                f[neighbor] = g2 + distance;
+                var f2 = g2 + distance;
+                f[neighbor] = f2;
+                if (useBuckets) {
+                  var bucketIndex = f2 - fBase;
+                  if (!wasSeen) insertionOrder[neighbor] = nextOrder++;
+                  if (bucketStamp[bucketIndex] !== stamp) {
+                    bucketStamp[bucketIndex] = stamp;
+                    bucketHead[bucketIndex] = 0;
+                    if (!buckets[bucketIndex]) buckets[bucketIndex] = [neighbor];
+                    else { buckets[bucketIndex].length = 1; buckets[bucketIndex][0] = neighbor; }
+                  } else if (!wasSeen) {
+                    buckets[bucketIndex].push(neighbor);
+                  } else {
+                    // Lowering the score does not change the node's place in MV's open list.
+                    var bucket = buckets[bucketIndex];
+                    var low = bucketHead[bucketIndex], high = bucket.length;
+                    while (low < high) {
+                      var middle = (low + high) >>> 1;
+                      if (insertionOrder[bucket[middle]] < insertionOrder[neighbor]) low = middle + 1;
+                      else high = middle;
+                    }
+                    bucket.splice(low, 0, neighbor);
+                  }
+                  if (bucketIndex < minBucket) minBucket = bucketIndex;
+                  if (bucketIndex > maxBucket) maxBucket = bucketIndex;
+                  openCount++;
+                } else if (!wasSeen) {
+                  open.push(neighbor);
+                }
                 if (f[neighbor] - g[neighbor] < f[best] - g[best]) best = neighbor;
               }
             }
