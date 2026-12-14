@@ -6,6 +6,7 @@ extern "C" {
 #include <libavformat/avformat.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/cpu.h>
+#include <libavutil/display.h>
 #include <libavutil/error.h>
 #include <libavutil/imgutils.h>
 #include <libavutil/pixdesc.h>
@@ -229,12 +230,66 @@ std::pair<int, Codec> decoder(AVFormatContext* format, AVMediaType type,
   return {index, std::move(context)};
 }
 
-bool timeToStreamTimestamp(double timestamp, AVRational timeBase, std::int64_t* outTarget) {
+double videoTimelineStart(const AVFormatContext& format, const AVStream& stream) {
+  if (format.start_time != AV_NOPTS_VALUE)
+    return static_cast<double>(format.start_time) / AV_TIME_BASE;
+  return stream.start_time == AV_NOPTS_VALUE ? 0.0 : stream.start_time * av_q2d(stream.time_base);
+}
+
+int videoRotation(const AVStream& stream) {
+  const auto type = AV_PKT_DATA_DISPLAYMATRIX;
+#if LIBAVCODEC_VERSION_INT >= AV_VERSION_INT(60, 31, 102)
+  const auto* side = av_packet_side_data_get(stream.codecpar->coded_side_data,
+    stream.codecpar->nb_coded_side_data, type);
+  const auto* bytes = side ? side->data : nullptr;
+  const auto size = side ? side->size : 0;
+#else
+  std::size_t size = 0;
+  const auto* bytes = av_stream_get_side_data(&stream, type, &size);
+#endif
+  std::int32_t matrix[9];
+  if (!bytes || size < sizeof(matrix)) return 0;
+  std::memcpy(matrix, bytes, sizeof(matrix));
+  const double angle = av_display_rotation_get(matrix);
+  if (!std::isfinite(angle)) return 0;
+  const double quarterTurns = std::round(angle / 90.0);
+  return std::abs(angle - quarterTurns * 90.0) < 0.01 ? static_cast<int>(quarterTurns) : 0;
+}
+
+void copyVideoPlane(const std::uint8_t* source, int stride, std::uint8_t* destination,
+                    int width, int height, int channels, int rotation) {
+  for (int y = 0; y < height; ++y) {
+    const auto* row = source + y * stride;
+    if (!rotation) {
+      std::memcpy(destination + y * width * channels, row, width * channels);
+      continue;
+    }
+    for (int x = 0; x < width; ++x) {
+      int pixel;
+      if (rotation == 1) pixel = (width - 1 - x) * height + y;
+      else if (rotation == -1) pixel = x * height + (height - 1 - y);
+      else pixel = (height - 1 - y) * width + (width - 1 - x);
+      std::memcpy(destination + pixel * channels, row + x * channels, channels);
+    }
+  }
+}
+
+void rotateVideoRgba(VideoFrame& frame, int rotation) {
+  if (!rotation) return;
+  std::vector<std::uint8_t> rotated(frame.rgba.size());
+  copyVideoPlane(frame.rgba.data(), frame.width * 4, rotated.data(),
+                 frame.width, frame.height, 4, rotation);
+  frame.rgba.swap(rotated);
+  if (std::abs(rotation) == 1) std::swap(frame.width, frame.height);
+}
+
+bool timeToStreamTimestamp(double timestamp, AVRational timeBase, std::int64_t* outTarget,
+                           double timelineStart = 0.0) {
   if (!std::isfinite(timestamp) || timestamp < 0.0) return false;
   const double tb = av_q2d(timeBase);
   if (tb <= 0.0 || !std::isfinite(tb)) return false;
-  const double rawTarget = timestamp / tb;
-  if (!std::isfinite(rawTarget) || rawTarget > 9e18) return false;
+  const double rawTarget = (timestamp + timelineStart) / tb;
+  if (!std::isfinite(rawTarget) || std::abs(rawTarget) > 9e18) return false;
   *outTarget = static_cast<std::int64_t>(rawTarget);
   return true;
 }
@@ -279,6 +334,8 @@ std::optional<MediaInfo> MediaDecoder::probe(const std::filesystem::path& path,
       result.videoCodec = avcodec_get_name(parameters->codec_id);
       result.videoWidth = parameters->width;
       result.videoHeight = parameters->height;
+      if (std::abs(videoRotation(*format->streams[index])) == 1)
+        std::swap(result.videoWidth, result.videoHeight);
     }
   }
   return result;
@@ -401,6 +458,8 @@ struct VideoDecoderSession::Impl {
     codec = std::move(opened.second);
     if (!codec) throw std::runtime_error(error);
     stream = format->streams[streamIndex];
+    timelineStart = videoTimelineStart(*format, *stream);
+    rotation = videoRotation(*stream);
     packet.reset(av_packet_alloc());
     decoded.reset(av_frame_alloc());
     selected.reset(av_frame_alloc());
@@ -410,6 +469,7 @@ struct VideoDecoderSession::Impl {
       ? format->iformat->name : "unknown";
     info.videoCodec = avcodec_get_name(codec->codec_id);
     info.videoWidth = codec->width; info.videoHeight = codec->height;
+    if (std::abs(rotation) == 1) std::swap(info.videoWidth, info.videoHeight);
     const AVRational frameRate = av_guess_frame_rate(format.get(), stream, nullptr);
     if (frameRate.num > 0 && frameRate.den > 0)
       info.videoFrameRate = av_q2d(frameRate);
@@ -419,7 +479,7 @@ struct VideoDecoderSession::Impl {
 
   bool seek(double timestamp, std::string* error) {
     std::int64_t target = 0;
-    if (!timeToStreamTimestamp(timestamp, stream->time_base, &target)) {
+    if (!timeToStreamTimestamp(timestamp, stream->time_base, &target, timelineStart)) {
       fail(error, "invalid seek timestamp or stream time base");
       return false;
     }
@@ -451,7 +511,7 @@ struct VideoDecoderSession::Impl {
           std::chrono::steady_clock::now() - decodeStarted).count();
         const auto best = decoded->best_effort_timestamp;
         const double timestamp = best == AV_NOPTS_VALUE ? 0.0
-          : best * av_q2d(stream->time_base);
+          : best * av_q2d(stream->time_base) - timelineStart;
 #if LIBAVUTIL_VERSION_MAJOR >= 58
         const auto frameDuration = decoded->duration;
 #else
@@ -524,11 +584,13 @@ struct VideoDecoderSession::Impl {
       auto* destination = backing->planes.data();
       for (int plane = 0; plane < 3; ++plane) {
         const int pw = plane == 0 ? width : cw, ph = plane == 0 ? height : ch;
-        for (int row = 0; row < ph; ++row) {
-          std::copy_n(decoded->data[plane] + row * decoded->linesize[plane], pw, destination);
-          destination += pw;
-        }
+        copyVideoPlane(decoded->data[plane], decoded->linesize[plane], destination,
+                       pw, ph, 1, rotation);
+        destination += pw * ph;
       }
+      if (std::abs(rotation) == 1) std::swap(backing->width, backing->height);
+      output.width = backing->width;
+      output.height = backing->height;
       backing->convert(output.rgba, false);
       output.browser420 = std::move(backing);
       output.opaque = true;
@@ -557,6 +619,7 @@ struct VideoDecoderSession::Impl {
         return std::nullopt;
       }
       output.opaque = decodedFrameOpaque(*decoded, output.rgba);
+      rotateVideoRgba(output, rotation);
     }
     if (telemetryEnabled) stats.convertMs += std::chrono::duration<double, std::milli>(
       std::chrono::steady_clock::now() - convertStarted).count();
@@ -574,7 +637,9 @@ struct VideoDecoderSession::Impl {
   AVStream* stream = nullptr; int streamIndex = -1;
   int scalerWidth = 0, scalerHeight = 0, scalerFormat = -1;
   int scalerColorspace = -1, scalerRange = -1;
-  double lastTimestamp = -1.0, lastFrameEnd = 0.0; bool sentEof = false;
+  int rotation = 0;
+  double timelineStart = 0.0, lastTimestamp = -1.0, lastFrameEnd = 0.0;
+  bool sentEof = false;
   std::optional<double> lastRequestedTimestamp;
   bool exhausted = false;
   bool hasPresentedFrame = false;
@@ -888,9 +953,11 @@ std::optional<VideoFrame> MediaDecoder::decodeVideoFrame(
   auto [streamIndex, codec] = decoder(format.get(), AVMEDIA_TYPE_VIDEO, error);
   if (!codec) return std::nullopt;
   auto* stream = format->streams[streamIndex];
+  const double timelineStart = videoTimelineStart(*format, *stream);
+  const int rotation = videoRotation(*stream);
   if (timestamp > 0.0) {
     std::int64_t target = 0;
-    if (!timeToStreamTimestamp(timestamp, stream->time_base, &target)) {
+    if (!timeToStreamTimestamp(timestamp, stream->time_base, &target, timelineStart)) {
       fail(error, "invalid seek timestamp or stream time base");
       return std::nullopt;
     }
@@ -907,7 +974,8 @@ std::optional<VideoFrame> MediaDecoder::decodeVideoFrame(
       if (sent >= 0) {
         while (avcodec_receive_frame(codec.get(), frame.get()) >= 0) {
           const auto best = frame->best_effort_timestamp;
-          const double frameTime = best == AV_NOPTS_VALUE ? 0.0 : best * av_q2d(stream->time_base);
+          const double frameTime = best == AV_NOPTS_VALUE ? 0.0
+            : best * av_q2d(stream->time_base) - timelineStart;
           if (frameTime + 0.000001 < timestamp) continue;
           const auto extent = checkedImageExtent(frame->width, frame->height, 8192, 128 * 1024 * 1024);
           if (!extent) {
@@ -931,6 +999,7 @@ std::optional<VideoFrame> MediaDecoder::decodeVideoFrame(
             return std::nullopt;
           }
           output.opaque = decodedFrameOpaque(*frame, output.rgba);
+          rotateVideoRgba(output, rotation);
           return output;
         }
       }

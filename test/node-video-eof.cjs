@@ -44,6 +44,9 @@ async function checkObjectUrlVideo() {
   await checkObjectUrlVideo();
   const video = await native.media.loadVideoAsync('unknown-duration.webm');
   assert.equal(video.duration, 0, 'fixture must have no duration metadata');
+  for (const invalidTime of [NaN, Infinity, -1]) {
+    assert.throws(() => native.media.updateVideo(video.handle, invalidTime), /invalid video timestamp/);
+  }
   let ended = false, lastFrame = -1;
   for (let tick = 0; tick < 240; tick++) {
     const time = Math.min(tick / 40, 1.1);

@@ -1,5 +1,6 @@
 #include "media/media_decoder.hpp"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -27,6 +28,51 @@ int main(int argc, char** argv) {
       std::cerr << "video color metadata mismatch: " << name << ' ' << colorError << '\n';
       return 1;
     }
+  }
+  const auto offsetMovie = path.parent_path() / "video-offset.mp4";
+  pmjs::VideoDecoderSession offsetVideo(offsetMovie);
+  for (const double time : {0.0, 0.5, 3.0, 0.25}) {
+    std::string videoError;
+    const auto frame = offsetVideo.frame(time, &videoError);
+    if (!frame || std::abs(frame->timestamp - time) > 0.000001) {
+      std::cerr << "video with a nonzero start failed at " << time << ": " << videoError << '\n';
+      return 1;
+    }
+  }
+  const auto offsetStill = pmjs::MediaDecoder::decodeVideoFrame(offsetMovie, 3.0);
+  if (!offsetStill || std::abs(offsetStill->timestamp - 3.0) > 0.000001) {
+    std::cerr << "standalone video seek did not use the same timeline\n";
+    return 1;
+  }
+  const auto rotatedMovie = path.parent_path() / "video-rotated.mp4";
+  const auto unrotated = pmjs::MediaDecoder::decodeVideoFrame(
+    path.parent_path() / "video-unrotated.mp4", 0.0);
+  pmjs::VideoDecoderSession rotatedVideo(rotatedMovie);
+  const auto rotated = rotatedVideo.frame(0.0);
+  const auto rotatedStill = pmjs::MediaDecoder::decodeVideoFrame(rotatedMovie, 0.0);
+  if (!unrotated || !rotated || !rotatedStill || rotated->width != 16 || rotated->height != 32 ||
+      rotated->width != unrotated->height || rotated->height != unrotated->width ||
+      rotatedStill->width != rotated->width || rotatedStill->height != rotated->height ||
+      rotatedStill->rgba != rotated->rgba) {
+    std::cerr << "video display rotation did not produce the expected dimensions and frame\n";
+    return 1;
+  }
+  for (int y = 0; y < rotated->height; ++y) {
+    for (int x = 0; x < rotated->width; ++x) {
+      const auto pixel = rotated->rgba.begin() + (y * rotated->width + x) * 4;
+      const auto reference = unrotated->rgba.begin() + (x * unrotated->width + unrotated->width - 1 - y) * 4;
+      if (!std::equal(pixel, pixel + 4, reference)) {
+        std::cerr << "video display rotation placed pixels in the wrong orientation\n";
+        return 1;
+      }
+    }
+  }
+  pmjs::VideoDecoderSession rotatedBrowserVideo(rotatedMovie, false, true);
+  const auto rotatedBrowser = rotatedBrowserVideo.frame(0.0);
+  if (!rotatedBrowser || !rotatedBrowser->browser420 ||
+      rotatedBrowser->width != 16 || rotatedBrowser->height != 32) {
+    std::cerr << "video display rotation did not preserve browser color backing\n";
+    return 1;
   }
   pmjs::VideoDecoderSession changingColors(path.parent_path() / "video-matrix-switch.ts");
   for (int index = 0; index < 2; ++index) {

@@ -1,4 +1,5 @@
 #include "core/log.hpp"
+#include <cmath>
 #include <tuple>
 #include "node_addon_internal.hpp"
 #include "node_addon_video.hpp"
@@ -621,6 +622,8 @@ napi_value updateVideo(napi_env env, napi_callback_info info) try {
   const auto found = value.videos.find(asUint32(env, a.at(0)));
   if (found == value.videos.end()) throw std::runtime_error("invalid video handle");
   const double timestamp = asNumber(env, a.at(1));
+  if (!std::isfinite(timestamp) || timestamp < 0.0)
+    throw std::runtime_error("invalid video timestamp");
   const bool waitForFrame = a.size() > 2 && asBoolean(env, a[2]);
   auto& video = *found->second;
   const bool newTarget = timestamp != video.lastRequestedTimestamp;
