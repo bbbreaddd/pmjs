@@ -24,6 +24,7 @@
     "character-frames.js",
     "battle-pixi-transforms.js",
     "empty-character-sprites.js",
+    "step-prop-batches.js",
     "tileset-loading.js",
     "mirror-variable.js",
     "empty-picture-sprites.js",
