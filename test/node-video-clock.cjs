@@ -85,7 +85,11 @@ async function main() {
     assert.ok(Math.abs(video.currentTime - seek - 0.02) < 1e-8);
     video.loop = false;
     video.currentTime = resource.duration;
+    const endDeadline = performance.now() + 2000;
+    while (context.PMJS.web.video.update() && performance.now() < endDeadline) await delay(10);
     assert.equal(context.PMJS.web.video.update(), 0);
+    assert.equal(targets.at(-1), resource.duration);
+    assert.ok(native.media.updateVideo(resource.handle, resource.duration) > seek);
     assert.equal(video.ended, true);
     assert.equal(ended, 1);
     context.PMJS.web.video.update();

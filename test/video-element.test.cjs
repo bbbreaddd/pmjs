@@ -63,6 +63,96 @@ function makeHarness(videoResource, runtimeEnv) {
   return { context, calls, telemetry };
 }
 
+test('play rejects an empty source list and can load a later source with a URL', async () => {
+  const { context, calls } = makeHarness();
+  const video = context.document.createElement('video');
+  video.appendChild(context.document.createElement('source'));
+  await assert.rejects(video.play(), /No video source/);
+  const source = context.document.createElement('source');
+  source.src = 'movies/Opening.mp4';
+  video.appendChild(source);
+  await video.play();
+  assert.deepEqual(calls.loadVideo, ['movies/Opening.mp4']);
+});
+
+test('play honors the start position set before a deferred load', async () => {
+  const { context, calls } = makeHarness();
+  const video = context.document.createElement('video');
+  video.preload = 'none';
+  video.src = 'movies/Opening.mp4';
+  video.currentTime = 3;
+  assert.deepEqual(calls.loadVideo, []);
+  await video.play();
+  context.PMJS.web.video.update();
+  assert.deepEqual(calls.updateVideo, [[10, 3]]);
+});
+
+test('video tries the next source after decode failure and strips URL fragments before decoding escapes', async () => {
+  const { context, calls } = makeHarness();
+  const video = context.document.createElement('video');
+  const load = context.NativeHost.media.loadVideoAsync;
+  context.NativeHost.media.loadVideoAsync = (path, profile) => {
+    if (path === 'missing.mp4') {
+      calls.loadVideo.push(path);
+      return Promise.reject(new Error('missing video'));
+    }
+    return load(path, profile);
+  };
+  for (const url of ['missing.mp4', 'movies/clip%23one.mp4#t=1']) {
+    const source = context.document.createElement('source');
+    source.src = url;
+    video.appendChild(source);
+  }
+  await video.play();
+  assert.deepEqual(calls.loadVideo, ['missing.mp4', 'movies/clip#one.mp4']);
+});
+
+test('ending one video can pause another and replay without revisiting it in the same tick', async () => {
+  const { context, calls } = makeHarness();
+  const first = context.document.createElement('video');
+  const second = context.document.createElement('video');
+  first.src = 'first.mp4';
+  second.src = 'second.mp4';
+  await first.play();
+  await second.play();
+  second.onended = () => {
+    first.pause();
+    second.play();
+  };
+  second.currentTime = second.duration;
+  assert.equal(context.PMJS.web.video.update(), 1);
+  assert.deepEqual(calls.updateVideo, [[11, 12]]);
+  context.PMJS.web.video.update();
+  assert.deepEqual(calls.updateVideo, [[11, 12], [11, 0]]);
+});
+
+test('ending waits for the last frame, and seeking away from EOF resumes at the seek position', async () => {
+  const { context, calls } = makeHarness();
+  const video = context.document.createElement('video');
+  video.src = 'movies/Opening.mp4';
+  await video.play();
+  let complete = false;
+  const update = context.NativeHost.media.updateVideo;
+  context.NativeHost.media.updateVideo = (handle, time, wait) => {
+    if (time === video.duration) {
+      assert.equal(wait, true);
+      return complete;
+    }
+    return update(handle, time);
+  };
+  video.currentTime = video.duration;
+  assert.equal(context.PMJS.web.video.update(), 1);
+  assert.equal(video.ended, false);
+  complete = true;
+  assert.equal(context.PMJS.web.video.update(), 0);
+  assert.equal(video.ended, true);
+  video.currentTime = 4;
+  assert.equal(video.ended, false);
+  await video.play();
+  context.PMJS.web.video.update();
+  assert.deepEqual(calls.updateVideo, [[10, 4]]);
+});
+
 test('paused seek polls until the target is decoded without resuming playback', async () => {
   const { context } = makeHarness();
   const video = context.document.createElement('video'), calls = [];

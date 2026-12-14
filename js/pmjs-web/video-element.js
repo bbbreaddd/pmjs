@@ -89,6 +89,7 @@ Object.defineProperty(VideoElement.prototype, 'currentTime', {
   },
   set: function(value) {
     this._currentTime = Math.max(0, Number(value) || 0);
+    if (!(this.duration > 0) || this._currentTime < this.duration) this.ended = false;
     this._startOffset = this._currentTime; this._startedAt = performance.now();
     if (this.paused && this._media) {
       this._pausedSeek = this.duration > 0 ? Math.min(this._currentTime, this.duration) : this._currentTime;
@@ -183,36 +184,43 @@ VideoElement.prototype._failLoad = function(generation, error) {
 };
 VideoElement.prototype._loadNow = function(generation) {
   var video = this;
-  var source = this._src;
-  if (!source && this.children.length) source = this.children[0].src || '';
-  if (!source) return;
-  var loadPromise;
-  try {
-    this._loading = true;
-    this._nativeLoadStartedAt = performance.now();
-    videoTelemetry('native-load-start', {
-      generation: generation,
-      queueMs: this._loadRequestedAt === undefined ? null :
-        this._nativeLoadStartedAt - this._loadRequestedAt
-    });
-    var profile = PMJS.config && PMJS.config.videoColorProfile || 'chromium65';
-    if (typeof pmjsIsObjectURL === 'function' && pmjsIsObjectURL(source)) {
-      var blob = pmjsResolveObjectURL(source);
-      if (!blob) throw new Error('object URL is unavailable');
-      loadPromise = blob.arrayBuffer().then(function(bytes) {
-        if (generation !== video._loadGeneration) return null;
-        return NativeHost.media.loadVideoAsync(bytes, profile);
-      });
-    } else {
-      var encoded = source.split('?')[0].replace(/%(?![0-9a-f]{2})/gi, '%25');
-      var path = decodeURIComponent(encoded).replace(/^file:\/\/\/game\//, '').replace(/^\.\//, '');
-      loadPromise = NativeHost.media.loadVideoAsync(path, profile);
-    }
-  } catch (error) {
-    this._failLoad(generation, error);
+  var sources = this._src ? [this._src] : this.children
+    .filter(function(child) { return child.tagName === 'SOURCE' && child.src; })
+    .map(function(child) { return child.src; });
+  if (!sources.length) {
+    this._failLoad(generation, new Error('No video source is available'));
     return;
   }
-  loadPromise.then(function(media) {
+  this._nativeLoadStartedAt = performance.now();
+  videoTelemetry('native-load-start', {
+    generation: generation,
+    queueMs: this._loadRequestedAt === undefined ? null :
+      this._nativeLoadStartedAt - this._loadRequestedAt
+  });
+  var profile = PMJS.config && PMJS.config.videoColorProfile || 'chromium65';
+  async function loadSource() {
+    var lastError;
+    for (var source of sources) {
+      if (generation !== video._loadGeneration) return null;
+      try {
+        var resource = source.split(/[?#]/, 1)[0];
+        if (typeof pmjsIsObjectURL === 'function' && pmjsIsObjectURL(resource)) {
+          var blob = pmjsResolveObjectURL(resource);
+          if (!blob) throw new Error('object URL is unavailable');
+          resource = await blob.arrayBuffer();
+          if (generation !== video._loadGeneration) return null;
+        } else {
+          var encoded = resource.replace(/%(?![0-9a-f]{2})/gi, '%25');
+          resource = decodeURIComponent(encoded).replace(/^file:\/\/\/game\//, '').replace(/^\.\//, '');
+        }
+        return await NativeHost.media.loadVideoAsync(resource, profile);
+      } catch (error) {
+        lastError = error;
+      }
+    }
+    throw lastError;
+  }
+  loadSource().then(function(media) {
     if (!media) return;
     function discard() {
       try { NativeHost.media.releaseVideo(media.handle); }
@@ -290,7 +298,11 @@ VideoElement.prototype._queueLoad = function(generation) {
 };
 VideoElement.prototype.play = function() {
   ++this._playGeneration;
-  if (!this._media && !this._loading) this.load();
+  if (!this._media && !this._loading) {
+    var startTime = this._currentTime;
+    this.load();
+    this._currentTime = startTime;
+  }
   var video = this;
   var promise = new Promise(function(resolve, reject) {
     video._pendingPlayPromises.push({ resolve: resolve, reject: reject });
@@ -350,20 +362,22 @@ VideoElement.prototype._update = function() {
     return this._pausedSeek !== undefined || (!this.paused && !!this._media);
   }
   var time = this.currentTime;
-  if (this.duration > 0 && time >= this.duration) {
-    if (this.loop) { this.currentTime = time % this.duration; time = this.currentTime; }
-    else {
-      this._currentTime = this.duration; this.paused = true; this.ended = true;
-      if (this._audio) NativeHost.media.stopAudio(this._audio.handle);
-      this.dispatchEvent({ type: 'ended', target: this });
-      return !this.paused && !!this._media;
-    }
+  var atEnd = this.duration > 0 && time >= this.duration;
+  if (atEnd && this.loop) {
+    this.currentTime = time % this.duration;
+    time = this.currentTime;
+    atEnd = false;
   }
-  var frameTime = time;
-  if (frameTime !== this._decodedTime) {
+  var nativeEnded = false;
+  if (atEnd || time !== this._decodedTime) {
     try {
-      this._decodedTime = NativeHost.media.updateVideo(this._media.handle, frameTime);
-      var nativeEnded = !(this.duration > 0) && NativeHost.media.videoEnded(this._media.handle, time);
+      if (atEnd) {
+        if (!NativeHost.media.updateVideo(this._media.handle, this.duration, true)) return true;
+        time = this.duration;
+      } else {
+        this._decodedTime = NativeHost.media.updateVideo(this._media.handle, time);
+        nativeEnded = !(this.duration > 0) && NativeHost.media.videoEnded(this._media.handle, time);
+      }
     } catch (error) {
       this._currentTime = time;
       this.paused = true;
@@ -373,15 +387,15 @@ VideoElement.prototype._update = function() {
       this.dispatchEvent({ type: 'error', target: this, error: error });
       return !this.paused && !!this._media;
     }
-    if (nativeEnded) {
-      if (this.loop) { this.currentTime = 0; this._decodedTime = undefined; }
-      else {
-        this._currentTime = time; this.paused = true; this.ended = true;
-        if (this._audio) NativeHost.media.stopAudio(this._audio.handle);
-        this.dispatchEvent({ type: 'ended', target: this });
-        return !this.paused && !!this._media;
-      }
-    }
+  }
+  if (nativeEnded && this.loop) {
+    this.currentTime = 0;
+    this._decodedTime = undefined;
+  } else if (atEnd || nativeEnded) {
+    this._currentTime = time; this.paused = true; this.ended = true;
+    if (this._audio) NativeHost.media.stopAudio(this._audio.handle);
+    this.dispatchEvent({ type: 'ended', target: this });
+    return this._pausedSeek !== undefined || (!this.paused && !!this._media);
   }
   return true;
 };
@@ -390,9 +404,10 @@ globalThis.PMJS = globalThis.PMJS || {};
 PMJS.web = PMJS.web || {};
 PMJS.web.video = {
   update: function() {
-    for (var index = nativeVideos.length - 1; index >= 0; index--) {
-      var video = nativeVideos[index];
-      if (!video) continue;
+    var videos = nativeVideos.slice();
+    for (var index = videos.length - 1; index >= 0; index--) {
+      var video = videos[index];
+      if (nativeVideos.indexOf(video) < 0) continue;
       var playGeneration = video._playGeneration;
       var loadGeneration = video._loadGeneration;
       if (!video._update() && video._playGeneration === playGeneration &&
