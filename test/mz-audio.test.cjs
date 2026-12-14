@@ -52,6 +52,7 @@ function contextFor(options) {
   Request.prototype.send = function() {};
   const context = {
     console, __pmjsBuiltinRequire: require,
+    pmjsReportEventError: error => eventErrors.push(error),
     PMJS: { config: {}, tasks: {
       enqueue(callback, options) {
         if (stopped) { options.discard(); return false; }
@@ -250,11 +251,50 @@ test('MZ load listener errors remain event errors rather than decode failures', 
   const audio = new context.WebAudio('audio/se/tone.ogg');
   const error = new Error('guest callback');
   audio.addLoadListener(() => { throw error; });
+  audio.play(false);
   context.flushLoads();
   assert.equal(audio.isReady(), true);
   assert.equal(audio.isError(), false);
   assert.deepEqual(context.eventErrors, [error]);
+  assert.equal(context.NativeHost.media.calls.plays, 1);
   audio.clear();
+});
+
+test('MZ rejected starts notify completion and can retry at normal readiness', () => {
+  const context = contextFor();
+  let playing = false;
+  context.NativeHost.media.playAudio = () => false;
+  context.NativeHost.media.audioIsPlaying = () => playing;
+  const audio = new context.WebAudio('audio/me/jingle.ogg');
+  context.flushLoads();
+
+  let completed = 0;
+  audio.play(false);
+  audio.addStopListener(() => completed++);
+  assert.equal(audio.isError(), true);
+  assert.equal(context.PMJS.rpgmaker.audio.update(), 0);
+  assert.equal(audio.isPlaying(), false);
+  assert.equal(completed, 1);
+
+  context.NativeHost.media.playAudio = () => { playing = true; return true; };
+  audio.retry();
+  context.flushLoads();
+  assert.equal(audio.isError(), false);
+  assert.equal(audio.isPlaying(), true);
+  assert.equal(completed, 1);
+});
+
+test('MZ stop listeners continue after a guest callback throws', () => {
+  const context = contextFor();
+  const audio = context.playSe({ name: 'Tone', volume: 90, pitch: 100, pan: 0 });
+  const failure = new Error('stop failed');
+  let completed = 0;
+  audio.addStopListener(() => { throw failure; });
+  audio.addStopListener(() => completed++);
+  context.NativeHost.media.audioIsPlaying = () => false;
+  assert.equal(context.PMJS.rpgmaker.audio.update(), 0);
+  assert.deepEqual(context.eventErrors, [failure]);
+  assert.equal(completed, 1);
 });
 
 test('MZ shutdown discards pending notifications and late installations without guest callbacks', async () => {

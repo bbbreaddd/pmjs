@@ -6,6 +6,7 @@ function MzNativeWebAudio(url, intent) {
   this._loadListeners = [];
   this._stopListeners = [];
   this._playGeneration = 0;
+  this._startFailure = null;
   this._isReady = false;
   this._isPlaying = false;
   this._loop = false;
@@ -106,7 +107,7 @@ MzNativeWebAudio.prototype.isReady = function() {
 };
 
 MzNativeWebAudio.prototype.isError = function() {
-  return this._voice.error;
+  return this._voice.error || this._startFailure !== null;
 };
 
 MzNativeWebAudio.prototype.isPlaying = function() {
@@ -115,6 +116,7 @@ MzNativeWebAudio.prototype.isPlaying = function() {
 
 MzNativeWebAudio.prototype.play = function(loop, offset) {
   ++this._playGeneration;
+  this._startFailure = null;
   this._loop = !!loop;
   this._isPlaying = true;
   if (!this.isReady()) {
@@ -129,12 +131,15 @@ MzNativeWebAudio.prototype.play = function(loop, offset) {
   this._voice.pitch = Number(this.pitch);
   this._voice.pan = Number(this.pan);
   this._voice.absoluteGain = this._voice.volume;
-  this._voice.play(this._loop, Math.max(0, Number(offset) || 0));
+  if (!this._voice.play(this._loop, Math.max(0, Number(offset) || 0))) {
+    this._startFailure = 'pending';
+  }
   pmjsAudio.track(this);
 };
 
 MzNativeWebAudio.prototype.stop = function() {
   this._isPlaying = false;
+  this._startFailure = null;
   this._voice.stop();
   this._loadListeners.length = 0;
   this._drainStop();
@@ -155,10 +160,12 @@ MzNativeWebAudio.prototype.clear = function() {
 };
 
 MzNativeWebAudio.prototype.retry = function() {
+  var restart = this._isPlaying || this._startFailure !== null;
+  this._startFailure = null;
   this._voice.cancelPending();
   this._voice.resetForReload();
   this._startSource();
-  if (this._isPlaying) this.play(this._loop, 0);
+  if (restart) this.play(this._loop, 0);
 };
 
 MzNativeWebAudio.prototype.seek = function() {
@@ -193,7 +200,8 @@ MzNativeWebAudio.prototype.addStopListener = function(listener) {
 MzNativeWebAudio.prototype._drainStop = function() {
   while (this._stopListeners.length) {
     var listener = this._stopListeners.shift();
-    listener();
+    try { listener(); }
+    catch (error) { pmjsReportEventError(error); }
   }
 };
 
@@ -201,7 +209,8 @@ MzNativeWebAudio.prototype._onLoad = function() {
   var generation = this._voice.loadGeneration;
   while (this._loadListeners.length && generation === this._voice.loadGeneration) {
     var listener = this._loadListeners.shift();
-    listener();
+    try { listener(); }
+    catch (error) { pmjsReportEventError(error); }
   }
 };
 
@@ -209,6 +218,11 @@ MzNativeWebAudio.prototype._poll = function() {
   if (this._voice.loading) return true;
   if (this._voice.error) return this._isPlaying;
   var status = this._voice.pollNative();
+  if (this._startFailure === 'pending') {
+    this._startFailure = 'handled';
+    this._voice.cancelPending();
+    status = 'stopped';
+  }
   if (status === 'stopped') {
     this._isPlaying = false;
     this._drainStop();

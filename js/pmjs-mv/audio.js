@@ -16,6 +16,7 @@ function MvNativeWebAudio(url, intent) {
   this._loadListeners = [];
   this._stopListeners = [];
   this._playGeneration = 0;
+  this._startFailure = null;
   this._volume = 1;
   this._pendingFadeIn = null;
   this._loadEpoch = 0;
@@ -26,7 +27,8 @@ function MvNativeWebAudio(url, intent) {
   var self = this;
   this._voice.onInstalled = function() {
     if (self._voice.autoPlay) {
-      if (self._pendingFadeIn !== null) self.fadeIn(self._pendingFadeIn);
+      if (!self._voice.wasPlaying) self._startFailure = 'pending';
+      else if (self._pendingFadeIn !== null) self.fadeIn(self._pendingFadeIn);
       else self.setValueAtTime(self._volume);
     }
     self._onLoad();
@@ -127,7 +129,7 @@ MvNativeWebAudio.prototype.isReady = function() {
 };
 
 MvNativeWebAudio.prototype.isError = function() {
-  return this._voice.error;
+  return this._voice.error || this._startFailure !== null;
 };
 
 MvNativeWebAudio.prototype.isPlaying = function() {
@@ -140,13 +142,16 @@ MvNativeWebAudio.prototype.bufferSize = function() {
 
 MvNativeWebAudio.prototype.play = function(loop, offset) {
   ++this._playGeneration;
-  this._voice.play(loop, offset);
+  this._startFailure = null;
+  this.cancelScheduledValues(0);
   this.setValueAtTime(this._volume);
+  if (!this._voice.play(loop, offset) && this._voice.handle) this._startFailure = 'pending';
   pmjsAudio.track(this);
 };
 
 MvNativeWebAudio.prototype.stop = function() {
   this._voice.stop();
+  this._startFailure = null;
   this._pendingFadeIn = null;
   this._drainStop();
 };
@@ -213,11 +218,19 @@ MvNativeWebAudio.prototype._onLoad = function() {
 MvNativeWebAudio.prototype._drainStop = function() {
   while (this._stopListeners.length) {
     var listener = this._stopListeners.shift();
-    listener();
+    try { listener(); }
+    catch (error) { pmjsReportEventError(error); }
   }
 };
 
 MvNativeWebAudio.prototype._poll = function() {
+  if (this._startFailure === 'pending') {
+    this._startFailure = 'handled';
+    this._voice.cancelPending();
+    this._pendingFadeIn = null;
+    this._drainStop();
+    return this._voice.nativePlaying();
+  }
   var status = this._voice.pollNative();
   if (status === 'loading') return true;
   if (status === 'stopped') {
@@ -266,7 +279,8 @@ AudioManager.createBuffer = function(folder, name) {
 AudioManager.shouldUseHtml5Audio = function() { return false; };
 AudioManager.checkWebAudioError = function(buffer) {
   if (buffer && buffer.isError()) {
-    throw new Error('Failed to load: ' + (buffer.url || buffer._url));
+    var operation = buffer._startFailure ? 'play' : 'load';
+    throw new Error('Failed to ' + operation + ': ' + (buffer.url || buffer._url));
   }
 };
 SceneManager.initAudio = function() {};

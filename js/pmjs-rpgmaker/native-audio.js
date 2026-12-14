@@ -197,6 +197,7 @@ NativeAudioVoice.prototype.fetchEncrypted = function(encryptedPath, decryptFn) {
   request.open('GET', encryptedPath);
   request.responseType = 'arraybuffer';
   request.onload = function() {
+    if (generation !== this.loadGeneration) return;
     try {
       if (request.status >= 400) throw new Error('HTTP status ' + request.status);
       var bytes = decryptFn(request.response);

@@ -424,6 +424,50 @@ test('a stop listener can restart audio without losing completion polling', asyn
   assert.equal(tracked(), 0);
 });
 
+test('failed native starts report an error and notify listeners on the next poll', async () => {
+  const context = contextFor({ hasEncryptedAudio: false });
+  context.NativeHost.media.loadAudio = () => ({ handle: 1, duration: 1 });
+  const url = context.URL.createObjectURL(new Blob([Uint8Array.of(1)]));
+
+  for (const source of ['audio/me/test.ogg', url]) {
+    context.NativeHost.media.playAudio = () => false;
+    const audio = new context.WebAudio(source);
+    let stopped = 0;
+    audio.play(false);
+    audio.addStopListener(() => stopped++);
+    await settle();
+    assert.equal(audio.isError(), true);
+    assert.throws(() => context.AudioManager.checkWebAudioError(audio), /Failed to play/);
+    assert.equal(stopped, 0);
+    assert.equal(context.PMJS.rpgmaker.audio.update(), 0);
+    assert.equal(stopped, 1);
+    assert.equal(audio._autoPlay, false);
+    assert.equal(context.PMJS.rpgmaker.audio.update(), 0);
+    assert.equal(stopped, 1);
+    context.NativeHost.media.playAudio = () => true;
+    audio.play(false);
+    assert.equal(audio.isError(), false);
+    audio.stop();
+  }
+  context.URL.revokeObjectURL(url);
+});
+
+test('a throwing stop listener is reported and remaining listeners still run', () => {
+  const context = contextFor({ hasEncryptedAudio: false });
+  context.NativeHost.media.loadAudio = () => ({ handle: 1, duration: 1 });
+  const errors = [];
+  context.pmjsReportEventError = error => errors.push(error);
+  const audio = new context.WebAudio('audio/se/test.ogg');
+  const failure = new Error('stop listener failed');
+  let stopped = 0;
+  audio.addStopListener(() => { throw failure; });
+  audio.addStopListener(() => stopped++);
+  audio.play(false);
+  assert.equal(context.PMJS.rpgmaker.audio.update(), 0);
+  assert.deepEqual(errors, [failure]);
+  assert.equal(stopped, 1);
+});
+
 test('fade-out cancels autoplay while an object URL is loading', async () => {
   const context = contextFor({ hasEncryptedAudio: false });
   const calls = [];
@@ -508,6 +552,26 @@ test('MV fadeOut fades gain without stopping the source', () => {
   audio.fadeOut(1.5);
   assert.deepEqual(calls, []);
   assert.deepEqual(context.gainEvents, [[1, false, 1, 0], [1, true, 0, 1.5]]);
+});
+
+test('replaying a cached MV buffer cancels the previous playback’s fade', () => {
+  const context = contextFor({ hasEncryptedAudio: false });
+  let now = 10;
+  context.NativeHost.media.audioContextTime = () => now;
+  context.NativeHost.media.loadAudio = () => ({ handle: 1, duration: 3 });
+  const audio = new context.WebAudio('audio/bgm/theme.ogg');
+  audio.volume = 0.625;
+  audio.play(true, 0);
+  audio.fadeOut(1);
+  audio.stop();
+
+  now = 10.25;
+  context.gainEvents.length = 0;
+  context.NativeHost.media.playAudio = () => {
+    assert.deepEqual(context.gainEvents, [['cancel', 1, 0], [1, false, 0.625, 10.25]]);
+    return true;
+  };
+  audio.play(true, 0);
 });
 
 test('MV fadeTo reaches native audio without stopping', () => {
@@ -712,6 +776,7 @@ test('MV clear invalidates delayed retry and resignation before stop listeners r
 
 test('MV encrypted retry ignores stale completion and failure from the previous attempt', () => {
   const requests = [], scheduled = [], starts = [];
+  let decryptions = 0;
   function Request() {
     this.status = 200;
     this.response = Uint8Array.of(1, 2).buffer;
@@ -721,7 +786,7 @@ test('MV encrypted retry ignores stale completion and failure from the previous 
   Request.prototype.send = function() {};
   const context = contextFor({ hasEncryptedAudio: true,
     extToEncryptExt: path => path.replace(/\.ogg$/, '.rpgmvo'),
-    decryptArrayBuffer: bytes => bytes }, Request);
+    decryptArrayBuffer: bytes => { decryptions++; return bytes; } }, Request);
   context.console = { log() {}, error() {} };
   let failures = 0;
   context.ResourceHandler = { createLoader(_url, retry) {
@@ -738,9 +803,11 @@ test('MV encrypted retry ignores stale completion and failure from the previous 
   scheduled.shift()();
   requests[0].onload();
   requests[0].onerror();
+  assert.equal(decryptions, 0);
   assert.equal(context.loadedBytes.length, 0);
   assert.equal(failures, 1);
   requests[1].onload();
+  assert.equal(decryptions, 1);
   assert.equal(audio.isReady(), true);
   assert.equal(audio.isError(), false);
   assert.equal(loaded, 1);
