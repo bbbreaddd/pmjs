@@ -66,7 +66,7 @@ function createStorage(root) {
       throw Object.assign(new Error(`save path escapes root: ${filename}`), { code: 'EACCES' });
     }
   }
-  function resolve(relative) {
+  function resolve(relative, followFinal = true) {
     const value = String(relative).replace(/\\/g, '/');
     if (!value || value.startsWith('/') || value.split('/').includes('..')) {
       throw new Error(`invalid save path: ${relative}`);
@@ -78,7 +78,7 @@ function createStorage(root) {
     let current = saveRoot;
     for (const component of path.relative(saveRoot, resolved).split(path.sep)) {
       current = path.join(current, component);
-      checkContained(current);
+      if (followFinal || current !== resolved) checkContained(current);
     }
     return resolved;
   }
@@ -96,7 +96,9 @@ function createStorage(root) {
       return fileHandle(filename, flags, mode, () => { ++mutationGeneration; });
     },
     stat(relative, options) { return fs.statSync(this.resolvePath(relative), options); },
-    lstat(relative, options) { return fs.lstatSync(this.resolvePath(relative), options); },
+    lstat(relative, options) {
+      return fs.lstatSync(relative === '' || relative === '.' ? this.resolvePath(relative) : resolve(relative, false), options);
+    },
     access(relative, mode) { return fs.accessSync(this.resolvePath(relative), mode); },
     mkdir(relative, options) {
       mutationGeneration++;
@@ -129,6 +131,14 @@ function createStorage(root) {
       catch (error) { if (error.code === 'ENOENT') return null; throw error; }
       let position = start, reading = false, closed = false;
       return {
+        descriptor() { return file.fd; },
+        read(size) {
+          if (reading) throw new Error('file read already in progress');
+          const bytes = Buffer.allocUnsafe(size);
+          const count = fs.readSync(file.fd, bytes, 0, size, position);
+          position += count;
+          return bytes.subarray(0, count);
+        },
         async readAsync(maxBytes) {
           if (!Number.isSafeInteger(maxBytes) || maxBytes < 0 || maxBytes > 0xffffffff) {
             throw new RangeError('invalid read size');
@@ -269,7 +279,7 @@ function createStorage(root) {
     },
     remove(relative) {
       mutationGeneration++;
-      const destination = resolve(relative);
+      const destination = resolve(relative, false);
       try { fs.unlinkSync(destination); }
       catch (error) { if (error.code === 'ENOENT') return; throw error; }
       syncDirectory(path.dirname(destination));
@@ -348,7 +358,8 @@ function createGameFilesystem(host, root) {
     let source, destination;
     if (contents !== null && (!intent || typeof intent.source !== 'string' ||
         typeof intent.destination !== 'string' || typeof intent.staging !== 'string' ||
-        typeof intent.directory !== 'boolean')) {
+        typeof intent.directory !== 'boolean' ||
+        (intent.move !== undefined && (typeof intent.move !== 'boolean' || (intent.move && intent.directory))))) {
       throw new Error('invalid game filesystem rename journal');
     }
     if (intent) {
@@ -373,21 +384,39 @@ function createGameFilesystem(host, root) {
     const staging = path.join(overlayRoot, intent.staging);
     const value = path.join(staging, 'value');
     const caseOnly = key(source) === key(destination);
+    const sourcePath = physical(source);
     const destinationPath = caseOnly
       ? path.join(physical(path.posix.dirname(destination)), path.posix.basename(destination))
       : physical(destination);
-    if (fs.existsSync(value)) {
+    function moveEntry(from) {
+      // A staged symlink can be dangling until it reaches the destination.
+      for (const directory of [path.dirname(from), path.dirname(destinationPath)]) {
+        transactions.resolvePath(path.relative(overlayRoot, directory));
+      }
+      fs.renameSync(from, destinationPath);
+    }
+    if (intent.move) {
+      // The journal precedes the inode move. A missing source means it already moved.
+      if (sourcePath !== destinationPath && fs.lstatSync(sourcePath, { throwIfNoEntry: false })) {
+        moveEntry(sourcePath);
+      } else if (!fs.lstatSync(destinationPath, { throwIfNoEntry: false })) {
+        throw error('ENOENT', destination);
+      }
+      syncDirectory(path.dirname(destinationPath));
+      if (path.dirname(sourcePath) !== path.dirname(destinationPath)) syncDirectory(path.dirname(sourcePath));
+    } else if (fs.lstatSync(value, { throwIfNoEntry: false })) {
       if (caseOnly && fs.existsSync(physical(source))) {
         fs.rmSync(physical(source), { recursive: true, force: true });
         syncDirectory(path.dirname(destinationPath));
       }
       if (intent.directory && fs.existsSync(physical(destination))) fs.rmdirSync(physical(destination));
-      transactions.rename(intent.staging + '/value', path.relative(overlayRoot, destinationPath));
+      moveEntry(value);
+      syncDirectory(path.dirname(destinationPath));
+      syncDirectory(staging);
     }
     hide(source);
     if (intent.directory) hide(destination);
-    const sourcePath = physical(source);
-    if (!caseOnly && fs.existsSync(sourcePath)) {
+    if (!intent.move && !caseOnly && fs.lstatSync(sourcePath, { throwIfNoEntry: false })) {
       fs.rmSync(sourcePath, { recursive: true, force: true });
       syncDirectory(path.dirname(sourcePath));
     }
@@ -396,7 +425,12 @@ function createGameFilesystem(host, root) {
     return true;
   }
   function copy(name, destination) {
-    if (host.isDirectory(name)) {
+    const upper = physical(name);
+    const source = fs.lstatSync(upper, { throwIfNoEntry: false })?.isSymbolicLink() ? upper : resolvedPath(name);
+    if (fs.lstatSync(source).isSymbolicLink()) {
+      fs.symlinkSync(fs.readlinkSync(source), destination);
+      syncDirectory(path.dirname(destination));
+    } else if (host.isDirectory(name)) {
       transactions.makeDirectory(path.relative(overlayRoot, destination));
       for (const child of host.readDirectory(name)) copy(name + '/' + child, path.join(destination, child));
     } else {
@@ -442,7 +476,12 @@ function createGameFilesystem(host, root) {
       });
     },
     stat(relative, options) { return fs.statSync(resolvedPath(relative), options); },
-    lstat(relative, options) { return fs.lstatSync(resolvedPath(relative), options); },
+    lstat(relative, options) {
+      const name = normalize(relative);
+      const link = fs.lstatSync(physical(name), { ...options, throwIfNoEntry: false });
+      if (link?.isSymbolicLink()) return link;
+      return fs.lstatSync(resolvedPath(relative), options);
+    },
     access(relative, mode) {
       const physicalPath = resolvedPath(relative);
       // Writes target the overlay, never the read-only source tree.
@@ -511,11 +550,11 @@ function createGameFilesystem(host, root) {
     remove(relative) {
       const name = normalize(relative);
       return mutate([name], () => {
-        if (!host.exists(name)) throw error('ENOENT', name);
-        if (host.isDirectory(name)) throw error('EISDIR', name);
+        const entry = this.lstat(name);
+        if (entry.isDirectory()) throw error('EISDIR', name);
         hide(name);
         const filename = physical(name);
-        if (fs.existsSync(filename)) {
+        if (fs.lstatSync(filename, { throwIfNoEntry: false })) {
           fs.unlinkSync(filename);
           syncDirectory(path.dirname(filename));
         }
@@ -525,10 +564,10 @@ function createGameFilesystem(host, root) {
       const source = normalize(from), destination = normalize(to);
       return mutate([source, destination], () => {
         if (source === '.' || destination === '.') throw error('EBUSY', source);
-        if (!host.exists(source)) throw error('ENOENT', source);
+        const sourceEntry = this.lstat(source);
         if (source === destination) return;
         if (key(destination).startsWith(key(source) + '/')) throw error('EINVAL', destination);
-        const directory = host.isDirectory(source);
+        const directory = sourceEntry.isDirectory();
         if (key(source) !== key(destination) && host.exists(destination)) {
           if (host.isDirectory(destination) && key(source).startsWith(key(destination) + '/')) {
             throw error('ENOTEMPTY', destination);
@@ -539,13 +578,17 @@ function createGameFilesystem(host, root) {
         parents(destination);
         const staging = fs.mkdtempSync(path.join(overlayRoot, 'rename-'));
         try {
-          if (!directory && readPrevious) {
+          const upper = fs.lstatSync(physical(source), { throwIfNoEntry: false });
+          const move = !readPrevious && !directory && !!upper;
+          if (move) {
+            syncDirectory(overlayRoot);
+          } else if (!directory && readPrevious) {
             transactions.writeBytes(path.relative(overlayRoot, path.join(staging, 'value')), readPrevious(source));
           } else {
             copy(source, path.join(staging, 'value'));
           }
           // Publish recovery intent before changing either visible path.
-          transactions.writeText('rename.json', JSON.stringify({ source, destination, directory,
+          transactions.writeText('rename.json', JSON.stringify({ source, destination, directory, move,
             staging: path.basename(staging) }));
           recoverRename();
         } finally {

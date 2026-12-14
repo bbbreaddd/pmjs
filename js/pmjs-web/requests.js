@@ -10,6 +10,26 @@ function requestMapFallbackPath(path) {
     ? path.replace(/\/maps\/Map(\d+)\.json$/i, '/maps/map$1.json') : null;
 }
 
+function requestLocalPath(url) {
+  return decodeResourceUrlPath(url.replace(/^file:\/\/\/game\//, '/game/').replace(/^\.\//, ''));
+}
+
+function readLocalRequest(path, async) {
+  var writable = writablePath(path);
+  var storage = NativeHost.storage;
+  if (writable !== null && storage) {
+    var bytes = async ? storage.readBytesAsync(writable) : storage.readBytes(writable);
+    function initial(contents) {
+      var missing = PMJS.config.missingTextFiles || {};
+      return contents === null && Object.prototype.hasOwnProperty.call(missing, writable)
+        ? Buffer.from(String(missing[writable]), 'utf8') : contents;
+    }
+    return async ? bytes.then(initial) : initial(bytes);
+  }
+  var resolved = gameReadPath(path);
+  return async ? readGameBytesAsync(resolved) : readGameBytes(resolved);
+}
+
 function localFetchResponse(target, bytes) {
   var status = bytes === null ? 404 : 200;
   var body = bytes === null ? new ArrayBuffer(0) : requestArrayBuffer(bytes);
@@ -37,8 +57,7 @@ globalThis.fetch = function(url) {
       reject(new TypeError('network fetch is unavailable: ' + target));
       return;
     }
-    var encoded = target.replace(/^file:\/\/\/game\//, '').replace(/^\.\//, '');
-    var path = gameReadPath(decodeResourceUrlPath(encoded));
+    var path = requestLocalPath(target);
     function deliver(bytes, error) {
       PMJS.tasks.enqueue(function() {
         if (error) { reject(error); return; }
@@ -48,7 +67,7 @@ globalThis.fetch = function(url) {
       }, { errorMode: 'event' });
     }
     PMJS.tasks.enqueue(function() {
-      Promise.resolve().then(function() { return readGameBytesAsync(path); }).then(
+      Promise.resolve().then(function() { return readLocalRequest(path, true); }).then(
         function(bytes) { deliver(bytes, null); }, function(error) { deliver(null, error); });
     });
   });
@@ -131,16 +150,16 @@ XMLHttpRequest.prototype.send = function() {
     if (!binary) request.responseText = contents;
   }
   function requestPath() {
-    return gameReadPath(decodeResourceUrlPath(url.replace(/^file:\/\/\/game\//, '')));
+    return requestLocalPath(url);
   }
   if (!this._async) {
     var contents = null;
     try {
       var path = requestPath();
-      contents = readGameBytes(path);
+      contents = readLocalRequest(path, false);
       var fallback = contents === null && requestMapFallbackPath(path);
       if (fallback) {
-        contents = readGameBytes(fallback);
+        contents = readLocalRequest(fallback, false);
       }
       if (contents !== null) contents = binary ? requestArrayBuffer(contents) : new TextDecoder().decode(contents);
     } catch (_) { contents = null; }
@@ -198,10 +217,10 @@ XMLHttpRequest.prototype.send = function() {
     if (!current()) return;
     Promise.resolve().then(function() {
       var path = requestPath();
-      return readGameBytesAsync(path).then(function(bytes) {
+      return readLocalRequest(path, true).then(function(bytes) {
         var fallback = current() && bytes === null && requestMapFallbackPath(path);
         if (fallback) {
-          return readGameBytesAsync(fallback);
+          return readLocalRequest(fallback, true);
         }
         return bytes;
       });

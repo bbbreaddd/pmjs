@@ -87,6 +87,16 @@ int main() try {
           "ordinary files must not require individual canonicalization");
   require(scanned.readText("NESTED/127.TXT") == "data", "scan lost an ordinary file");
 
+  const auto mixedRoot = scanFixture.path() / "mixed";
+  std::filesystem::create_directories(mixedRoot / "DATA");
+  write(mixedRoot / "data", "file");
+  bool rejectedMixedTypes = false;
+  try { pmjs::Vfs mixed(mixedRoot); }
+  catch (const std::runtime_error& error) {
+    rejectedMixedTypes = std::string(error.what()).starts_with("case-insensitive path collision:");
+  }
+  require(rejectedMixedTypes, "case-equivalent file and directory were both indexed");
+
   const auto overlay = fixture.path() / "overlay";
   std::filesystem::create_directories(overlay / "files" / "data");
   std::filesystem::create_directories(overlay / "deleted");
@@ -195,6 +205,11 @@ int main() try {
   auto entry = pmjs::Vfs::DerivedFile{"IMG/A.PNG", "img/a.png_", "data/System.json", cache,
     pmjs::Vfs::fileIdentity(mediaRoot / "img/a.png_"),
     pmjs::Vfs::fileIdentity(mediaRoot / "data/System.json"), {}};
+  auto blockedEntry = entry;
+  blockedEntry.logical = "data/System.json/derived.png";
+  media.installDerivedFiles({blockedEntry});
+  require(!media.exists(blockedEntry.logical) && !media.resolvePath(blockedEntry.logical),
+          "derived file resolved beneath a base-layer regular file");
   const auto changedField = [](std::string identity, std::size_t fromEnd) {
     auto end = identity.size();
     for (std::size_t i = 0; i < fromEnd; ++i) end = identity.rfind(':', end - 1);

@@ -170,11 +170,22 @@ function fsReaderStopListener(reader) {
 function bufferedStreamReader(contents, offset) {
   if (contents === null) return null;
   var bytes = Buffer.from(contents);
-  return { readAsync: function(size) {
+  function read(size) {
     var chunk = bytes.subarray(offset, offset + size);
     offset += chunk.length;
-    return Promise.resolve(chunk);
-  }, close: function() { bytes = null; } };
+    return chunk;
+  }
+  return {
+    read: read,
+    readAt: function(size, at) { return bytes.subarray(at, at + size); },
+    readAsync: async function(size) { return read(size); },
+    stat: function(options) {
+      return { size: options && options.bigint ? BigInt(bytes.length) : bytes.length,
+        isFile: function() { return true; }, isDirectory: function() { return false; },
+        isSymbolicLink: function() { return false; } };
+    },
+    close: function() { bytes = null; }
+  };
 }
 
 function FsReadStream(path, options) {
@@ -197,8 +208,14 @@ function FsReadStream(path, options) {
     rangeError.code = 'ERR_OUT_OF_RANGE'; throw rangeError;
   }
   var Readable = globalThis.__pmjsBuiltinRequire('stream').Readable;
-  var reader, demand = 0, queued = false, position = start;
+  var reader, descriptor = null, demand = 0, queued = false, position = start;
+  function releaseDescriptor() {
+    if (descriptor !== null) fsDescriptors.delete(descriptor);
+    descriptor = null;
+    stream.fd = null;
+  }
   function discardReader() {
+    releaseDescriptor();
     var closing = reader; reader = null;
     if (closing) fsCloseDiscardedReader(closing);
   }
@@ -210,7 +227,7 @@ function FsReadStream(path, options) {
       var size = Math.min(demand, end === Infinity ? Infinity : end - position + 1);
       var reading = reader;
       demand = 0;
-      Promise.resolve().then(function() { return reading.readAsync(size); }).then(function(contents) {
+      Promise.resolve().then(function() { return size > 0 ? reading.readAsync(size) : Buffer.alloc(0); }).then(function(contents) {
         PMJS.tasks.enqueue(function() {
           queued = false;
           if (stream.destroyed) return;
@@ -232,6 +249,7 @@ function FsReadStream(path, options) {
     read: function(size) { demand = size || 1; scheduleRead(); },
     destroy: function(error, callback) {
       if (removeStopListener) removeStopListener();
+      releaseDescriptor();
       var closing = reader; reader = null;
       Promise.resolve().then(function() { if (closing) return closing.close(); }).then(
         function() { callback(error); }, function(closeError) { callback(error || closeError); });
@@ -240,6 +258,7 @@ function FsReadStream(path, options) {
   var guestStream = typeof PMJS.tasks.wrapNodeEmitter === 'function'
     ? PMJS.tasks.wrapNodeEmitter(stream, ['emit', 'push', 'read']) : stream;
   var removeStopListener;
+  stream.fd = null;
   stream.path = path;
   PMJS.tasks.enqueue(function() {
     if (stream.destroyed) return;
@@ -262,7 +281,37 @@ function FsReadStream(path, options) {
           if (stream.destroyed) { fsCloseDiscardedReader(opened); return; }
           reader = opened;
           if (PMJS.tasks.onStop) removeStopListener = fsReaderStopListener(opened);
-          stream.emit('open', 0);
+          if (opened.descriptor || opened.stat) {
+            var fs = globalThis.__pmjsBuiltinRequire('fs');
+            descriptor = nextFsDescriptor++;
+            fsDescriptors.set(descriptor, {
+              read: function(buffer, offset, length, at) {
+                if (offset && typeof offset === 'object') {
+                  at = offset.position; length = offset.length; offset = offset.offset;
+                }
+                var target = Buffer.from(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+                offset = offset === undefined ? 0 : offset;
+                length = length === undefined ? target.length - offset : length;
+                var sequential = at == null || at === -1;
+                if (!sequential && opened.descriptor) return fs.readSync(opened.descriptor(), target, offset, length, at);
+                if (![offset, length].every(Number.isSafeInteger) || offset < 0 || length < 0 ||
+                    offset + length > target.length || (!sequential && (!Number.isSafeInteger(at) || at < 0))) {
+                  throw new RangeError('invalid file read range');
+                }
+                var chunk = sequential ? opened.read(length) : opened.readAt(length, at);
+                if (sequential) position += chunk.byteLength;
+                return Buffer.from(chunk).copy(target, offset);
+              },
+              write: function() { throw Object.assign(new Error('file is read-only'), { code: 'EBADF' }); },
+              stat: function(options) {
+                return opened.descriptor ? fs.fstatSync(opened.descriptor(), options) : opened.stat(options);
+              },
+              sync: function() { if (opened.descriptor) fs.fsyncSync(opened.descriptor()); },
+              close: function() { stream.destroy(); }
+            });
+            stream.fd = descriptor;
+          }
+          stream.emit('open', descriptor);
           stream.emit('ready');
           scheduleRead();
         }, { discard: function() {

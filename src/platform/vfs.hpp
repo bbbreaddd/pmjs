@@ -20,6 +20,7 @@ class FileReader {
   FileReader(const FileReader&) = delete;
   FileReader& operator=(const FileReader&) = delete;
   std::vector<std::uint8_t> read(std::size_t maxBytes);
+  int descriptor() const { return descriptor_; }
   void close();
  private:
   int descriptor_;
@@ -39,7 +40,7 @@ class Vfs {
     std::string sourceHash, settingsHash, fileHash;
     std::shared_ptr<std::mutex> identityMutex = std::make_shared<std::mutex>();
   };
-  explicit Vfs(std::filesystem::path root);
+  explicit Vfs(std::filesystem::path root, bool logicalLinks = false);
 
   static std::string fileIdentity(const std::filesystem::path& path);
   void installDerivedFiles(const std::vector<DerivedFile>& files, bool catalog = false,
@@ -70,7 +71,7 @@ class Vfs {
  private:
   bool hasFileAncestor(const std::string& key) const;
   static std::optional<std::string> normalize(const std::string& path);
-  std::optional<std::filesystem::path> resolveOriginal(const std::string& path) const;
+  std::optional<std::filesystem::path> resolveOriginal(const std::string& path, unsigned links = 0) const;
   void indexPath(const std::filesystem::path& path);
   void scanDirectory(const std::filesystem::path& path);
   void indexEntry(const std::filesystem::path& path, std::filesystem::file_status status);
@@ -92,6 +93,8 @@ class Vfs {
   std::shared_ptr<const std::unordered_map<std::string, DerivedFile>> derived_;
   std::filesystem::path root_;
   ScanStats scanStats_;
+  bool logicalLinks_;
+  std::unordered_map<std::string, std::string> links_;
   std::unordered_map<std::string, std::filesystem::path> files_;
   std::unordered_map<std::string, std::filesystem::path> directories_;
 };

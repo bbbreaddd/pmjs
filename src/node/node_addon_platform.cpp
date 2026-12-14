@@ -58,6 +58,14 @@ napi_value closeFileReader(napi_env env, napi_callback_info info) try {
   return undefined(env);
 } catch (const std::exception& error) { return throwFileError(env, error); }
 
+napi_value fileReaderDescriptor(napi_env env, napi_callback_info info) try {
+  const auto& owner = fileReader(env, info);
+  if (!owner.reader) throw std::system_error(EBADF, std::generic_category(), "file descriptor");
+  napi_value result;
+  check(env, napi_create_int32(env, owner.reader->descriptor(), &result), "cannot return file descriptor");
+  return result;
+} catch (const std::exception& error) { return throwFileError(env, error); }
+
 enum class FileOperation { bytes, open, chunk };
 struct AsyncFileRead {
   napi_env env = nullptr;
@@ -107,6 +115,7 @@ napi_value wrapReader(napi_env env, std::shared_ptr<pmjs::FileReader> reader) {
   napi_value result = moduleObject(env);
   method(env, result, "read", readFileChunk);
   method(env, result, "readAsync", readFileChunkAsync);
+  method(env, result, "descriptor", fileReaderDescriptor);
   method(env, result, "close", closeFileReader);
   check(env, napi_wrap(env, result, owner.get(), [](napi_env, void* value, void*) {
     delete static_cast<ReaderOwner*>(value);

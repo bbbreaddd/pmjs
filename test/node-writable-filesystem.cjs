@@ -17,16 +17,19 @@ fs.writeFileSync(path.join(gameRoot, 'data/Keep.txt'), 'keep');
 fs.mkdirSync(path.join(gameRoot, 'aliases'));
 fs.writeFileSync(path.join(gameRoot, 'aliases/Alias.json'), '{"value":"replacement"}');
 fs.writeFileSync(path.join(gameRoot, 'aliases/Alias.KEL'), '{"value":"original"}');
+fs.mkdirSync(path.join(gameRoot, 'links'));
+fs.writeFileSync(path.join(gameRoot, 'links/target.txt'), 'original');
+fs.symlinkSync('target.txt', path.join(gameRoot, 'links/source.txt'));
 native.initialize({ gameRoot, width: 32, height: 32, windowTitle: 'Writable filesystem' });
 test.after(() => { native.runtime.quit(); fs.rmSync(base, { recursive: true, force: true }); });
 
-function fixture(t) {
+function fixture(t, config = {}) {
   const root = temporaryDirectory('pmjs-game-files-');
   const overlay = path.join(root, 'save/game-files');
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const host = createGameFilesystem(native.fs, overlay);
   const context = vm.createContext({ Buffer, TextDecoder, __pmjsBuiltinRequire: require, performance: { now: () => 0 },
-    PMJS: { config: {} }, NativeHost: { fs: host, storage: createStorage(path.join(root, 'save')) } });
+    PMJS: { config }, NativeHost: { fs: host, storage: createStorage(path.join(root, 'save')) } });
   for (const name of ['events', 'scheduler', 'filesystem', 'requests']) {
     const filename = path.resolve(__dirname, '../js/pmjs-web', name + '.js');
     vm.runInContext(fs.readFileSync(filename, 'utf8'), context, { filename });
@@ -354,6 +357,94 @@ test('rename validation preserves the source on invalid destination and matches 
   guest.renameSync('data/Original.txt', 'result');
   assert.equal(host.readText('result'), 'original');
   assert.equal(host.exists('data/Original.txt'), false);
+});
+
+test('an overlay rename preserves writes through an open descriptor', t => {
+  const { guest, restart } = fixture(t);
+  guest.writeFileSync('data/fd.txt', 'original');
+  const fd = guest.openSync('data/fd.txt', 'r+');
+  try {
+    guest.renameSync('data/fd.txt', 'data/moved.txt');
+    guest.writeSync(fd, 'new', 0, 'utf8');
+    assert.equal(guest.readFileSync('data/moved.txt', 'utf8'), 'newginal');
+    assert.equal(restart().readText('data/moved.txt'), 'newginal');
+    const rename = fs.renameSync;
+    fs.renameSync = function(from, to) {
+      rename(from, to);
+      if (to.endsWith('/recovered-fd.txt')) throw new Error('interrupted inode move');
+    };
+    try {
+      assert.throws(() => guest.renameSync('data/moved.txt', 'data/recovered-fd.txt'), /interrupted inode move/);
+    } finally {
+      fs.renameSync = rename;
+    }
+    restart();
+    guest.writeSync(fd, 'old', 0, 'utf8');
+    assert.equal(guest.readFileSync('data/recovered-fd.txt', 'utf8'), 'oldginal');
+    assert.equal(guest.existsSync('data/moved.txt'), false);
+  } finally {
+    guest.closeSync(fd);
+  }
+});
+
+test('game rename preserves a symlink and save unlink removes links themselves', t => {
+  const { guest, root, restart } = fixture(t);
+  guest.renameSync('links/source.txt', 'links/moved-link.txt');
+  restart();
+  assert.equal(guest.lstatSync('links/moved-link.txt').isSymbolicLink(), true);
+  assert.equal(guest.readFileSync('links/moved-link.txt', 'utf8'), 'original');
+  guest.writeFileSync('links/target.txt', 'replacement');
+  assert.equal(guest.readFileSync('links/moved-link.txt', 'utf8'), 'replacement');
+  for (const target of ['folder', 'missing']) {
+    const name = 'link-' + target;
+    const physical = path.join(root, 'save', name);
+    if (target === 'folder') guest.mkdirSync('/save/folder');
+    fs.symlinkSync(target, physical);
+    assert.equal(guest.lstatSync('/save/' + name).isSymbolicLink(), true);
+    guest.unlinkSync('/save/' + name);
+    assert.equal(fs.lstatSync(physical, { throwIfNoEntry: false }), undefined);
+  }
+});
+
+test('local requests and fs share the save mount', async t => {
+  const { guest, context } = fixture(t, { virtualFiles: { saveDirectories: ['aliases'] } });
+  const url = 'file:///game/aliases/Alias.json';
+  guest.writeFileSync('/game/aliases/Alias.json', 'current save');
+  assert.equal(await (await context.fetch(url)).text(), 'current save');
+  for (const async of [false, true]) {
+    const request = new context.XMLHttpRequest();
+    request.open('GET', url, async);
+    const loaded = new Promise(resolve => { request.onloadend = resolve; });
+    request.send();
+    await loaded;
+    assert.equal(request.responseText, 'current save');
+  }
+});
+
+test('stream open descriptors can be inspected and read on both mounts', async t => {
+  const { guest } = fixture(t);
+  for (const name of ['data/stream.txt', '/save/stream.txt']) {
+    guest.writeFileSync(name, 'stream contents');
+    const stream = guest.createReadStream(name);
+    const [fd] = await require('node:events').once(stream, 'open');
+    assert.equal(guest.fstatSync(fd).size, 15);
+    const bytes = Buffer.alloc(6);
+    assert.equal(guest.readSync(fd, bytes, 0, bytes.length, 0), bytes.length);
+    assert.equal(bytes.toString(), 'stream');
+    let contents = '';
+    for await (const chunk of stream) contents += chunk;
+    assert.equal(contents, 'stream contents');
+    assert.throws(() => guest.fstatSync(fd), { code: 'EBADF' });
+  }
+});
+
+test('game file open accepts Node exclusive flag aliases', t => {
+  const { guest } = fixture(t);
+  for (const flag of ['xa', 'xw']) {
+    const name = 'data/' + flag;
+    guest.closeSync(guest.openSync(name, flag));
+    assert.throws(() => guest.openSync(name, flag), { code: 'EEXIST' });
+  }
 });
 
 test('native image decoding reads a generated file through the shared VFS', async t => {

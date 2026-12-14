@@ -116,7 +116,8 @@ std::unique_ptr<FileReader> Vfs::openRead(const std::string& path, std::uint64_t
   catch (...) { ::close(descriptor); throw; }
 }
 
-Vfs::Vfs(std::filesystem::path root) : root_(std::filesystem::canonical(root)) {
+Vfs::Vfs(std::filesystem::path root, bool logicalLinks)
+    : root_(std::filesystem::canonical(root)), logicalLinks_(logicalLinks) {
   const auto started = std::chrono::steady_clock::now();
   scanDirectory(root_);
   scanStats_.durationMs = std::chrono::duration<double, std::milli>(
@@ -146,6 +147,21 @@ void Vfs::indexPath(const std::filesystem::path& path) {
   std::error_code error;
   ++scanStats_.canonicalizations;
   const auto target = std::filesystem::canonical(path, error);
+  std::error_code linkError;
+  if (logicalLinks_ && std::filesystem::is_symlink(std::filesystem::symlink_status(path, linkError))) {
+    const auto relative = path.lexically_relative(root_);
+    const auto link = std::filesystem::read_symlink(path, linkError);
+    if (!linkError && !link.is_absolute()) {
+      const auto key = normalize(relative.generic_string());
+      const auto destination = normalize((relative.parent_path() / link).generic_string());
+      if (key && destination && (error || isContainedBy(root_, target))) {
+        if (files_.contains(*key) || directories_.contains(*key) || links_.contains(*key))
+          throw std::runtime_error("case-insensitive path collision: " + path.string());
+        links_.emplace(*key, *destination);
+        return;
+      }
+    }
+  }
   if (error || !isContainedBy(root_, target)) return;
   const auto status = std::filesystem::status(path, error);
   if (error) return;
@@ -156,6 +172,15 @@ void Vfs::indexEntry(const std::filesystem::path& path, std::filesystem::file_st
   const auto key = normalize(path.lexically_relative(root_).generic_string());
   if (!key) return;
 
+  const bool directory = std::filesystem::is_directory(status);
+  const bool file = std::filesystem::is_regular_file(status);
+  if ((directory || file) && links_.contains(*key))
+    throw std::runtime_error("case-insensitive path collision: " + path.string());
+  const auto& other = directory ? files_ : directories_;
+  if ((directory || file) && other.contains(*key)) {
+    throw std::runtime_error("case-insensitive path collision: " +
+                             other.at(*key).string() + " and " + path.string());
+  }
   auto insert = [&](auto& entries) {
     const auto logicalPath = path.lexically_normal();
     const auto [position, inserted] = entries.emplace(*key, logicalPath);
@@ -169,11 +194,11 @@ void Vfs::indexEntry(const std::filesystem::path& path, std::filesystem::file_st
                                logicalPath.string());
     }
   };
-  if (std::filesystem::is_directory(status)) {
+  if (directory) {
     insert(directories_);
     return;
   }
-  if (std::filesystem::is_regular_file(status)) insert(files_);
+  if (file) insert(files_);
 }
 
 std::optional<std::string> Vfs::normalize(const std::string& path) {
@@ -220,7 +245,7 @@ void Vfs::mountReadOnlyOverlay(const std::filesystem::path& root) {
 
 void Vfs::mountWritableOverlay(const std::filesystem::path& root) {
   auto overlay = std::make_shared<Overlay>();
-  overlay->files = std::make_shared<Vfs>(root / "files");
+  overlay->files = std::make_shared<Vfs>(root / "files", true);
   for (const auto& entry : std::filesystem::directory_iterator(root / "deleted")) {
     if (!entry.is_regular_file()) continue;
     const auto name = entry.path().filename().string();
@@ -247,10 +272,12 @@ void Vfs::updateWritableOverlay(const std::vector<std::string>& paths,
     const auto key = normalize(relative);
     if (!key) throw std::runtime_error("invalid overlay update path: " + relative);
     files->files_.erase(*key);
+    files->links_.erase(*key);
     if (files->directories_.erase(*key)) {
       const auto prefix = *key + '/';
       std::erase_if(files->files_, [&](const auto& entry) { return entry.first.starts_with(prefix); });
       std::erase_if(files->directories_, [&](const auto& entry) { return entry.first.starts_with(prefix); });
+      std::erase_if(files->links_, [&](const auto& entry) { return entry.first.starts_with(prefix); });
     }
     const auto path = (files->root_ / relative).lexically_normal();
     files->indexPath(path);
@@ -361,11 +388,16 @@ std::optional<std::filesystem::path> Vfs::resolveDerived(const std::string& path
   const auto overlay = std::atomic_load(&overlay_);
   if (overlay && overlay->hides(*key)) return std::nullopt;
   if (overlay) {
+    if (overlay->files->links_.contains(*key)) return std::nullopt;
     auto prefix = *key;
     while (prefix.find('/') != std::string::npos) {
       prefix.resize(prefix.rfind('/'));
       if (overlay->files->files_.contains(prefix)) return std::nullopt;
     }
+  }
+  for (auto prefix = *key; prefix.find('/') != std::string::npos;) {
+    prefix.resize(prefix.rfind('/'));
+    if (files_.contains(prefix) && resolveOriginal(prefix)) return std::nullopt;
   }
   const auto& entry = found->second;
   std::lock_guard lock(*entry.identityMutex);
@@ -405,6 +437,7 @@ std::optional<std::filesystem::path> Vfs::resolvePath(const std::string& path) c
   const auto overlay = std::atomic_load(&overlay_);
   if (overlay) {
     if (overlay->files->directories_.contains(*key)) return overlay->files->directories_.at(*key);
+    if (overlay->files->links_.contains(*key)) return std::nullopt;
     if (overlay->hides(*key)) return std::nullopt;
     auto prefix = *key;
     while (prefix.find('/') != std::string::npos) {
@@ -422,7 +455,7 @@ std::optional<std::filesystem::path> Vfs::resolvePath(const std::string& path) c
     std::optional<std::filesystem::path>{directory->second};
 }
 
-std::optional<std::filesystem::path> Vfs::resolveOriginal(const std::string& path) const {
+std::optional<std::filesystem::path> Vfs::resolveOriginal(const std::string& path, unsigned links) const {
   const auto key = normalize(path);
   if (!key) return std::nullopt;
   const auto overlay = std::atomic_load(&overlay_);
@@ -433,6 +466,8 @@ std::optional<std::filesystem::path> Vfs::resolveOriginal(const std::string& pat
       if (overlay->files->files_.contains(prefix)) return std::nullopt;
     }
     if (overlay->files->exists(*key)) return overlay->files->resolve(*key);
+    if (const auto link = overlay->files->links_.find(*key); link != overlay->files->links_.end())
+      return links < 40 ? resolveOriginal(link->second, links + 1) : std::nullopt;
     if (overlay->hides(*key)) return std::nullopt;
   }
   const auto readOnly = std::atomic_load(&readOnly_);
@@ -550,6 +585,7 @@ bool Vfs::isDirectory(const std::string& path) const {
       if (overlay->files->files_.contains(prefix)) return false;
     }
     if (overlay->files->exists(*key)) return overlay->files->isDirectory(*key);
+    if (overlay->files->links_.contains(*key)) return false;
     if (overlay->hides(*key)) return false;
   }
   const auto readOnly = std::atomic_load(&readOnly_);
