@@ -1,0 +1,81 @@
+Backport V8 b81b2de3868103da10eea81ba871da68d3b7636b to Node 26.12.1.
+Track only RunMajor workers, excluding the joining thread.
+
+--- a/deps/v8/src/heap/concurrent-marking.cc
++++ b/deps/v8/src/heap/concurrent-marking.cc
+@@ -7,4 +7,5 @@
+ #include <algorithm>
+ #include <atomic>
++#include <optional>
+ #include <stack>
+ #include <unordered_map>
+@@ -395,4 +396,8 @@
+   {
+     TimedScope scope(&time_ms);
++    std::optional<ActiveWorkers::Scope> worker_scope;
++    if (!delegate->IsJoiningThread()) {
++      worker_scope.emplace(active_workers_);
++    }
+
+     {
+--- a/deps/v8/src/heap/concurrent-marking.h
++++ b/deps/v8/src/heap/concurrent-marking.h
+@@ -60,4 +60,9 @@
+       GarbageCollector garbage_collector,
+       TaskPriority priority = TaskPriority::kUserVisible);
++
++  // Best-effort check for whether any background marking worker is currently
++  // running.
++  bool HasActiveWorkers() const { return active_workers_.HasActiveWorkers(); }
++
+   // Flushes native context sizes to the given table of the main thread.
+   void FlushNativeContexts(NativeContextStats* main_stats);
+@@ -98,4 +103,34 @@
+   class MinorMarkingState;
+
++  // Tracks running background workers as a heuristic only. Workers can still
++  // spawn or enter right after HasActiveWorkers() returns false, so callers
++  // cannot rely on it for correctness; finalization still drains remaining work
++  // in the atomic pause.
++  class ActiveWorkers final {
++   public:
++    class V8_NODISCARD Scope final {
++     public:
++      explicit Scope(ActiveWorkers& active_workers)
++          : count_(active_workers.count_) {
++        count_.fetch_add(1, std::memory_order_relaxed);
++      }
++
++      ~Scope() { count_.fetch_sub(1, std::memory_order_release); }
++
++      Scope(const Scope&) = delete;
++      Scope& operator=(const Scope&) = delete;
++
++     private:
++      std::atomic<size_t>& count_;
++    };
++
++    bool HasActiveWorkers() const {
++      return count_.load(std::memory_order_acquire) != 0;
++    }
++
++   private:
++    std::atomic<size_t> count_{0};
++  };
++
+   void RunMinor(JobDelegate* delegate);
+   template <YoungGenerationMarkingVisitationMode marking_mode>
+@@ -115,4 +150,5 @@
+   std::vector<std::unique_ptr<TaskState>> task_state_;
+   std::atomic<size_t> total_marked_bytes_{0};
++  ActiveWorkers active_workers_;
+   std::atomic<bool> another_ephemeron_iteration_{false};
+   std::optional<uint64_t> current_job_trace_id_;
+--- a/deps/v8/src/heap/incremental-marking.cc
++++ b/deps/v8/src/heap/incremental-marking.cc
+@@ -704,4 +704,5 @@
+   DCHECK(IsMarking());
+
++  if (heap_->concurrent_marking()->HasActiveWorkers()) return false;
+   const auto* cpp_heap = CppHeap::From(heap_->cpp_heap());
+   return heap()

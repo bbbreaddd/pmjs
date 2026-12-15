@@ -75,8 +75,8 @@ class NodeSdk(unittest.TestCase):
 
     def test_arm64_patch_change_rebuilds_cached_node(self):
         spec = {**self.spec, 'build': 'arm64-pointer-compression'}
-        rust_patch = self.root / 'node-rust-arm64.patch'
-        rust_patch.write_text('initial')
+        for name in node.ARM64_PATCHES:
+            (self.root / name).write_text('initial')
 
         def build(source, output, sdk, jobs):
             output.mkdir()
@@ -87,12 +87,14 @@ class NodeSdk(unittest.TestCase):
             self.prepare(spec)
             self.prepare(spec)
             self.assertEqual(compile_node.call_count, 1)
-            rust_patch.write_text('updated')
-            with self.assertRaisesRegex(ValueError, 'identity mismatch'):
-                node.verify(self.output, spec)
-            self.prepare(spec)
-            self.assertEqual(compile_node.call_count, 2)
-            node.verify(self.output, spec)
+            for count, name in enumerate(node.ARM64_PATCHES, start=2):
+                with self.subTest(patch=name):
+                    (self.root / name).write_text('updated')
+                    with self.assertRaisesRegex(ValueError, 'identity mismatch'):
+                        node.verify(self.output, spec)
+                    self.prepare(spec)
+                    self.assertEqual(compile_node.call_count, count)
+                    node.verify(self.output, spec)
 
     def test_bad_download_does_not_replace_a_working_sdk(self):
         self.prepare()

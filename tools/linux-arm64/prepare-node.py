@@ -14,6 +14,7 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+ARM64_PATCHES = ('node-rust-arm64.patch', 'node-v8-marking.patch')
 if (ROOT.parent / 'runtime_artifact.py').is_file():
     import sys
     if str(ROOT.parent) not in sys.path:
@@ -45,7 +46,7 @@ def inventory(root, *, expected=None, stat_cache=None):
 
 def source_identity(spec):
     if spec.get('build') == 'arm64-pointer-compression':
-        return {**spec, 'rustPatchSha256': digest(ROOT / 'node-rust-arm64.patch')}
+        return {**spec, 'patches': {name: digest(ROOT / name) for name in ARM64_PATCHES}}
     return spec
 
 
@@ -102,7 +103,7 @@ def build_arm64(source, output, sdk, jobs):
     env.update(AR=str(archive), AR_target=str(archive),
                CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=str(tools / 'cc'))
 
-    run('git', 'apply', ROOT / 'node-rust-arm64.patch')
+    run('git', 'apply', *(ROOT / name for name in ARM64_PATCHES))
     run(sys.executable, 'configure', '--dest-cpu=arm64', '--dest-os=linux',
         '--cross-compiling', '--without-npm', '--with-intl=full-icu',
         '--experimental-enable-pointer-compression', env=env)
