@@ -12,6 +12,55 @@ const { readAssetIndex, loadAssetIndex, offlineFilesystem, assetIndexArtifacts }
 const { COMPILER_VERSION } = require('../runner/map-demand.cjs');
 const identity = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
+test('offline bundle indexing records authored picture grids as portable policies', async t => {
+  const root = temporaryDirectory('picture-grid-index-');
+  const gameRoot = path.join(root, 'game'), output = path.join(root, 'bundle');
+  for (const directory of ['game/img/pictures', 'game/data', 'lib', 'bundle'])
+    fs.mkdirSync(path.join(root, directory), { recursive: true });
+  const source = 'img/pictures/Animation[2x2].png';
+  const { png } = require('./helpers/png.cjs');
+  const image = png(60, 40, Buffer.alloc(60 * 40 * 4, 255));
+  fs.writeFileSync(path.join(gameRoot, source), image);
+  const conflict = 'img/pictures/conflict[2x2].png';
+  const uncertain = 'img/pictures/uncertain[2x2].png';
+  for (const file of [conflict, uncertain]) fs.writeFileSync(path.join(gameRoot, file), image);
+  fs.writeFileSync(path.join(gameRoot, 'data/CommonEvents.json'), JSON.stringify([{ id: 1, list: [
+    { code: 231, indent: 0, parameters: [5, 'animation[2x2]'] },
+    { code: 355, indent: 0, parameters: ['this.setupPictureCustomFrames(5, 60, 40, 3, 2);'] },
+    { code: 231, indent: 0, parameters: [5, 'ANIMATION[2x2]'] },
+    { code: 355, indent: 0, parameters: ['this.setupPictureCustomFrames(5, 60, 40, 3, 2);'] },
+    { code: 231, parameters: [5, 'Conflict[2x2]'] },
+    { code: 355, parameters: ['this.setupPictureCustomFrames(5, 60, 40, 3, 2);'] },
+    { code: 355, parameters: ['this.setupPictureCustomFrames(5, 60, 40, 5, 2);'] },
+    { code: 231, parameters: [5, 'uncertain[2x2]'] },
+    { code: 355, parameters: ['this.setupPictureCustomFrames(5, width(), 40, 5, 2);'] }
+  ] }]));
+  const addon = path.join(root, 'lib/pmjs_native.node');
+  fs.writeFileSync(addon, '');
+  const { preparationLocks } = require('./helpers/preparation-lock.cjs');
+  const seen = [];
+  const native = { assets: { ...preparationLocks(), preparationVersion: { processor: 'fixture' },
+    imageStorageVersion: 1, processImage(_file, _output, recipe) { seen.push(recipe); return null; },
+    classifyImageStorage() { throw new Error('storage classification is outside this fixture'); } } };
+  require.cache[addon] = { exports: native };
+  t.after(() => { delete require.cache[addon]; });
+  const { generateAssetIndex } = require('../runner/asset-index.cjs');
+  const options = { width: 816, height: 624, assetPreparation: { enabled: true, maps: false, recipes: [], pageCodec: 'png' } };
+  await generateAssetIndex({ root, gameRoot, output, options });
+  const recipe = { source, sourceHash: crypto.createHash('sha256').update(image).digest('hex'), grid: [3, 2] };
+  const { policies } = loadAssetIndex(path.join(output, 'asset-index.json'), native, options);
+  assert.deepEqual(seen, [recipe, null, null]);
+  assert.deepEqual(policies[source].recipe, recipe);
+  assert.equal(policies[source].inferredRecipe, true);
+  const { offlineRecipeResolver } = require('../runner/offline-picture-grids.cjs');
+  const resolve = await offlineRecipeResolver(gameRoot);
+  assert.deepEqual(await resolve(source, recipe.sourceHash), recipe);
+  for (const rejected of [conflict, uncertain]) {
+    assert.equal(policies[rejected].skipFilenameHash, recipe.sourceHash);
+    assert.equal(await resolve(rejected, recipe.sourceHash), undefined);
+  }
+});
+
 test('generated map indexes omit local source metadata without changing cached descriptors', async t => {
   const root = temporaryDirectory('portable-map-index-');
   const output = path.join(root, 'output'), gameRoot = path.join(root, 'game');

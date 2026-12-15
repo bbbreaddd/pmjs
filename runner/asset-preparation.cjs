@@ -156,50 +156,43 @@ async function decryptFile(file, output, key, extension, files, sourceSize) {
   }
   return files.writeVerified(output, chunks(), { expectedSize: sourceSize - 16, category: 'other' });
 }
-async function automaticRecipe(file, source, sourceHash, header, frames = new Map()) {
-  let grid;
+function oliviaPictureGrid(name) {
+  const match = /\[(\d+)x(\d+)\]/i.exec(name);
+  return match && match.slice(1).map(value => Math.max(1, Number(value)));
+}
+
+async function automaticRecipe(file, source, sourceHash, header, frames = new Map(), { pictureGrid, olivia } = {}) {
+  if (pictureGrid === null) return undefined;
   const frame = frames.get(source.toLowerCase()) ?? frames.get(source);
-  const filenameGrid = path.basename(source).match(/\[([1-9]\d*)x([1-9]\d*)\]\.png$/i);
-  if (filenameGrid) {
-    grid = filenameGrid.slice(1).map(Number);
-    if (!grid.every(Number.isSafeInteger) || grid[0] > 4096 / grid[1]) return undefined;
-  } else if (hasPathPrefix(source, 'img/sv_actors/')) grid = [9, 6];
-  else if (hasPathPrefix(source, 'img/characters/')) {
-    grid = /^[!$]*\$/.test(path.basename(source)) ? [3, 4] : [12, 8];
+  let grid = pictureGrid;
+  if (!grid && frame === undefined) {
+    const name = path.basename(source);
+    if (olivia && hasPathPrefix(source, 'img/pictures/')) grid = oliviaPictureGrid(name);
+    else grid = name.match(/\[([1-9]\d*)[ \t]*x[ \t]*([1-9]\d*)\]\.png$/i)?.slice(1).map(Number);
+    if (!grid && hasPathPrefix(source, 'img/sv_actors/')) grid = [9, 6];
+    if (!grid && hasPathPrefix(source, 'img/characters/')) grid = /^[!$]*\$/.test(name) ? [3, 4] : [12, 8];
+    if (!grid && !hasPathPrefix(source, 'img/parallaxes/')) return undefined;
   }
-  if (!grid && !hasPathPrefix(source, 'img/parallaxes/')) return undefined;
   if (!header) {
     const handle = await fsp.open(file, 'r');
     header = Buffer.alloc(24);
     try { if ((await handle.read(header, 0, 24, 0)).bytesRead !== 24) return undefined; }
     finally { await handle.close(); }
   }
-  if (frame !== undefined) {
-    if (!frame || header.length < 24 || !header.subarray(0, 8).equals(PNG)) return undefined;
-    grid = [header.readUInt32BE(16) / frame.width, header.readUInt32BE(20) / frame.height];
-    if (!grid.every(n => Number.isSafeInteger(n) && n > 0) || grid[0] > 4096 / grid[1]) return undefined;
-  } else if (!filenameGrid && hasPathPrefix(source, 'img/sv_actors/') &&
-      header.length >= 24 && header.subarray(0, 8).equals(PNG)) {
-    const width = header.readUInt32BE(16), height = header.readUInt32BE(20);
-    grid = [[9, 6], [4, 6], [4, 8], [4, 1], [3, 4]].find(
-      ([columns, rows]) => width > 0 && height > 0 && width % columns === 0 && height % rows === 0);
+  if (header.length < 24 || !header.subarray(0, 8).equals(PNG)) return undefined;
+  const width = header.readUInt32BE(16), height = header.readUInt32BE(20);
+  if (!width || !height || frame === null) return undefined;
+  if (frame) grid = [width / frame.width, height / frame.height];
+  if (!grid && width >= 2048 && height >= 2048) {
+    const divisions = extent => {
+      for (let count = Math.ceil(extent / 1536); count <= extent; ++count)
+        if (extent % count === 0) return count;
+    };
+    grid = [divisions(width), divisions(height)];
   }
-  if (!grid && header.length >= 24 && header.subarray(0, 8).equals(PNG)) {
-    const width = header.readUInt32BE(16), height = header.readUInt32BE(20);
-    if (width >= 2048 && height >= 2048) {
-      const divisions = extent => {
-        for (let count = Math.ceil(extent / 1536); count <= extent; ++count)
-          if (extent % count === 0) return count;
-        return null;
-      };
-      const columns = divisions(width), rows = divisions(height);
-      if (columns && rows && columns * rows <= 4096) grid = [columns, rows];
-    }
-  }
-  if (!grid) return undefined;
-  if (header.length >= 24 && header.subarray(0, 8).equals(PNG) && header.readUInt32BE(16) > 0 && header.readUInt32BE(20) > 0 &&
-      header.readUInt32BE(16) % grid[0] === 0 &&
-      header.readUInt32BE(20) % grid[1] === 0) return { source, sourceHash, grid };
+  if (!grid || !grid.every(n => Number.isSafeInteger(n) && n > 0) || grid[0] > 4096 / grid[1] ||
+      width % grid[0] || height % grid[1]) return undefined;
+  return { source, sourceHash, grid };
 }
 function validRecipes(value) {
   if (!Array.isArray(value)) throw new Error('asset recipes must be an array');
@@ -410,7 +403,7 @@ async function prepareAssetsPhase({ gameRoot, cacheRoot, recipes, native, onProg
   astc,
   preparationContext = 'live',
   materializeAudio = true,
-  portableIndex = null, portableAssetRoot = null, policyOverrides = null,
+  pictureGrids, portableIndex = null, portableAssetRoot = null, policyOverrides = null,
   processorIdentity = (native && native.assets && native.assets.preparationVersion) || PROCESSOR_IDENTITY, session }) {
   if (!session) throw new Error('asset preparation phase requires a preparation session');
   cacheRoot = session.root;
@@ -618,8 +611,12 @@ async function prepareAssetsPhase({ gameRoot, cacheRoot, recipes, native, onProg
         if (policy.recipe !== undefined && (!policy.recipe || typeof policy.recipe !== 'object' || Array.isArray(policy.recipe)))
           throw new Error('invalid explicit image recipe');
         const explicitRecipe = recipeMap.get(logicalSource.toLowerCase());
-        recipe = policyOverrides.recipes && explicitRecipe ? explicitRecipe : policy.recipe || explicitRecipe;
+        const indexedRecipe = policy.inferredRecipe && policy.recipe?.sourceHash !== sourceHash ? null : policy.recipe;
+        recipe = policyOverrides.recipes && explicitRecipe ? explicitRecipe : indexedRecipe || explicitRecipe;
         if (recipe) { recipe = { ...recipe, source: logicalSource, sourceHash }; validRecipes([recipe]); }
+        const pictureGrid = policy.skipFilenameHash === sourceHash ? null : pictureGrids?.get(logicalSource.toLowerCase());
+        const inferRecipe = (input, header) =>
+          automaticRecipe(input, logicalSource, sourceHash, header, frames, { pictureGrid, olivia: automaticRecipes.olivia });
         let decryptedHeader;
         let validEncryptedPng = false;
         let encryptedJpeg = false;
@@ -628,9 +625,9 @@ async function prepareAssetsPhase({ gameRoot, cacheRoot, recipes, native, onProg
           validEncryptedPng = decryptedHeader.subarray(0, 8).equals(PNG);
           encryptedJpeg = !validEncryptedPng && mediaHeader(decryptedHeader, '.png');
           if (!recipe && validEncryptedPng)
-            recipe = await automaticRecipe(file, logicalSource, sourceHash, decryptedHeader, frames);
+            recipe = await inferRecipe(file, decryptedHeader);
         } else if (!recipe && !encrypted) {
-          recipe = await automaticRecipe(file, logicalSource, sourceHash, checkedSource.header, frames);
+          recipe = await inferRecipe(file, checkedSource.header);
         }
         const directEncryptedImage = native.assets.encryptedImagePreparation === true && encrypted && extension === '.png' && validEncryptedPng;
         const imageAstc = astcSettings(policyOverrides.astc ? astc : policy.astc || astc);
@@ -693,7 +690,7 @@ async function prepareAssetsPhase({ gameRoot, cacheRoot, recipes, native, onProg
           }
           if (manifest) {
             if (encrypted && extension === '.png' && !recipe && manifest.decrypted)
-              recipe = await automaticRecipe(path.join(directory, manifest.decrypted), logicalSource, sourceHash, undefined, frames);
+              recipe = await inferRecipe(path.join(directory, manifest.decrypted));
             result.hits += 1;
             outcome = manifest.descriptor ? 'reused-local' : 'ordinary-choice';
             if (!manifest.descriptor && !manifest.decrypted) result.negativeHits += 1;
@@ -708,7 +705,7 @@ async function prepareAssetsPhase({ gameRoot, cacheRoot, recipes, native, onProg
             if (decrypted) {
               input = path.join(stage, decrypted);
               await decryptFile(file, input, settings.key, extension, files, checkedSource.size);
-              if (!recipe) recipe = await automaticRecipe(input, logicalSource, sourceHash, undefined, frames);
+              if (!recipe) recipe = await inferRecipe(input);
               indexed = findIndexed();
             }
             if (cancelled()) break;
@@ -944,4 +941,4 @@ async function prepareAssets(options) {
 }
 
 module.exports = { astcSettings, validLosslessPrefixes, pageHeaderMatches, prepareAssetsPhase, prepareAssets, validRecipes,
-  validDescriptor, validStorageDecision, automaticRecipe, decryptFile, PROCESSOR_IDENTITY, CACHE_VERSION };
+  validDescriptor, validStorageDecision, automaticRecipe, oliviaPictureGrid, decryptFile, PROCESSOR_IDENTITY, CACHE_VERSION };

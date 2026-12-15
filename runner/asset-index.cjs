@@ -340,8 +340,17 @@ async function generateAssetIndex({ root, gameRoot, options, output, includeAsse
   try {
     const { prepareGameFiles } = require('./game-preparation.cjs');
     const sourceRoots = prepareGameFiles({ ...options, gameRoot, assetPreparation: { ...options.assetPreparation, cacheRoot } }, native, 'prepareAssetIndex');
+    let pictureGrids;
+    if (writeIndex && options.assetPreparation.enabled) {
+      try {
+        const { offlinePictureGrids } = require('./offline-picture-grids.cjs');
+        pictureGrids = offlinePictureGrids(gameRoot, native);
+      } catch (error) {
+        logger.warn('[pmjs] authored picture grids unavailable: ' + error.message);
+      }
+    }
     const prepared = await prepareGameAssets({ gameRoot, cacheRoot, native,
-      ...options.assetPreparation, images: options.assetPreparation.enabled,
+      ...options.assetPreparation, pictureGrids, images: options.assetPreparation.enabled,
       materializeAudio: portDescriptors.length > 0 || discoverBundledProcessors(output).length > 0,
       maps: options.assetPreparation.enabled && options.assetPreparation.maps,
       preparationContext: 'offline', verifyHashes: true, logger, shouldCancel, sourceRoots,
@@ -446,10 +455,18 @@ async function generateAssetIndex({ root, gameRoot, options, output, includeAsse
         const astc = astcSettings(options.assetPreparation.astc);
         const lossless = (options.assetPreparation.losslessPrefixes || []).some(prefix => matchesPrefix(source, prefix));
         const logicalSource = source.replace(/\.(png_|rpgmvp)$/i, '.png').toLowerCase();
-        const recipe = options.assetPreparation.recipes.find(recipe =>
+        const explicit = options.assetPreparation.recipes?.find(recipe =>
           recipe.source.toLowerCase().replace(/\.(png_|rpgmvp)$/i, '.png') === logicalSource);
+        const grid = pictureGrids?.get(logicalSource);
         const allowAstc = astc.enabled && !lossless;
-        return { source, settings: { astc, lossless, ...(recipe ? { recipe } : {}) },
+        const settings = { astc, lossless };
+        if (explicit) settings.recipe = explicit;
+        else if (grid === null) settings.skipFilenameHash = calculated.sourceHash;
+        else if (grid && calculated.recipe) {
+          settings.recipe = calculated.recipe;
+          settings.inferredRecipe = true;
+        }
+        return { source, settings,
           calculated: { ...calculated, resolvedSettings: { allowPalettes: options.assetPreparation.allowPalettes ?? false, allowAstc,
             astcQuality: allowAstc ? astc.quality : null, pageCodec: options.assetPreparation.pageCodec,
             ...(calculated.workspaceConstrained || calculated.descriptor?.workspaceConstrained

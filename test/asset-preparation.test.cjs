@@ -1185,10 +1185,10 @@ test('automatic character grids retain ordinary and single-character logical lay
   }
 });
 
-test('automatic battler grids prefer standard frames, then divisible alternatives', async () => {
+test('battlers without metadata use only the stock grid or a named layout', async () => {
   for (const [width, height, expected] of [
-    [360, 600, [9, 6]], [3376, 3624, [4, 6]], [400, 800, [4, 8]],
-    [400, 101, [4, 1]], [303, 404, [3, 4]], [301, 401, undefined],
+    [360, 600, [9, 6]], [3376, 3624, undefined], [400, 800, undefined],
+    [400, 101, undefined], [303, 404, undefined], [301, 401, undefined],
     [0, 600, undefined]
   ]) {
     const header = Buffer.from(PNG);
@@ -1320,6 +1320,18 @@ test('offline preparation reads YED metadata through the virtual filesystem', as
   assert.deepEqual(f.warnings, []);
 });
 
+test('packaged picture grids apply only to the source they were detected for', async () => {
+  const f = sideviewFixture();
+  const sourceHash = crypto.createHash('sha256').update(f.png).digest('hex');
+  for (const [hash, expectedGrid] of [['0'.repeat(64), [4, 6]], [sourceHash, [3, 4]]]) {
+    const prepared = await prepareAssets({ ...f, portableIndex: { policies: {
+      [f.source]: { inferredRecipe: true, recipe: { source: f.source, sourceHash: hash, grid: [3, 4] } }
+    } } });
+    assert.deepEqual(f.observed.at(-1), expectedGrid);
+    prepared.releaseCacheLease();
+  }
+});
+
 test('encrypted sideview recipes follow metadata changes even when encrypted source bytes are unchanged', async () => {
   const f = sideviewFixture(encryptedFixture('MV'), true);
   const first = await prepareAssets(f);
@@ -1423,6 +1435,9 @@ test('filename grids preserve divisible animation frames and reject invalid or u
   for (const [name, width, height, expected] of [
     ['animation[2x2].png', 1632, 2708, [2, 2]],
     ['animation[3X1].PNG', 2448, 624, [3, 1]],
+    ['animation[5 x3].png', 3200, 1440, [5, 3]],
+    ['animation[5 X 3].png', 3200, 1440, [5, 3]],
+    ['animation[5x 3].png', 3201, 1440, undefined],
     ['animation[64x64].png', 64, 64, [64, 64]],
     ['animation[2x2].png', 5, 8, undefined],
     ['animation[2x2].png', 0, 8, undefined],
@@ -1440,6 +1455,33 @@ test('filename grids preserve divisible animation frames and reject invalid or u
     f.native.assets.processImage = async (_source, _output, recipe) => { observed = recipe?.grid; return null; };
     await prepareAssets(f);
     assert.deepEqual(observed, expected, name);
+  }
+});
+
+test('rejected encrypted picture grids suppress fallback only for the indexed bytes', async () => {
+  for (const engine of ['MV', 'MZ']) {
+    const f = encryptedFixture(engine);
+    const logical = 'img/pictures/sheet[2 x2].png';
+    const source = engine === 'MV' ? logical.replace('.png', '.rpgmvp') : logical + '_';
+    fs.unlinkSync(path.join(f.gameRoot, f.encryptedImage));
+    const png = Buffer.from(PNG);
+    png.writeUInt32BE(12, 16); png.writeUInt32BE(12, 20);
+    const encrypted = f.encrypt(png);
+    fs.writeFileSync(path.join(f.gameRoot, source), encrypted);
+    const sourceHash = crypto.createHash('sha256').update(encrypted).digest('hex');
+    const seen = [];
+    f.native.assets.processImage = async (_name, _output, recipe) => { seen.push(recipe?.grid); return null; };
+    const portableIndex = { policies: { [source]: { skipFilenameHash: sourceHash } } };
+    for (const options of [
+      { portableIndex },
+      { portableIndex, recipes: [{ source: logical, sourceHash, grid: [3, 2] }] },
+      { portableIndex: { policies: { [source]: { skipFilenameHash: '0'.repeat(64) } } } }
+    ]) {
+      const result = await prepareAssets({ ...f, ...options });
+      assert.equal(result.failedFiles, 0);
+      result.releaseCacheLease();
+    }
+    assert.deepEqual(seen, [undefined, [3, 2], [2, 2]], engine);
   }
 });
 

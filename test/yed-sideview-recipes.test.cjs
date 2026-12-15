@@ -54,7 +54,7 @@ test('YED defaults, repeated tags, standard battlers and conflicting frame sizes
     { note: '<Sideview Battler: invalid>\n<Sideview Battler Size: 0, 100>' },
     { note: '<Sideview Battler: ../escape>\n<Sideview Battler Size: 90, 100>' }
   ], enemies: [
-    { note: '<sideview battler: shared>\n<Sideview Battler Size: 90, 75>' },
+    { note: '<sideview battler: SHARED>\n<Sideview Battler Size: 90, 75>' },
     { note: '<Sideview Battler: renamed>\n<Sideview Battler: final>\n<Sideview Battler Size: 90, 100>\n<Sideview Battler Size: 90, 75>' }
   ] });
   const frames = await yedSideviewFrames(async name => files.get(name) ?? null);
