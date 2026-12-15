@@ -1,5 +1,6 @@
 'use strict';
 
+const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
@@ -247,4 +248,52 @@ function packetNode(packet, index) {
   };
 }
 
-module.exports = { makeHarness, writerSources, packetNode };
+function preparedHarness() {
+  const harness = makeHarness({ beforeWriter(sandbox) {
+    const prototype = sandbox.PIXI.Container.prototype;
+    Object.defineProperty(prototype, 'worldTransform', {
+      get() { return this.transform.worldTransform; }
+    });
+    prototype.updateTransform = function() {
+      this._boundsID++;
+      this.transform.updateTransform(this.parent.transform);
+      this.worldAlpha = this.alpha * this.parent.worldAlpha;
+      for (const child of this.children) if (child.visible) child.updateTransform();
+    };
+    const sample = new sandbox.PIXI.Container();
+    Object.getPrototypeOf(sample.transform).updateTransform = function(parent) {
+      this.updateLocalTransform();
+      const local = this.localTransform, world = this.worldTransform, outer = parent.worldTransform;
+      world.a = outer.a; world.b = outer.b; world.c = outer.c; world.d = outer.d;
+      world.tx = outer.a * local.tx + outer.c * local.ty + outer.tx;
+      world.ty = outer.b * local.tx + outer.d * local.ty + outer.ty;
+      this._worldID = (this._worldID || 0) + 1;
+    };
+    sandbox.NativeHost.scene.schema.preparedWorldState = true;
+  } });
+  harness.sandbox.pmjsPixiRenderPreflight.registerTransformPreparation(
+    harness.sandbox.PIXI.Container.prototype.updateTransform, () => {}, () => true);
+  return harness;
+}
+
+function submitOnly(harness, stage) {
+  harness.submitted.length = 0;
+  harness.compatHits.length = 0;
+  harness.counts.filterPlans = 0;
+  harness.counts.rectMasks = 0;
+  harness.counts.alphaMasks = 0;
+  const result = harness.sandbox.submitNativeScene(stage);
+  assert.equal(result, true);
+  assert.equal(harness.submitted.length, 1);
+  assert.deepEqual(harness.compatHits, []);
+  return harness.submitted[0];
+}
+
+function maskSprite(harness, width, height) {
+  const { sandbox, makeTexture } = harness;
+  const mask = new sandbox.PIXI.Sprite(makeTexture(width || 64, height || 64));
+  mask.visible = true;
+  return mask;
+}
+
+module.exports = { makeHarness, writerSources, packetNode, preparedHarness, submitOnly, maskSprite };

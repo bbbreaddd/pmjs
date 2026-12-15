@@ -39,4 +39,15 @@ function fixture(t) {
     get jobs(){return jobs;},get installed(){return installed;}};
 }
 
-module.exports = { fixture, core };
+function cachePath(f) { return path.join(f.cacheRoot, 'preparation-v1', crypto.createHash('sha256').update(JSON.stringify(path.resolve(f.gameRoot))).digest('hex').slice(0,16)); }
+
+function readIndex(f) { return JSON.parse(fs.readFileSync(path.join(cachePath(f),'preparation-state.json'))).data.indices.maps; }
+
+function writeIndex(f, value) {
+  const file = path.join(cachePath(f),'preparation-state.json'), state = JSON.parse(fs.readFileSync(file));
+  state.data.indices.maps = value;
+  state.checksum = crypto.createHash('sha256').update(JSON.stringify(state.data)).digest('hex');
+  fs.writeFileSync(file, JSON.stringify(state));
+}
+
+module.exports = { fixture, core, readIndex, writeIndex, cachePath };
