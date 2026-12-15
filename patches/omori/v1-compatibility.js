@@ -18,6 +18,12 @@
     NativeHost.runtime.omoriBackports[name] = true;
     syncBackports();
   }
+  PMJS.plugins.interceptLoad('fuku_EventTremble', 'port.omori.v1.event-tremble', function(next) {
+    return next(function(source) {
+      return source.replace(/(var restore=function\(ev\)\{\s*)(if\(ev\._fuku_trembleinfo\)\{)/,
+        '$1if (ev && ev._fuku_trembleinfo) {');
+    });
+  });
   var textHandler, configHandler, beforeText;
   function textSkipReady() { if (textHandler && configHandler) applied('textSkip'); }
   PMJS.plugins.onLoading('TDDP_NoFastForward', 'port.omori.v1.text-skip', function() {
@@ -102,6 +108,31 @@
     };
     applied('titleCommandHints');
   });
+  PMJS.plugins.onLoaded('Omori Title Screen', 'port.omori.v1.title-world', function() {
+    var prototype = Scene_OmoriTitleScreen.prototype;
+    var initialize = prototype.initialize;
+    if (!String(initialize).includes('DataManager.readFromFile("File")') ||
+        String(initialize).includes('TITLEDATA')) return;
+    prototype.initialize = function() {
+      var result = initialize.apply(this, arguments);
+      var titleData = DataManager.readFromFile('TITLEDATA');
+      if (titleData) this._worldType = parseInt(titleData);
+      if (![0, 444, 445, 446, 447, 448, 449].includes(this._worldType)) this._worldType = 0;
+      return result;
+    };
+    applied('titleWorldGuard');
+  });
+  PMJS.plugins.onLoaded('Omori Main Menu - Scene Equip', 'port.omori.v1.equip-cancel', function() {
+    var prototype = Scene_OmoMenuEquip.prototype;
+    var cancel = prototype.onActorEquipWindowCancel;
+    if (!/^function\s*\(\)\s*\{\s*this\.hideActorEquipWindow\(this\._selectedIndex\);\s*\}$/.test(String(cancel))) return;
+    prototype.onActorEquipWindowCancel = function() {
+      var actor = this._actorEquipWindow.actor();
+      if (actor) this._selectedIndex = actor.index();
+      return cancel.apply(this, arguments);
+    };
+    applied('equipCancelActor');
+  });
   PMJS.plugins.onLoaded('Omori Battle System', 'port.omori.v1.battle-input', function() {
     var previous = BattleManager.selectPreviousCommand;
     var source = String(previous);
@@ -112,5 +143,212 @@
       return result;
     };
     applied('battleInputCleanup');
+  });
+  PMJS.plugins.onLoaded('Omori Battle System', 'port.omori.v1.party-command-rows', function() {
+    var prototype = Window_PartyCommand.prototype;
+    if (Object.prototype.hasOwnProperty.call(prototype, 'maxTopRow')) return;
+    var maxTopRow = prototype.maxTopRow;
+    prototype.maxTopRow = function() {
+      if (typeof this.maxRows !== 'function') return 0;
+      return maxTopRow.apply(this, arguments);
+    };
+  });
+  var retryOwner = 'port.omori.v1.battle-retry';
+  PMJS.plugins.interceptLoad('Omori Battle System', retryOwner, function(next) {
+    return next(function(source) {
+      return source.replace('if (BattleManager._waitingForRetryVideo == false) {',
+        'if (!BattleManager._waitingForRetryVideo) {');
+    });
+  });
+  PMJS.plugins.onLoaded('Omori Battle System', retryOwner, function() {
+    if (!Object.getOwnPropertyDescriptor(BattleManager, 'waitingForRetryVideo')) {
+      Object.defineProperty(BattleManager, 'waitingForRetryVideo', {
+        configurable: true,
+        get: function() { return this._waitingForRetryVideo; },
+        set: function(waiting) { this._waitingForRetryVideo = waiting; }
+      });
+    }
+  });
+  PMJS.plugins.onLoaded('GTP_OmoriFixes', retryOwner, function() {
+    var prototype = Scene_Battle.prototype;
+    var terminate = prototype.terminate;
+    if (typeof terminate !== 'function' || String(terminate).includes('_battleRetried')) return;
+    prototype.terminate = function() {
+      var result = terminate.apply(this, arguments);
+      BattleManager._battleRetried = false;
+      return result;
+    };
+  });
+  PMJS.plugins.onLoaded('GTP_OmoriFixes', 'port.omori.v1.map-game-over', function() {
+    var prototype = globalThis.Scene_Base?.prototype;
+    var check = prototype?.checkGameover;
+    if (!/^function\s*\(\)\s*\{\s*if\s*\(\$gameParty\.isAllDead\(\)\)\s*\{\s*SceneManager\.goto\(Scene_Gameover\);\s*\}\s*\}$/.test(String(check))) return;
+    prototype.checkGameover = function() {
+      if (!$gameParty.inBattle()) {
+        var omori = $gameActors.actor(1);
+        if (omori && omori.index() >= 0 && (omori.isDead() || omori.hp <= 0)) {
+          return SceneManager.goto(Scene_Gameover);
+        }
+      }
+      return check.apply(this, arguments);
+    };
+    applied('mapOmoriDeath');
+  });
+  PMJS.plugins.onLoaded('GTP_OmoriFixes', 'port.omori.v1.menu-game-over', function() {
+    var prototype = globalThis.Scene_OmoMenuBase?.prototype;
+    var stop = prototype?.stop;
+    if (typeof stop !== 'function' || String(stop).includes('Scene_Gameover')) return;
+    prototype.stop = function() {
+      if (SceneManager.isNextScene(Scene_Gameover)) this.startFadeOut(30);
+      return stop.apply(this, arguments);
+    };
+    applied('menuGameOverFade');
+  });
+
+  PMJS.plugins.onLoaded('GTP_OmoriFixes', 'port.omori.v1.save-index', function() {
+    if (!globalThis.DataManager || !globalThis.Scene_OmoriTitleScreen || !NativeHost.storage ||
+        typeof DataManager._restoreGlobalInfo === 'function') return;
+
+    var slotCount = 3;
+    function hasSaveInfo(info) {
+      return typeof info?.actorData?.faceName === 'string' && Number.isInteger(info.actorData.faceIndex);
+    }
+
+    function readSaveInfo(slot) {
+      var contents = JsonEx.parse(StorageManager.load(slot));
+      var gameObjects = ['system', 'screen', 'timer', 'switches', 'variables', 'selfSwitches',
+        'selfVariables', 'actors', 'party', 'map', 'player'];
+      if (!contents || !gameObjects.every(function(key) { return contents[key] && typeof contents[key] === 'object'; })) return null;
+      var mapId = contents.map.mapId();
+      if (!Number.isSafeInteger(mapId) || mapId <= 0) return null;
+      var bytes = readGameBytes(gameReadPath('data/Map' + String(mapId).padStart(3, '0') + '.json'));
+      if (!bytes) return null;
+      var map = JSON.parse(Buffer.from(bytes).toString('utf8'));
+      var globals = {
+        $gameSystem: contents.system, $gameSwitches: contents.switches, $gameVariables: contents.variables,
+        $gameActors: contents.actors, $gameParty: contents.party, $gameMap: contents.map,
+        $gamePlayer: contents.player, $dataMap: map
+      };
+      var previous = {};
+      var frame = Graphics.frameCount;
+      try {
+        for (var name of Object.keys(globals)) {
+          previous[name] = globalThis[name];
+          globalThis[name] = globals[name];
+        }
+        Graphics.frameCount = contents.system._framesOnSave || 0;
+        var info = DataManager.makeSavefileInfo();
+        info.timestamp = NativeHost.storage.stat(writablePath(StorageManager.localFilePath(slot))).mtimeMs;
+        return hasSaveInfo(info) ? info : null;
+      } finally {
+        Graphics.frameCount = frame;
+        Object.assign(globalThis, previous);
+      }
+    }
+
+    var loadGlobalInfo = DataManager.loadGlobalInfo;
+    DataManager.loadGlobalInfo = function() {
+      var info;
+      try { info = loadGlobalInfo.apply(this, arguments); }
+      catch (error) {
+        if (!(error instanceof SyntaxError || error instanceof TypeError)) throw error;
+        return [];
+      }
+      if (!Array.isArray(info)) return [];
+      for (var slot = 1; slot <= slotCount; slot++) {
+        if (!hasSaveInfo(info[slot])) delete info[slot];
+      }
+      return info;
+    };
+
+    var commandContinue = Scene_OmoriTitleScreen.prototype.commandContinue;
+    Scene_OmoriTitleScreen.prototype.commandContinue = function() {
+      var index = DataManager.loadGlobalInfo();
+      var recovered = false;
+      for (var slot = 1; slot <= slotCount; slot++) {
+        if (index[slot] || !StorageManager.exists(slot)) continue;
+        try {
+          var info = readSaveInfo(slot);
+          if (info) {
+            index[slot] = info;
+            recovered = true;
+          }
+        } catch (error) {
+          console.warn('[omori] Could not rebuild save information for slot ' + slot, error);
+        }
+      }
+      if (recovered) {
+        try { DataManager.saveGlobalInfo(index); }
+        catch (error) { console.warn('[omori] Could not write the rebuilt save index', error); }
+      }
+      return commandContinue.apply(this, arguments);
+    };
+  });
+
+  var owner = 'port.omori.crash-guards';
+  PMJS.plugins.onLoaded('Custom Picture Controls', owner, function() {
+    var prototype = Game_Interpreter.prototype;
+    if (!String(prototype.removePictureCustomFrames).includes('this.getPictureSprite.resetFrame()')) return;
+    prototype.removePictureCustomFrames = function(pictureId) {
+      var picture = $gameScreen.picture(pictureId);
+      if (!picture) return;
+      picture.clearCustomFrame();
+      var sprites = SceneManager._scene?._spriteset?._pictureContainer?.children;
+      var sprite = sprites?.find(function(child) { return child._pictureId === Number(pictureId); });
+      sprite?.resetFrame?.();
+    };
+  });
+
+  PMJS.plugins.onLoaded('Omori Main Menu', owner, function() {
+    var prototype = Scene_OmoMenuBase.prototype;
+    if (!/^function\s*\(targets\)\s*\{\s*return this\.user\(\)\.canUse\(this\.item\(\)\) && this\.isItemEffectsValid\(targets\);\s*\}$/.test(String(prototype.canUse))) return;
+    prototype.canUse = function(targets) {
+      var user = this.user();
+      return !!user && user.canUse(this.item()) && this.isItemEffectsValid(targets);
+    };
+  });
+
+  PMJS.plugins.onLoaded('YEP_EventMiniLabel', owner, function() {
+    var prototype = Sprite_Character.prototype;
+    var positionLabel = prototype.positionMiniLabel;
+    var updateZoom = prototype.updateMiniLabelZoom;
+    prototype.positionMiniLabel = function() {
+      if (!this._miniLabel?.parent) return;
+      return positionLabel.apply(this, arguments);
+    };
+    prototype.updateMiniLabelZoom = function() {
+      if (!this._miniLabel?.parent || !SceneManager._scene?._spriteset) return;
+      return updateZoom.apply(this, arguments);
+    };
+  });
+
+  PMJS.plugins.interceptLoad('YIN - Minigame - SpaceInvaders', owner, function(next) {
+    return next(function(source) {
+      return source.replace(/^Scene_SpaceInvader\.prototype\.updateEnemyMovement = function\(\) \{[\s\S]*?^\}/m, function(method) {
+        return method
+          .replace(/^([ \t]*)if \(this\._enemies\[i\]\.dead\) continue;/gm, '$1if (!this._enemies[i] || this._enemies[i].dead) continue;')
+          .replace(/^([ \t]*)(this\._enemies\[j\]\.movingDown =)/gm, '$1if (!this._enemies[j]) continue;\n$1$2')
+          .replace(/^(?:[ \t]*if\(!this\._player\) \{continue;\}\s*if\(!!this\._player\.dead\) \{break;\}\r?\n)?([ \t]*)(if \(this\._enemies\[i\]\.x < this\._player\.x\))/m,
+            '$1if (!this._player) continue;\n$1if (this._player.dead) break;\n$1$2')
+          .replace(/^([ \t]*)(var p = this\._player;)(?:\s*if\(!!this\._player\.dead\) \{break;\})?/m,
+            '$1if (!this._player || this._player.dead) break;\n$1$2');
+      });
+    });
+  });
+
+  PMJS.plugins.interceptLoad('Omori Main Menu - Scene Skill', owner, function(next) {
+    return next(function(source) {
+      return source.replace(/^Scene_OmoMenuSkill\.prototype\.hideActorEquipWindow = function\(index\) \{[\s\S]*?^\};/m, function(method) {
+        return method
+          .replace('this._statusWindow._statusWindows[index].animateFace(false);',
+            'this._statusWindow._statusWindows[index]?.animateFace(false);')
+          .replace(/(var obj = this\._statusWindow\._statusWindows\[index\];\s*)(\/\/ Create Movement Data\s*var data = [^\r\n]+\s*\/\/ Start Move\s*this\.move\.startMove\(data\);)/,
+            '$1if (obj) {\n      $2\n    }')
+          .replace(/(var obj = this\._statusWindow\._statusWindows\[index\];)(\s*\/\/ Create Movement Data\s*var data = \{\s*obj: obj,)/,
+            '$1\n    if (!obj) return;$2')
+          .replace('this._statusWindow.select(index);',
+            'var windows = this._statusWindow._statusWindows;\n    this._statusWindow.select(windows[index] ? index : windows.findIndex(Boolean));');
+      });
+    });
   });
 })();

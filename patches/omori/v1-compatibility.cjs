@@ -110,11 +110,94 @@ function restoreTiledMetadata(text) {
   try { JSON.parse(restored); } catch { return null; }
   return restored;
 }
-const dataBackportKeys = ['sleepingCharacters', 'summoningCircleGuard', 'generalOptionsSchema', 'tiledMapMetadata'];
+const commonEventsPath = 'data/CommonEvents.json';
+function restorePicnicCamera(events) {
+  const event = events?.[399];
+  const list = event?.list;
+  if (event?.id !== 399 || list?.[0]?.code !== 122 || list[0].parameters?.[0] !== 1087 ||
+      list[3]?.code !== 356 || list[3].parameters?.[0] !== 'StopEventMovement') return null;
+  const exit = list.findIndex(command => command.code === 111 && command.indent === 0 &&
+    command.parameters?.[0] === 0 && command.parameters[1] === 1140 && command.parameters[2] === 0);
+  if (exit < 0 || list[exit + 2]?.code !== 115 ||
+      !list.slice(exit + 3).some(command => command.code === 117 && command.indent === 0 && command.parameters?.[0] === 382) ||
+      list.some(command => command.code === 121 && command.parameters?.[0] <= 1140 && command.parameters[1] >= 1140)) return null;
+
+  const restored = events.slice();
+  restored[399] = { ...event, list: [...list.slice(0, 3), { code: 121, indent: 0, parameters: [1140, 1140, 1] }, ...list.slice(3)] };
+  return restored;
+}
+function restoreOmoriCutMenu(events) {
+  const event = events?.[101];
+  const list = event?.list;
+  if (event?.id !== 101 || list?.length !== 45 || list[20]?.parameters?.[0] !== 'this.forceOmoriCut(idA);' ||
+      list[41]?.code !== 356 || list[41].parameters?.[0] !== 'AllowPlayerMovement' ||
+      list.some(command => command.code === 135 || command.code === 115)) return null;
+
+  const restored = events.slice();
+  restored[101] = { ...event, list: [
+    ...list.slice(0, 4), { code: 135, indent: 0, parameters: [0] },
+    ...list.slice(4, 41), { code: 135, indent: 0, parameters: [1] },
+    ...list.slice(41)
+  ] };
+  return restored;
+}
+const minecartPaths = ['data/Map158.json', 'data/Map160.json', 'data/Map164.json'];
+function restoreMinecartMenu([north, south, destination]) {
+  const northReturn = north.events?.[6]?.pages?.[1]?.list;
+  const southReturn = south.events?.[6]?.pages?.[1]?.list;
+  const departure = destination.events?.[12]?.pages?.[0]?.list;
+  const returnToDestination = destination.events?.[12]?.pages?.[1]?.list;
+  if (northReturn?.length !== 71 || southReturn?.length !== 79 ||
+      departure?.length !== 31 || returnToDestination?.length !== 25 ||
+      ![north, south].every(map => map.events?.[5]?.pages?.[1]?.list?.some(command =>
+        command.code === 356 && command.parameters?.[0] === 'CallEvent 6, Page 2')) ||
+      ![northReturn, southReturn].every(list => list.at(-2)?.code === 122 &&
+        list.at(-2).parameters?.join(',') === '1025,1025,0,0,0' && list.at(-1)?.code === 0) ||
+      departure[0]?.code !== 356 || departure[0].parameters?.[0] !== 'StopEventMovement' ||
+      departure[29]?.parameters?.[0] !== 'CallEvent 1, Page 2' ||
+      returnToDestination[22]?.code !== 356 || returnToDestination[22].parameters?.[0] !== 'AllowEventMovement' ||
+      returnToDestination[23]?.code !== 123 ||
+      [northReturn, southReturn, departure, returnToDestination].some(list =>
+        list.some(command => command.code === 135 || command.code === 115))) return null;
+
+  const [northMap, southMap, destinationMap] = structuredClone([north, south, destination]);
+  const enable = { code: 135, indent: 0, parameters: [1] };
+  northMap.events[6].pages[1].list.splice(-1, 0, enable);
+  southMap.events[6].pages[1].list.splice(-1, 0, enable);
+  destinationMap.events[12].pages[0].list.unshift({ code: 135, indent: 0, parameters: [0] });
+  destinationMap.events[12].pages[1].list.splice(23, 0, enable);
+  return [northMap, southMap, destinationMap];
+}
+const troopsPath = 'data/Troops.json';
+function restoreFearFadeWait(troops) {
+  const restored = troops.slice();
+  for (const [id, pageIndex, commandIndex] of [[441, 4, 6], [444, 0, 62]]) {
+    const troop = troops[id];
+    const page = troop?.pages?.[pageIndex];
+    const condition = page?.list?.[commandIndex];
+    const wait = page?.list?.[commandIndex + 1];
+    if (condition?.code !== 111 || condition.indent !== 1 || condition.parameters?.[0] !== 12 ||
+        condition.parameters[1] !== '!!AudioManager._bgmBuffer' || wait?.code !== 356 || wait.indent !== 2 ||
+        wait.parameters?.[0] !== 'Wait for Condition AudioManager._bgmBuffer._gainNode.gain.value <= 0') continue;
+    const gain = 'AudioManager._bgmBuffer?._gainNode?.gain';
+    const list = page.list.slice();
+    list[commandIndex] = { ...condition, parameters: [12, '!!' + gain] };
+    list[commandIndex + 1] = { ...wait, parameters: ['Wait for Condition (' + gain + '?.value ?? 0) <= 0'] };
+    const pages = troop.pages.slice();
+    pages[pageIndex] = { ...page, list };
+    restored[id] = { ...troop, pages };
+  }
+  return restored[441] !== troops[441] || restored[444] !== troops[444] ? restored : null;
+}
+const dataBackportKeys = ['sleepingCharacters', 'summoningCircleGuard', 'generalOptionsSchema', 'tiledMapMetadata',
+  'picnicCameraReset', 'omoriCutMenuGuard', 'minecartMenuGuard', 'fearFadeWaitGuard'];
 function asciiLower(name) {
   return String(name).replace(/[A-Z]/g, letter => letter.toLowerCase());
 }
 const watchedPaths = [
+  commonEventsPath,
+  ...minecartPaths,
+  troopsPath,
   'data/Map343.json',
   'data/Map466.json',
   'maps/map466.json',
@@ -162,6 +245,30 @@ function evaluate({ native, files }) {
   if (circle) {
     outputs.set(circlePath, Buffer.from(JSON.stringify(circle)));
     backports.summoningCircleGuard = true;
+  }
+
+  if (files.exists(commonEventsPath)) {
+    const events = JSON.parse(files.read(commonEventsPath));
+    const picnic = restorePicnicCamera(events);
+    const cut = restoreOmoriCutMenu(picnic || events);
+    if (picnic) backports.picnicCameraReset = true;
+    if (cut) backports.omoriCutMenuGuard = true;
+    if (cut || picnic) outputs.set(commonEventsPath, Buffer.from(JSON.stringify(cut || picnic)));
+  }
+
+  if (minecartPaths.every(name => files.exists(name))) {
+    const maps = restoreMinecartMenu(minecartPaths.map(name => JSON.parse(files.read(name))));
+    if (maps) {
+      minecartPaths.forEach((name, index) => outputs.set(name, Buffer.from(JSON.stringify(maps[index]))));
+      backports.minecartMenuGuard = true;
+    }
+  }
+  if (files.exists(troopsPath)) {
+    const troops = restoreFearFadeWait(JSON.parse(files.read(troopsPath)));
+    if (troops) {
+      outputs.set(troopsPath, Buffer.from(JSON.stringify(troops)));
+      backports.fearFadeWaitGuard = true;
+    }
   }
 
   const systemPath = 'languages/en/System.yaml';

@@ -500,6 +500,7 @@ test('ESP six-option System.yaml preserves translations, qualifies Omori BASE, a
     Buffer, NativeHost: f.native, PMJS: {
       config: { omori: { decrypted: true } },
       plugins: {
+        interceptLoad() {},
         onLoading() {},
         onLoaded(name, _id, fn) { pluginHooks.loaded[name] = fn; }
       }

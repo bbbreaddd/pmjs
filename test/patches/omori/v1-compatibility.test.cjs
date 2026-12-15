@@ -6,14 +6,103 @@ const path = require('node:path');
 const vm = require('node:vm');
 function fixture(schema = true) {
   const loading = new Map(), loaded = new Map();
-  const scope = { PMJS: { plugins: {
+  const scope = { Window_PartyCommand: function() {}, PMJS: { plugins: {
+    interceptLoad() {},
     onLoading(name, owner, callback) { loading.set(name, callback); },
-    onLoaded(name, owner, callback) { loaded.set(name, callback); }
+    onLoaded(name, owner, callback) {
+      const previous = loaded.get(name);
+      loaded.set(name, previous ? () => { previous(); callback(); } : callback);
+    }
   } }, NativeHost: { runtime: { omoriBackports: schema ? { generalOptionsSchema: true } : {} } } };
   const context = vm.createContext(scope);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../../../patches/omori/v1-compatibility.js'), 'utf8'), context);
   return { scope, context, loading, loaded };
 }
+
+test('Continue rebuilds missing save metadata from readable player slots without loading or rewriting them', () => {
+  const f = fixture();
+  const slots = new Map([[0, '{broken'], [1, 'healthy contents'], [2, 'damaged contents'], [44, 'hidden contents']]);
+  const originalParty = {};
+  const writes = [], reads = [];
+  const title = { continued: false };
+  const map = { displayName: 'Recovered location' };
+  const contents = {
+    system: { _framesOnSave: 600 }, screen: {}, timer: {}, switches: {}, variables: {},
+    selfSwitches: {}, selfVariables: {}, actors: {}, party: {}, map: { mapId: () => 87 }, player: {}
+  };
+  f.scope.NativeHost.storage = { stat(name) {
+    assert.equal(name, 'file1.rpgsave');
+    return { mtimeMs: 12345 };
+  } };
+  f.scope.StorageManager = {
+    exists: slot => slots.has(slot),
+    localFilePath: slot => '/save/file' + slot + '.rpgsave',
+    load(slot) { reads.push(slot); return slots.get(slot); }
+  };
+  f.scope.JsonEx = { parse(value) {
+    if (value === 'healthy contents') return contents;
+    throw new Error('invalid slot data');
+  } };
+  f.scope.Graphics = { frameCount: 17 };
+  f.scope.$gameParty = originalParty;
+  f.scope.$dataMap = null;
+  f.scope.readGameBytes = name => {
+    assert.equal(name, 'data/Map087.json');
+    return Buffer.from(JSON.stringify(map));
+  };
+  f.scope.Buffer = Buffer;
+  f.scope.gameReadPath = name => name;
+  f.scope.writablePath = name => name.slice('/save/'.length);
+  f.scope.Scene_Battle = function() {};
+  f.scope.Scene_OmoriTitleScreen = function() {};
+  f.scope.Scene_OmoriTitleScreen.prototype.commandContinue = function() { this.continued = true; };
+  f.scope.console = { warn() {} };
+  vm.runInContext('globalThis.DataManager = { loadGlobalInfo() { return JSON.parse(StorageManager.load(0)); } };', f.context);
+  f.scope.DataManager.makeSavefileInfo = () => {
+    assert.equal(f.scope.$gameParty, contents.party);
+    assert.equal(f.scope.Graphics.frameCount, 600);
+    return { actorData: { faceName: 'face', faceIndex: 0 }, location: f.scope.$dataMap.displayName };
+  };
+  f.scope.DataManager.saveGlobalInfo = index => {
+    writes.push(index);
+    slots.set(0, JSON.stringify(index));
+  };
+
+  f.loaded.get('GTP_OmoriFixes')();
+  f.scope.Scene_OmoriTitleScreen.prototype.commandContinue.call(title);
+  assert.equal(title.continued, true);
+  assert.equal(f.scope.$gameParty, originalParty);
+  assert.equal(f.scope.$dataMap, null);
+  assert.equal(f.scope.Graphics.frameCount, 17);
+  assert.equal(writes.length, 1);
+  assert.deepEqual(writes[0][1], {
+    actorData: { faceName: 'face', faceIndex: 0 }, location: 'Recovered location', timestamp: 12345
+  });
+  assert.equal(writes[0][2], undefined);
+  assert.equal(reads.includes(44), false);
+  assert.deepEqual([...slots].slice(1), [[1, 'healthy contents'], [2, 'damaged contents'], [44, 'hidden contents']]);
+  f.scope.Scene_OmoriTitleScreen.prototype.commandContinue.call(title);
+  assert.equal(writes.length, 1);
+  assert.equal(reads.filter(slot => slot === 1).length, 1);
+  slots.delete(0);
+  f.scope.Scene_OmoriTitleScreen.prototype.commandContinue.call(title);
+  assert.equal(writes.length, 2);
+  assert.deepEqual(writes[1][1], writes[0][1]);
+});
+
+test('party command scrolling tolerates missing row methods and preserves normal calculations', () => {
+  const f = fixture();
+  const inheritedMaxTopRow = function() { return this.maxRows() - 1; };
+  const prototype = f.scope.Window_PartyCommand.prototype;
+  Object.setPrototypeOf(prototype, { maxTopRow: inheritedMaxTopRow });
+  f.scope.BattleManager = { selectPreviousCommand() {} };
+  f.loaded.get('Omori Battle System')();
+  assert.equal(prototype.maxTopRow.call({}), 0);
+  assert.equal(prototype.maxTopRow.call({ maxRows: () => 4 }), 3);
+  const guarded = prototype.maxTopRow;
+  f.loaded.get('Omori Battle System')();
+  assert.equal(prototype.maxTopRow, guarded);
+});
 
 test('text skip controls the captured message handler and survives config round trips and reset', () => {
   const f = fixture(), shared = { volume: 90 };
@@ -135,4 +224,105 @@ test('modern options, title hints and battle cleanup retain their implementation
   assert.equal(f.scope.Window_OmoMenuOptionsGeneral.prototype.processOptionCommand, ordinary);
   assert.equal(f.scope.Scene_OmoriTitleScreen.prototype.refreshCommandHints, ordinary);
   assert.equal(f.scope.BattleManager.selectPreviousCommand, previous);
+});
+
+test('the map Game Over check handles OMORI at zero HP and preserves ordinary party defeat', () => {
+  const { scope, context, loaded } = fixture();
+  vm.runInContext(`
+    function Scene_Base() {}
+    function Scene_Battle() {}
+    function Scene_Gameover() {}
+    Scene_Base.prototype.checkGameover = function() {
+      if ($gameParty.isAllDead()) {
+        SceneManager.goto(Scene_Gameover);
+      }
+    };
+  `, context);
+  let count = 0, inBattle = false, allDead = false, index = 0, hp = 0, dead = false;
+  scope.SceneManager = { goto(scene) { assert.equal(scene, scope.Scene_Gameover); count++; } };
+  scope.$gameParty = { inBattle: () => inBattle, isAllDead: () => allDead };
+  scope.$gameActors = { actor: () => ({ hp, index: () => index, isDead: () => dead }) };
+  const scene = new scope.Scene_Base();
+  scene.checkGameover();
+  assert.equal(count, 0);
+  loaded.get('GTP_OmoriFixes')();
+  scene.checkGameover();
+  assert.equal(count, 1);
+  index = -1;
+  scene.checkGameover();
+  index = 0;
+  inBattle = true;
+  scene.checkGameover();
+  inBattle = false;
+  hp = 1;
+  scene.checkGameover();
+  assert.equal(count, 1);
+  dead = true;
+  scene.checkGameover();
+  index = -1;
+  allDead = true;
+  scene.checkGameover();
+  assert.equal(count, 3);
+});
+
+test('v1 title metadata falls back to the normal title for an unsupported world', () => {
+  const { scope, context, loaded } = fixture();
+  let files = {};
+  scope.DataManager = { readFromFile: name => files[name] };
+  vm.runInContext(`
+    function Scene_OmoriTitleScreen() {}
+    Scene_OmoriTitleScreen.prototype.initialize = function() {
+      this._worldType = parseInt(DataManager.readFromFile("File"));
+    };
+  `, context);
+  loaded.get('Omori Title Screen')();
+  const title = new scope.Scene_OmoriTitleScreen();
+  for (const [input, expected] of [
+    [{}, 0], [{ File: '444' }, 444], [{ File: 'garbage' }, 0],
+    [{ File: '100' }, 0], [{ File: '444', TITLEDATA: '448' }, 448],
+    [{ File: '444', TITLEDATA: 'unknown' }, 0]
+  ]) {
+    files = input;
+    title.initialize();
+    assert.equal(title._worldType, expected);
+  }
+});
+
+test('equipment cancel closes the currently displayed actor and retains the selection without an actor', () => {
+  const { scope, context, loaded } = fixture();
+  vm.runInContext(`
+    function Scene_OmoMenuEquip() {}
+    Scene_OmoMenuEquip.prototype.onActorEquipWindowCancel = function() {
+      this.hideActorEquipWindow(this._selectedIndex);
+    };
+  `, context);
+  loaded.get('Omori Main Menu - Scene Equip')();
+  const scene = new scope.Scene_OmoMenuEquip();
+  let actor = { index: () => 2 };
+  const closed = [];
+  scene._selectedIndex = 0;
+  scene._actorEquipWindow = { actor: () => actor };
+  scene.hideActorEquipWindow = index => closed.push(index);
+  scene.onActorEquipWindowCancel();
+  actor = null;
+  scene.onActorEquipWindowCancel();
+  assert.deepEqual(closed, [2, 2]);
+});
+
+test('the menu fades to black only before Game Over and keeps its original stop behavior', () => {
+  const { scope, loaded } = fixture();
+  const calls = [];
+  let nextScene;
+  scope.Scene_Battle = function() {};
+  scope.Scene_Gameover = function() {};
+  scope.SceneManager = { isNextScene: scene => nextScene === scene };
+  scope.Scene_OmoMenuBase = function() {};
+  scope.Scene_OmoMenuBase.prototype.stop = function() { calls.push('stop'); return 'stopped'; };
+  loaded.get('GTP_OmoriFixes')();
+  const menu = new scope.Scene_OmoMenuBase();
+  menu.startFadeOut = frames => calls.push(frames);
+  assert.equal(menu.stop(), 'stopped');
+  nextScene = scope.Scene_Gameover;
+  assert.equal(menu.stop(), 'stopped');
+  assert.deepEqual(calls, ['stop', 30, 'stop']);
 });

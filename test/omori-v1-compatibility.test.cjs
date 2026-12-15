@@ -75,7 +75,7 @@ test('modern or independently modified bedrooms are not rewritten', () => {
 
 test('backport detection is available before mod loading without claiming a game version', () => {
   const modules = JSON.parse(fs.readFileSync(path.join(__dirname, '../patches/omori/entry.json'))).modules;
-  const scope = { PMJS: { plugins: { onLoading() {}, onLoaded() {} } }, NativeHost: { runtime: { omoriBackports: { sleepingCharacters: true } } } };
+  const scope = { PMJS: { plugins: { interceptLoad() {}, onLoading() {}, onLoaded() {} } }, NativeHost: { runtime: { omoriBackports: { sleepingCharacters: true } } } };
   const context = vm.createContext(scope);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../patches/omori', modules[0]), 'utf8'), context);
   assert.equal(scope.PMJS.omori.backports.sleepingCharacters, true);
@@ -150,7 +150,7 @@ test('shared game-file reads accept mixed contents independently of their extens
 
 test('original main declarations remain local while installed loader globals coexist', () => {
   const source = 'const crypto = {}; const key = "' + 'a'.repeat(32) + '"; PluginManager=class extends PluginManager {}; globalThis.started = true;';
-  const context = vm.createContext({ PMJS: { plugins: { onLoading() {}, onLoaded() {} } }, PluginManager: class {}, NativeHost: { runtime: { readGameScript: () => source } } });
+  const context = vm.createContext({ PMJS: { plugins: { interceptLoad() {}, onLoading() {}, onLoaded() {} } }, PluginManager: class {}, NativeHost: { runtime: { readGameScript: () => source } } });
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../patches/omori/v1-compatibility.js'), 'utf8'), context);
   vm.runInContext('const crypto = "loader";', context);
   vm.runInContext(context.NativeHost.runtime.readGameScript('js/main.js'), context);
