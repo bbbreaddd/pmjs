@@ -96,6 +96,13 @@ function fixture(options = {}) {
     const invalidate = context.PMJS.yedRetainedTiles.invalidate;
     context.PMJS.yedRetainedTiles.invalidate = function(map) { operations.push(['invalidate']); return invalidate(map); };
   }
+  if (options.halfTile) {
+    context.Game_Map.prototype.isHalfTile = options.halfTile;
+    if (options.reviewHalfTile) {
+      const digest = crypto.createHash('sha256').update(options.halfTile.toString()).digest('hex');
+      source = source.replace('d70c76e7841074447fc5ccd4295d0e2a5fb2a71d8a7bdb1860b15ab93fe5ac0b', digest);
+    }
+  }
   vm.runInContext(source, context);
   context.PMJS.plugins.execute('YED_Tiled', function() {});
   context.PMJS.phases.emit('afterGuestPlugins');
@@ -430,4 +437,34 @@ test('deferred priority sprites join ordinary painting and restore before unsupp
   assert.equal(second.parent, holder);
   assert.equal(map._pmjsPrepareTiles(), false);
   assert.deepEqual(map.children, [holder, first, second]);
+});
+
+test('half-tile query reuses only unchanged strings and follows live parameter changes', () => {
+  const { context: c } = fixture({ halfTile() { return false; }, reviewHalfTile: true });
+  const map = new c.Game_Map(), cache = c.PMJS.plugins.yedHalfTile;
+  let reads = 0;
+  c.YED_TiledParameters = { get 'Half-tile movement'() { reads++; return 'False'; } };
+  assert.equal(map.isHalfTile(), false);
+  assert.equal(map.isHalfTile(), false);
+  assert.equal(reads, 2);
+  assert.equal(cache.hits, 1);
+  c.YED_TiledParameters = { 'Half-tile movement': 'TrUE' };
+  assert.equal(map.isHalfTile(), true);
+  assert.equal(map.isHalfTile(), true);
+  assert.equal(cache.hits, 2);
+  vm.runInContext("String.prototype.toLowerCase = () => 'false'", c);
+  assert.equal(map.isHalfTile(), false);
+  const custom = { toLowerCase() { assert.equal(this, custom); return 'true'; } };
+  c.YED_TiledParameters['Half-tile movement'] = custom;
+  assert.equal(map.isHalfTile(), true);
+  assert.equal(cache.hits, 2);
+  delete c.YED_TiledParameters['Half-tile movement'];
+  assert.throws(() => map.isHalfTile(), { name: 'TypeError' });
+});
+
+test('unreviewed half-tile queries keep guest behavior', () => {
+  const halfTile = () => true;
+  const { context: c } = fixture({ halfTile });
+  assert.equal(c.Game_Map.prototype.isHalfTile, halfTile);
+  assert.equal(c.PMJS.plugins.yedHalfTile, undefined);
 });

@@ -12,6 +12,35 @@
     fallback: 'guest animation updates with full tile repaint'
   });
 
+  var lowerCase = ''.toLowerCase;
+  PMJS.plugins.optimizeMethod({
+    plugin: 'YED_Tiled', id: 'tilemap.yed-half-tile', owner: 'plugins/yed/tiled',
+    phaseKey: 'tilemap.yed-half-tile', fallback: 'parse the half-tile parameter on each query',
+    getTarget: function() { return typeof Game_Map === 'function' && Game_Map.prototype; },
+    method: 'isHalfTile', unavailableReason: 'missing half-tile query',
+    recognized: ['d70c76e7841074447fc5ccd4295d0e2a5fb2a71d8a7bdb1860b15ab93fe5ac0b'],
+    refusalReason: 'unrecognized half-tile query',
+    replace: function() {
+      var previous, parsed, hits = 0;
+      PMJS.plugins.yedHalfTile = Object.freeze({ method: isHalfTile, get hits() { return hits; } });
+      function isHalfTile() {
+        // Read the live parameter once, including when supplied by an accessor.
+        var value = YED_TiledParameters['Half-tile movement'];
+        var lower = value.toLowerCase;
+        if (typeof value !== 'string' || lower !== lowerCase)
+          return Reflect.apply(lower, value, []) === 'true';
+        if (value === previous) {
+          hits++;
+          return parsed;
+        }
+        parsed = lowerCase.call(value) === 'true';
+        previous = value;
+        return parsed;
+      }
+      return isHalfTile;
+    }
+  });
+
   var reviewedMethods = {
     _paintAllTiles: '1bba1daa9d6fc8acc867abb2a294246a47aadcbcb5fa218ac22fbd5e1beaa89f',
     _updateLayerPositions: '1a2e2865cc172588e7e32bfbdaee4935dd0049d51c659435981849e370cd43ca',

@@ -16,7 +16,11 @@
       isHalfTile:'d70c76e7841074447fc5ccd4295d0e2a5fb2a71d8a7bdb1860b15ab93fe5ac0b'
     };
     if(!identity.reviewed ||
-        !Object.keys(hashes).every(function(key){return PMJS.methods.matchesSource(p[key],hashes[key]);})){
+        !Object.keys(hashes).every(function(key){
+          if(key==='isHalfTile' && PMJS.plugins && PMJS.plugins.yedHalfTile &&
+              p[key]===PMJS.plugins.yedHalfTile.method)return true;
+          return PMJS.methods.matchesSource(p[key],hashes[key]);
+        })){
       PMJS.optimizations.refuse(id,'unrecognized collision construction');return;
     }
     var original=p._setupCollision,methods={width:p.width,height:p.height};

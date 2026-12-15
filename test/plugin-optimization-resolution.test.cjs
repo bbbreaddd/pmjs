@@ -11,7 +11,7 @@ const adapters = [
   ['yanfly/event-copier', 'YEP_EventCopier', ['plugins.yanfly.event-copier-preload']],
   ['yanfly/slippery-tiles', 'YEP_SlipperyTiles', ['plugins.yanfly.slippery-tiles']],
   ['yanfly/visual-atb-gauge', 'YEP_X_VisualATBGauge', ['plugins.yanfly.enemy-atb-refresh']],
-  ['yed/tiled', 'YED_Tiled', ['tilemap.yed-indexed-paint-loops', 'tilemap.yed-indexed-animation', 'tilemap.yed-reflection-sprites']],
+  ['yed/tiled', 'YED_Tiled', ['tilemap.yed-indexed-paint-loops', 'tilemap.yed-indexed-animation', 'tilemap.yed-reflection-sprites', 'tilemap.yed-half-tile']],
   ['olivia/horror-effects', 'Olivia_HorrorEffects', ['plugins.olivia.horror-effects']],
   ['terrax/lighting', 'Terrax_Lighting', ['terrax.native-lighting']],
 ];

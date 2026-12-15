@@ -77,7 +77,12 @@
         [Yanfly.MoveRoute, 'Game_Event_isPlayerCollided', 'e2e22049179713b525b493c62f2ba763005d8368808ccb511066af2d91bea463'],
         [Game_Variables.prototype, 'value', 'fb9ad36786c6527747a0ae927380a8987ca2ab1ecb347a241096105e2ba76afd']
       ];
-      var refused = methods.filter(function(row) { return !PMJS.methods.matchesSource(row[0][row[1]], row[2]); });
+      var refused = methods.filter(function(row) {
+        var fn = row[0][row[1]];
+        if (row[1] === 'isHalfTile' && PMJS.plugins && PMJS.plugins.yedHalfTile &&
+            fn === PMJS.plugins.yedHalfTile.method) return false;
+        return !PMJS.methods.matchesSource(fn, row[2]);
+      });
       if (refused.length) {
         PMJS.optimizations.refuse(id, 'unrecognized search queries: ' + refused.map(function(row) { return row[1]; }).join(', ')); return;
       }
