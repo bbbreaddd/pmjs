@@ -60,6 +60,14 @@ def verify(root, spec, *, stat_cache=None):
             raise ValueError('Node SDK missing ' + name)
 
 
+def check_arm64_config(path):
+    config = json.loads(path.read_text().split('\n', 1)[1])['variables']
+    if config.get('openssl_version', 0) < 0x3000000f:
+        raise ValueError('Node configure failed to detect bundled OpenSSL 3 with the ARM64 headers')
+    if config.get('v8_enable_pointer_compression') != 1:
+        raise ValueError('Node configure did not enable V8 pointer compression')
+
+
 def build_arm64(source, output, sdk, jobs):
     from llvm_tools import llvm_strip
 
@@ -98,6 +106,7 @@ def build_arm64(source, output, sdk, jobs):
     run(sys.executable, 'configure', '--dest-cpu=arm64', '--dest-os=linux',
         '--cross-compiling', '--without-npm', '--with-intl=full-icu',
         '--experimental-enable-pointer-compression', env=env)
+    check_arm64_config(source / 'config.gypi')
     run('make', '-C', 'out', f'-j{jobs}', 'BUILDTYPE=Release', 'V=0',
         'CFLAGS=-g0', 'CXXFLAGS=-g0', 'CFLAGS_host=-g0', 'CXXFLAGS_host=-g0', 'node', env=env)
     run(sys.executable, 'tools/install.py', 'install', '--headers-only',

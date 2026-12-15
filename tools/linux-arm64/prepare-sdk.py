@@ -146,7 +146,7 @@ def publish(sdk, name, stage):
     previous = read_record(sdk, name)
     paths = {str(file.relative_to(stage)) for file in incoming}
     for record in (sdk / "records").glob("*.json"):
-        if record.stem == name:
+        if record.stem == name or record.name == ".stat-cache.json":
             continue
         overlap = paths & json.loads(record.read_text())["files"].keys()
         if overlap:

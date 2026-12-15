@@ -184,6 +184,9 @@ Path('Makefile').write_text("all:\\ninstall:\\n\\tmkdir -p $(DESTDIR)" + args['p
         with patch.object(self.builder, 'recipes', return_value=recipes), \
                 patch.object(self.builder, 'sdk_metadata', return_value={}):
             self.builder.prepare_locked(self.sdk, 2)
+            self.builder.prepare_locked(self.sdk, 2)
+            (self.sdk / 'prefix/lib/libfixture.so').unlink()
+            self.builder.prepare_locked(self.sdk, 2)
 
         work = self.sdk / 'work'
         for name in recipes:
