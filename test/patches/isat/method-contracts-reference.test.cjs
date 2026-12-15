@@ -1,7 +1,8 @@
 'use strict';
 
-const { loadPmjsRuntime, runModule } = require('../../helpers/runtime-context.cjs');
+const { loadPmjsRuntime } = require('../../helpers/runtime-context.cjs');
 
+const installPatch = require('./test-fixtures/install-patch.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -30,12 +31,7 @@ function fixture(name) {
   context.PMJS.isatMethodHash = methodHash;
   const guestMethod = (file, assignment) => method(context, path.join(game, file), assignment);
   function install() {
-    runModule(context, `patches/isat/${name}.js`);
-    context.PMJS.phases.emit('beforeBoot');
-    context.PMJS.phases.emit('afterGuestPlugins');
-    context.PMJS.phases.emit('afterPlugins');
-    context.PMJS.methods.install();
-    context.PMJS.optimizations.finalize();
+    installPatch(context, name);
     assert.deepEqual(Array.from(context.PMJS.optimizations.dump()).filter(entry => entry.refusalReason), []);
   }
   return { context, guestMethod, install };

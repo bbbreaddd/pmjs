@@ -7,36 +7,16 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const path = require('node:path');
 const vm = require('node:vm');
 const { reviewedFunctionFixture } = require('./helpers/reviewed-function-fixture.cjs');
+const { loadPmjsRuntime, runModule } = require('./helpers/runtime-context.cjs');
+const terraxSource = fs.readFileSync(require.resolve('../js/pmjs-plugins/terrax/lighting.js'), 'utf8');
 
-const runtimeRoot = path.resolve(__dirname, '..');
-const optimizationsSource = fs.readFileSync(
-  path.join(runtimeRoot, 'js/pmjs-core/optimizations.js'), 'utf8');
-const terraxSource = fs.readFileSync(
-  path.join(runtimeRoot, 'js/pmjs-plugins/terrax/lighting.js'), 'utf8');
-const lifecycleSource = fs.readFileSync(
-  path.join(runtimeRoot, 'js/pmjs-rpgmaker/lifecycle.js'), 'utf8');
-const methodsSource = fs.readFileSync(
-  path.join(runtimeRoot, 'js/pmjs-core/methods.js'), 'utf8');
-const pluginsSource = fs.readFileSync(
-  path.join(runtimeRoot, 'js/pmjs-rpgmaker/plugins.js'), 'utf8');
-
-function loadRegistrySupport(context) {
-  context.__pmjsBuiltinRequire = require;
-  if (!context.PMJS || !context.PMJS.optimizations) {
-    vm.runInContext(fs.readFileSync(path.join(__dirname, '../js/pmjs-core/config.js'), 'utf8'), context);
-    vm.runInContext(optimizationsSource, context, { filename: 'optimizations.js' });
-  }
-  vm.runInContext(lifecycleSource, context, { filename: 'lifecycle.js' });
-  vm.runInContext(methodsSource, context, { filename: 'methods.js' });
-  vm.runInContext(pluginsSource, context, { filename: 'plugins.js' });
-  vm.runInContext(fs.readFileSync(path.join(runtimeRoot,
-    'js/pmjs-web/canvas.js'), 'utf8'), context);
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '..',
-    'js/pmjs-web/canvas-primitives.js'), 'utf8'), context);
-
+function runtime(extra) {
+  const context = loadPmjsRuntime({ __pmjsBuiltinRequire: require, ...extra });
+  runModule(context, 'js/pmjs-web/canvas.js');
+  runModule(context, 'js/pmjs-web/canvas-primitives.js');
+  return context;
 }
 
 const knownAddSprite = function(x, y, bitmap) {
@@ -87,27 +67,14 @@ const fixtureSource = reviewedFunctionFixture(terraxSource, {
   isKnownTerraxUpdateMask: knownUpdateMask,
 });
 
-function loadTerraxAdapter(context) {
+function install(SpritesetMap, extra) {
+  const context = runtime({ Spriteset_Map: SpritesetMap, ...extra });
   vm.runInContext(fixtureSource, context);
+  context.PMJS.phases.emit('afterGuestPlugins');
+  return context;
 }
 
-test('registers terrax.native-lighting optimization', () => {
-  const context = {
-    console: { log() {} }
-  };
-  context.globalThis = context;
-  vm.createContext(context);
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../js/pmjs-core/config.js'), 'utf8'), context);
-  vm.runInContext(optimizationsSource, context);
-  loadRegistrySupport(context);
-  loadTerraxAdapter(context);
-
-  assert.equal(context.PMJS.optimizations.isEnabled('terrax.native-lighting'), true);
-  assert.ok(context.PMJS.optimizations.ids().includes('terrax.native-lighting'));
-});
-
 test('native Terrax adapter retains one mask sprite', () => {
-  const hooks = {};
   function Sprite() {}
   function SpritesetMap() {}
   defineKnownCreateLightmask(SpritesetMap, function() {
@@ -120,19 +87,8 @@ test('native Terrax adapter retains one mask sprite', () => {
       _removeSprite: knownRemoveSprite
     };
   });
-  const context = {
-    Sprite,
-    Spriteset_Map: SpritesetMap,
-    pmjsRegisterHook(name, callback) { hooks[name] = callback; },
-  };
-  context.globalThis = context;
-  vm.createContext(context);
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../js/pmjs-core/config.js'), 'utf8'), context);
-  vm.runInContext(optimizationsSource, context);
-  loadRegistrySupport(context);
-  loadTerraxAdapter(context);
-  context.PMJS.phases.emit('afterGuestPlugins');
-
+  const context = install(SpritesetMap, { Sprite });
+  assert.ok(context.PMJS.optimizations.ids().includes('terrax.native-lighting'));
   const spriteset = new context.Spriteset_Map();
   spriteset.createLightmask();
   const mask = spriteset._lightmask;
@@ -148,8 +104,7 @@ test('native Terrax adapter retains one mask sprite', () => {
   assert.equal(retained.bitmap.id, 2);
 });
 
-test('native Terrax adapter records supported mask draws into one GPU layer', () => {
-  const hooks = {};
+function lighting({ config = {}, incomplete = false } = {}) {
   const updates = [];
   const warnings = [];
   function Sprite() {}
@@ -172,33 +127,33 @@ test('native Terrax adapter records supported mask draws into one GPU layer', ()
       _updateMask: knownUpdateMask,
     };
   });
-  const context = {
-    console: { warn(message) { warnings.push(message); } },
-    Sprite, Spriteset_Map: SpritesetMap,
-    NativeHost: { runtime: { env() { return ''; } }, render: {
-      createPrimitiveSurface() {
-        return { handle: 42, image: { handle: 84, width: 64, height: 48 } };
-      },
-      renderPrimitiveSurface(handle, clear, records) {
-        updates.push([handle, clear.slice(), records.slice()]);
-      },
-      releasePrimitiveSurface() { return true; },
-    } },
-    colorWithGlobalAlpha(color) {
-      return color === '#ffffff' ? 0xffffffff : 0x000000ff;
+  let surfaces = 0;
+  const render = {
+    createPrimitiveSurface() {
+      surfaces++;
+      return { handle: 42, image: { handle: 84, width: 64, height: 48 } };
     },
-    pmjsRegisterHook(name, callback) { hooks[name] = callback; },
+    renderPrimitiveSurface(handle, clear, records) {
+      updates.push([handle, clear.slice(), records.slice()]);
+    },
+    releasePrimitiveSurface() { return true; },
   };
-  context.globalThis = context;
-  vm.createContext(context);
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../js/pmjs-core/config.js'), 'utf8'), context);
-  vm.runInContext(optimizationsSource, context);
-  loadRegistrySupport(context);
-  loadTerraxAdapter(context);
-  context.PMJS.phases.emit('afterGuestPlugins');
-  const spriteset = new context.Spriteset_Map();
+  if (incomplete) delete render.renderPrimitiveSurface;
+  const context = install(SpritesetMap, {
+    console: { warn(message) { warnings.push(message); } },
+    Sprite, PMJS_GAME_CONFIG: config,
+    NativeHost: { runtime: { env() { return ''; } }, render },
+    colorWithGlobalAlpha(color) { return color === '#ffffff' ? 0xffffffff : 0x000000ff; },
+  });
+  const spriteset = new SpritesetMap();
   spriteset.createLightmask();
-  spriteset._lightmask._updateMask();
+  return { mask: spriteset._lightmask, context, updates, warnings, canvas, context2d,
+    get surfaces() { return surfaces; } };
+}
+
+test('native Terrax adapter records supported mask draws into one GPU layer', () => {
+  const { mask, context, updates, warnings, canvas, context2d } = lighting();
+  mask._updateMask();
 
   assert.equal(updates.length, 1);
   assert.equal(updates[0][0], 42);
@@ -211,70 +166,23 @@ test('native Terrax adapter records supported mask draws into one GPU layer', ()
   const submit = context.NativeHost.render.renderPrimitiveSurface;
   context.NativeHost.render.renderPrimitiveSurface = () => { throw new Error('GPU allocation failed'); };
   context2d.setTransform = function() {};
-  spriteset._lightmask._updateMask();
-  spriteset._lightmask._updateMask();
+  mask._updateMask();
+  mask._updateMask();
   assert.equal(context2d.cpuFills, 4);
   assert.equal(warnings.length, 1);
   assert.match(warnings[0], /terrax.native-lighting refused for this use: native primitive submission failed \(GPU allocation failed\)/);
   assert.equal(context.PMJS.optimizations.isEnabled('terrax.native-lighting'), true);
   context.NativeHost.render.renderPrimitiveSurface = submit;
-  spriteset._lightmask._updateMask();
+  mask._updateMask();
   assert.equal(updates.length, 2);
   assert.equal(canvas._nativeImage.handle, 84);
 });
 
-test('native Terrax adapter keeps Canvas rendering when primitive surfaces are unavailable', () => {
-  const hooks = {};
-  let surfaces = 0;
-  function SpritesetMap() {}
-  defineKnownCreateLightmask(SpritesetMap, function() {
-    return { _sprites: [], addChild() {}, removeChild() {},
-      _addSprite: knownAddSprite, _removeSprite: knownRemoveSprite };
-  });
-  const context = {
-    console,
-    Spriteset_Map: SpritesetMap,
-    NativeHost: { render: {
-      createPrimitiveSurface() {
-        surfaces++;
-        return { handle: 1, image: {} };
-      }
-    } },
-    pmjsRegisterHook(name, callback) { hooks[name] = callback; }
-  };
-  context.globalThis = context;
-  vm.createContext(context);
-  loadRegistrySupport(context);
-  loadTerraxAdapter(context);
-  context.PMJS.phases.emit('afterGuestPlugins');
-
-  const spriteset = new context.Spriteset_Map();
-  spriteset.createLightmask();
-  assert.equal(surfaces, 0);
-  assert.equal(spriteset._lightmask._pmjsMaskSprite, undefined);
-});
-
-test('Terrax adapter leaves an unknown createLightmask implementation untouched', () => {
-  function SpritesetMap() {}
-  function customCreateLightmask() {
-    this.customLightingSetup = true;
-  }
-  SpritesetMap.prototype.createLightmask = customCreateLightmask;
-  const context = {
-    Spriteset_Map: SpritesetMap,
-    pmjsRegisterHook() {}
-  };
-  context.globalThis = context;
-  vm.createContext(context);
-  loadRegistrySupport(context);
-  loadTerraxAdapter(context);
-
-  assert.equal(context.Spriteset_Map.prototype.createLightmask,
-    customCreateLightmask);
-  context.PMJS.phases.emit('afterGuestPlugins');
-  assert.equal(context.Spriteset_Map.prototype.createLightmask, customCreateLightmask);
-  assert.match(context.PMJS.optimizations.reason('terrax.native-lighting'),
-    /unrecognized Terrax createLightmask/);
+test('incomplete primitive support keeps the authored Canvas draws', () => {
+  const h = lighting({ incomplete: true });
+  h.mask._updateMask();
+  assert.equal(h.surfaces, 0);
+  assert.equal(h.context2d.cpuFills, 2);
 });
 
 test('Terrax adapter preserves unknown per-instance sprite methods', () => {
@@ -290,17 +198,7 @@ test('Terrax adapter preserves unknown per-instance sprite methods', () => {
       _removeSprite: customRemoveSprite
     };
   });
-  const context = {
-    console: { warn(message) { warnings.push(message); } },
-    Spriteset_Map: SpritesetMap,
-    pmjsRegisterHook() {}
-  };
-  context.globalThis = context;
-  vm.createContext(context);
-  loadRegistrySupport(context);
-  loadTerraxAdapter(context);
-  context.PMJS.phases.emit('afterGuestPlugins');
-
+  const context = install(SpritesetMap, { console: { warn(message) { warnings.push(message); } } });
   const spriteset = new context.Spriteset_Map();
   spriteset.createLightmask();
   assert.equal(spriteset._lightmask._addSprite, customAddSprite);
@@ -318,11 +216,11 @@ test('Terrax token-shaped factories retain their authored behavior', () => {
     return 'custom result';
   }
   SpritesetMap.prototype.createLightmask = customCreateLightmask;
-  const context = vm.createContext({ Spriteset_Map: SpritesetMap });
-  loadRegistrySupport(context);
+  const context = runtime({ Spriteset_Map: SpritesetMap });
   vm.runInContext(terraxSource, context);
   context.PMJS.phases.emit('afterGuestPlugins');
   assert.equal(SpritesetMap.prototype.createLightmask, customCreateLightmask);
+  assert.match(context.PMJS.optimizations.reason('terrax.native-lighting'), /unrecognized Terrax createLightmask/);
   const spriteset = new SpritesetMap();
   assert.equal(spriteset.createLightmask(), 'custom result');
   assert.equal(spriteset.customCalls, 1);
@@ -338,10 +236,7 @@ test('Terrax refuses a wrapper around a reviewed factory', () => {
     return original.apply(this, arguments);
   }
   SpritesetMap.prototype.createLightmask = wrappedCreateLightmask;
-  const context = vm.createContext({ Spriteset_Map: SpritesetMap });
-  loadRegistrySupport(context);
-  loadTerraxAdapter(context);
-  context.PMJS.phases.emit('afterGuestPlugins');
+  install(SpritesetMap);
   assert.equal(SpritesetMap.prototype.createLightmask, wrappedCreateLightmask);
   const spriteset = new SpritesetMap();
   spriteset.createLightmask();
@@ -349,177 +244,45 @@ test('Terrax refuses a wrapper around a reviewed factory', () => {
 });
 
 for (const method of ['_addSprite', '_removeSprite', '_updateMask']) {
-  for (const wrapped of [false, true]) {
-    test('Terrax retains ordinary mask behavior for ' + method + ', wrapped=' + wrapped, () => {
-      let surfaces = 0;
-      let calls = 0;
-      function SpritesetMap() {}
-      const original = { _addSprite: knownAddSprite, _removeSprite: knownRemoveSprite,
-        _updateMask: knownUpdateMask };
-      function customMethod() {
-        // new Sprite _sprites.push addChild bitmap blendMode _sprites.pop removeChild _maskBitmap fillRect
-        calls++;
-        return 'custom result';
-      }
-      const unknown = wrapped ? function() {
-        calls++;
-        return customMethod.apply(this, arguments);
-      } : customMethod;
-      defineKnownCreateLightmask(SpritesetMap, () => ({
-        _sprites: [], addChild() {}, removeChild() {}, ...original, [method]: unknown,
-      }));
-      const context = vm.createContext({ Spriteset_Map: SpritesetMap,
-        NativeHost: { render: {
-          createPrimitiveSurface() { surfaces++; return { handle: 1, image: {} }; },
-          renderPrimitiveSurface() {}, releasePrimitiveSurface() {},
-        } },
-      });
-      loadRegistrySupport(context);
-      loadTerraxAdapter(context);
-      context.PMJS.phases.emit('afterGuestPlugins');
-      const spriteset = new SpritesetMap();
-      spriteset.createLightmask();
-      const mask = spriteset._lightmask;
-      for (const name of Object.keys(original)) {
-        assert.equal(mask[name], name === method ? unknown : original[name]);
-      }
-      assert.equal(mask[method](), 'custom result');
-      assert.equal(calls, wrapped ? 2 : 1);
-      assert.equal(surfaces, 0);
-      assert.equal(mask._pmjsMaskSprite, undefined);
-    });
-  }
+  test('Terrax preserves a custom ' + method + ' without partially patching the mask', () => {
+    let calls = 0;
+    function SpritesetMap() {}
+    function customMethod() {
+      // new Sprite _sprites.push addChild bitmap blendMode _sprites.pop removeChild _maskBitmap fillRect
+      calls++;
+      return 'custom result';
+    }
+    const methods = { _addSprite: knownAddSprite, _removeSprite: knownRemoveSprite,
+      _updateMask: knownUpdateMask, [method]: customMethod };
+    defineKnownCreateLightmask(SpritesetMap, () => ({ _sprites: [], ...methods }));
+    install(SpritesetMap, { console: { warn() {} } });
+    const spriteset = new SpritesetMap();
+    spriteset.createLightmask();
+    const mask = spriteset._lightmask;
+    for (const name of Object.keys(methods)) assert.equal(mask[name], methods[name]);
+    assert.equal(mask[method](), 'custom result');
+    assert.equal(calls, 1);
+    assert.equal(mask._pmjsMaskSprite, undefined);
+  });
 }
 
 test('Terrax retains ordinary behavior when implementation verification is unavailable', () => {
   function SpritesetMap() {}
   defineKnownCreateLightmask(SpritesetMap, () => ({}));
   const original = SpritesetMap.prototype.createLightmask;
-  const context = vm.createContext({ Spriteset_Map: SpritesetMap });
-  loadRegistrySupport(context);
-  delete context.__pmjsBuiltinRequire;
-  loadTerraxAdapter(context);
-  context.PMJS.phases.emit('afterGuestPlugins');
+  const context = install(SpritesetMap, { __pmjsBuiltinRequire: undefined });
   assert.equal(SpritesetMap.prototype.createLightmask, original);
   assert.equal(context.PMJS.optimizations.isEnabled('terrax.native-lighting'), false);
 });
 
-test('Terrax adapter requires the complete primitive-surface capability', () => {
-  let surfaces = 0;
-  function Sprite() {}
-  function SpritesetMap() {}
-  defineKnownCreateLightmask(SpritesetMap, function() {
-    return {
-      _sprites: [],
-      _maskBitmap: { _canvas: {}, _context: { fillRect() {} } },
-      addChild() {},
-      removeChild() {},
-      _addSprite: knownAddSprite,
-      _removeSprite: knownRemoveSprite,
-      _updateMask: knownUpdateMask
-    };
-  });
-  const context = {
-    Sprite,
-    Spriteset_Map: SpritesetMap,
-    colorWithGlobalAlpha() { return 0; },
-    NativeHost: { render: {
-      createPrimitiveSurface() { surfaces++; return { handle: 1 }; }
-    } },
-    pmjsRegisterHook() {}
-  };
-  context.globalThis = context;
-  vm.createContext(context);
-  loadRegistrySupport(context);
-  loadTerraxAdapter(context);
-  context.PMJS.phases.emit('afterGuestPlugins');
-
-  const spriteset = new context.Spriteset_Map();
-  spriteset.createLightmask();
-  assert.equal(surfaces, 0);
-});
-
-function terraxDisabledContext({ config, env }) {
-  const hooks = {};
-  const updates = [];
-  const stockAdds = [];
-  function Sprite() {}
-  function SpritesetMap() {}
-  const canvas = { width: 64, height: 48, getContext() { return context2d; } };
-  const context2d = {
-    _transform: [1, 0, 0, 1, 0, 0],
-    fillStyle: '#000000', globalAlpha: 1,
-    globalCompositeOperation: 'source-over', cpuFills: 0,
-    save() {}, restore() {},
-    fillRect() { this.cpuFills++; },
-    fill() {},
-  };
-  const bitmap = { width: 64, height: 48, _canvas: canvas, _context: context2d,
-    destroy() {} };
-  defineKnownCreateLightmask(SpritesetMap, function() {
-    return {
-      _sprites: [], _maskBitmap: bitmap, addChild() {},
-      removeChild() {},
-      _addSprite(x, y, source) { stockAdds.push([x, y, source]); },
-      _removeSprite() {},
-      _updateMask() {
-        var maskBitmap = this._maskBitmap;
-        void maskBitmap;
-        context2d.fillStyle = '#000000';
-        context2d.globalCompositeOperation = 'source-over';
-        context2d.fillRect(0, 0, 64, 48);
-      },
-    };
-  });
-  const context = {
-    Sprite, Spriteset_Map: SpritesetMap,
-    PMJS_GAME_CONFIG: config,
-    NativeHost: { runtime: { env(name) { return env[name] || ''; } }, render: {
-      createPrimitiveSurface() {
-        return { handle: 42, image: { handle: 84, width: 64, height: 48 } };
-      },
-      renderPrimitiveSurface(handle, clear, records) {
-        updates.push([handle, clear.slice(), records.slice()]);
-      },
-      releasePrimitiveSurface() { return true; },
-    } },
-    colorWithGlobalAlpha(color) {
-      return color === '#ffffff' ? 0xffffffff : 0x000000ff;
-    },
-    pmjsRegisterHook(name, callback) { hooks[name] = callback; },
-  };
-  context.globalThis = context;
-  vm.createContext(context);
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../js/pmjs-core/config.js'), 'utf8'), context);
-  vm.runInContext(optimizationsSource, context);
-  loadRegistrySupport(context);
-  loadTerraxAdapter(context);
-  context.PMJS.phases.emit('afterGuestPlugins');
-  const spriteset = new context.Spriteset_Map();
-  spriteset.createLightmask();
-  return { mask: spriteset._lightmask, updates, stockAdds, context2d };
-}
-
-test('terrax.native-lighting disabled by configuration runs the ordinary Canvas path', () => {
-  const { mask, updates, stockAdds, context2d } = terraxDisabledContext({
-    config: { disableOptimizations: ['terrax.native-lighting'] }, env: {},
-  });
-  mask._updateMask();
-  assert.equal(updates.length, 0);
-  assert.ok(context2d.cpuFills > 0);
-
-  mask._addSprite(1, 2, { id: 1 });
-  assert.deepEqual(stockAdds, [[1, 2, { id: 1 }]]);
-  assert.equal(mask._pmjsMaskSprite, undefined);
-});
-
-test('terrax.native-lighting disabled by PMJS_DISABLE_OPT runs the ordinary Canvas path', () => {
-  const { mask, updates, context2d } = terraxDisabledContext({
-    config: {}, env: { PMJS_DISABLE_OPT: 'terrax.native-lighting' },
-  });
-  mask._updateMask();
-  assert.equal(updates.length, 0);
-  assert.ok(context2d.cpuFills > 0);
+test('disabling Terrax keeps the reviewed sprite and Canvas methods intact', () => {
+  const h = lighting({ config: { disableOptimizations: ['terrax.native-lighting'] } });
+  assert.equal(h.mask._addSprite, knownAddSprite);
+  assert.equal(h.mask._removeSprite, knownRemoveSprite);
+  assert.equal(h.mask._updateMask, knownUpdateMask);
+  h.mask._updateMask();
+  assert.equal(h.surfaces, 0);
+  assert.equal(h.context2d.cpuFills, 2);
 });
 
 function recorderHarness() {
@@ -532,15 +295,13 @@ function recorderHarness() {
     register(_target, held, token) { registrations.add(token); }
     unregister(token) { registrations.delete(token); }
   }
-  const context = { console, FinalizationRegistry: Registry,
+  const context = runtime({ FinalizationRegistry: Registry,
     NativeHost: { render: {
       createPrimitiveSurface() { return { handle: 42, image: { handle: 84 } }; },
       renderPrimitiveSurface(handle, clear, records) { renders.push([handle, Array.from(clear), Array.from(records)]); },
       releasePrimitiveSurface(handle) { releases.push(handle); },
     } },
-  };
-  vm.createContext(context);
-  loadRegistrySupport(context);
+  });
   const canvas = { width: 64, height: 48, getContext() { return drawing; } };
   const drawing = new context.CanvasContext2D(canvas);
   const cpu = [];

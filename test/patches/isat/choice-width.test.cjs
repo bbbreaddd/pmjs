@@ -2,13 +2,10 @@
 
 const { loadPmjsRuntime } = require('../../helpers/runtime-context.cjs');
 
+const installPatch = require('./test-fixtures/install-patch.cjs');
 const assert = require('node:assert/strict');
-const crypto = require('node:crypto');
-const fs = require('node:fs');
 const test = require('node:test');
-const vm = require('node:vm');
 
-const source = fs.readFileSync(require.resolve('../../../patches/isat/choice-width.js'), 'utf8');
 const fingerprints = ['42c171dd2639b68d99e87494939375b500fc6a5978e2c36579225cafc5f54b93',
   '7adfd13d31747908de84772ca85ab95c7d5d29d7c10f15363343b9ad4037ff62',
   'f30227773727b0cde96c202ceb614e0bd40548f01562c3bad8bc95fb4a57a404'];
@@ -62,11 +59,6 @@ function fixture({ enabled = true, unknown = false, translations = {} } = {}) {
   }
   const originals = [Choice.prototype.maxChoiceWidth, Choice.prototype.textWidthEx,
     Choice.prototype.processNormalCharacter];
-  let adapted = source;
-  for (let i = 0; i < fingerprints.length; i++) {
-    adapted = adapted.replace(fingerprints[i], crypto.createHash('sha256')
-      .update(originals[i].toString()).digest('hex'));
-  }
   if (unknown) Choice.prototype.maxChoiceWidth = function() { return 42; };
   const context = loadPmjsRuntime({
     console: { log() {}, error() {} },
@@ -74,17 +66,12 @@ function fixture({ enabled = true, unknown = false, translations = {} } = {}) {
     Bitmap, Window_ChoiceList: Choice, __pmjsBuiltinRequire: require,
   });
   context.PMJS.isatSourceQualification = { verified: true };
-  context.PMJS.isatMethodHash = require('./test-fixtures/method-hash.cjs')(context.__pmjsBuiltinRequire);
+  context.PMJS.isatMethodHash = method => fingerprints[originals.indexOf(method)];
   context.PMJS.web = { ...context.PMJS.web, canvas: { supportsNativeText(ctx) {
     return ctx.globalCompositeOperation === 'source-over' &&
       ctx._transform.join(',') === '1,0,0,1,0,0';
   } } };
-  new vm.Script(adapted).runInContext(context);
-  context.PMJS.phases.emit('beforeBoot');
-  context.PMJS.phases.emit('afterGuestPlugins');
-  context.PMJS.phases.emit('afterPlugins');
-  context.PMJS.methods.install();
-  context.PMJS.optimizations.finalize();
+  installPatch(context, 'choice-width');
   const refusal = context.PMJS.optimizations.isEnabled('isat.choice-width-measure')
     ? undefined : context.PMJS.optimizations.reason('isat.choice-width-measure');
   return { window: new Choice(), calls, originals, refusal };

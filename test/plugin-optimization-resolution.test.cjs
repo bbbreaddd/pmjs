@@ -53,25 +53,25 @@ for (const policy of ['configuration', 'PMJS_DISABLE_OPT']) {
   });
 }
 
+function resolveAdapter(adapter, plugin) {
+  const context = loadPmjsRuntime({ console: { log() {}, error() {} } });
+  runModule(context, 'js/pmjs-plugins/' + adapter + '.js');
+  const { plugins, optimizations } = context.PMJS;
+  plugins.snapshotEffectiveManifest(plugin ? [{ name: plugin, status: true }] : []);
+  if (plugin) plugins.execute(plugin, () => {});
+  plugins.finish();
+  optimizations.finalize();
+  return optimizations;
+}
+
 for (const [adapter, plugin, ids] of adapters) {
   test(adapter + ' registers its guest dependency with the shared optimization registry', () => {
-    const unavailable = loadPmjsRuntime({ console: { log() {}, error() {} } });
-    runModule(unavailable, 'js/pmjs-plugins/' + adapter + '.js');
-    unavailable.PMJS.plugins.snapshotEffectiveManifest([]);
-    unavailable.PMJS.plugins.finish();
-    unavailable.PMJS.optimizations.finalize();
-
-    const available = loadPmjsRuntime({ console: { log() {}, error() {} } });
-    runModule(available, 'js/pmjs-plugins/' + adapter + '.js');
-    available.PMJS.plugins.snapshotEffectiveManifest([{ name: plugin, status: true }]);
-    available.PMJS.plugins.execute(plugin, () => {});
-    available.PMJS.plugins.finish();
-    available.PMJS.optimizations.finalize();
-
+    const unavailable = resolveAdapter(adapter);
+    const available = resolveAdapter(adapter, plugin);
     for (const id of ids) {
-      assert.equal(unavailable.PMJS.optimizations.isEnabled(id), false);
-      assert.match(unavailable.PMJS.optimizations.reason(id), /required guest plugin .* unavailable/);
-      assert.equal(available.PMJS.optimizations.isEnabled(id), true);
+      assert.equal(unavailable.isEnabled(id), false);
+      assert.match(unavailable.reason(id), /required guest plugin .* unavailable/);
+      assert.equal(available.isEnabled(id), true);
     }
   });
 }

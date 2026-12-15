@@ -2,16 +2,11 @@
 
 const { loadPmjsRuntime } = require('../../helpers/runtime-context.cjs');
 
+const installPatch = require('./test-fixtures/install-patch.cjs');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const test = require('node:test');
-const vm = require('node:vm');
 
-const methodHash = require('./test-fixtures/method-hash.cjs')();
-const source = fs.readFileSync(path.join(__dirname, '../../../patches/isat/plain-word-measure.js'), 'utf8');
-
-function setup({ enabled = true, translated, failure, qualified = true, unknown = false } = {}) {
+function setup({ enabled = true, translated, failure, unknown = false } = {}) {
   const calls = [];
   function WindowBase() {
     this._wordWrap = true;
@@ -48,18 +43,15 @@ function setup({ enabled = true, translated, failure, qualified = true, unknown 
       return translated === undefined ? text : translated;
     } } },
   });
-  if (qualified !== null) context.PMJS.isatSourceQualification = { verified: qualified };
-  context.PMJS.isatMethodHash = methodHash;
-  let adapted = source;
-  for (const [expected, method] of [
-    ['804a24c50bf504ffbd22f3ace97615df230de185b62142f81724943769ced5e5', fallback],
-    ['635335e3101550eb65e6637734042672491e6f2d528af031ea11a82f1cf438b5', context.VictorEngine.ControlText.textWidth],
-    ['c646ad77520444a09cd56800d5c701be21662de32604ccbc39979725b5046f91', context.SRD.TranslationEngine.translate]
-  ]) adapted = adapted.replace(expected, methodHash(method));
+  context.PMJS.isatSourceQualification = { verified: true };
+  const fingerprints = new Map([
+    [fallback, '804a24c50bf504ffbd22f3ace97615df230de185b62142f81724943769ced5e5'],
+    [context.VictorEngine.ControlText.textWidth, '635335e3101550eb65e6637734042672491e6f2d528af031ea11a82f1cf438b5'],
+    [context.SRD.TranslationEngine.translate, 'c646ad77520444a09cd56800d5c701be21662de32604ccbc39979725b5046f91']
+  ]);
+  context.PMJS.isatMethodHash = method => fingerprints.get(method);
   if (unknown) WindowBase.prototype.textWidthExCheck = function() { calls.push(['authored']); return 17; };
-  new vm.Script(adapted).runInContext(context);
-  context.PMJS.phases.emit('afterPlugins');
-  context.PMJS.optimizations.finalize();
+  installPatch(context, 'plain-word-measure');
   return { window: new WindowBase(), calls, fallback, context };
 }
 
@@ -109,11 +101,7 @@ test('disabled optimization retains the original method', () => {
   assert.equal(window.textWidthExCheck, fallback);
 });
 
-test('missing qualification and modified methods preserve authored measurement', () => {
-  for (const qualified of [false, null]) {
-    const h = setup({ qualified });
-    assert.equal(h.window.textWidthExCheck, h.fallback);
-  }
+test('modified methods preserve authored measurement', () => {
   const h = setup({ unknown: true });
   assert.equal(h.window.textWidthExCheck('word'), 17);
   assert.deepEqual(h.calls, [['authored']]);

@@ -1,7 +1,8 @@
 'use strict';
 
-const { loadPmjsRuntime, runModule } = require('../../helpers/runtime-context.cjs');
+const { loadPmjsRuntime } = require('../../helpers/runtime-context.cjs');
 
+const installPatch = require('./test-fixtures/install-patch.cjs');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const methodHash = require('./test-fixtures/method-hash.cjs')();
@@ -15,18 +16,13 @@ for (const name of ['choice-width', 'static-events', 'blank-characters', 'loop-r
         Bitmap: function() {},
       });
       if (qualification !== undefined) context.PMJS.isatSourceQualification = qualification;
-      context.PMJS.isatMethodHash = () => { throw Error('must qualify sources first'); };
-      runModule(context, `patches/isat/${name}.js`);
-      context.PMJS.phases.emit('beforeBoot');
-      context.PMJS.phases.emit('afterGuestPlugins');
-      context.PMJS.phases.emit('afterPlugins');
-      context.PMJS.methods.install();
-      context.PMJS.optimizations.finalize();
-      const refused = context.PMJS.optimizations.dump()
-        .filter(entry => entry.refusalReason)
-        .map(entry => [entry.id, entry.refusalReason]);
+      const unexpectedCheck = () => { throw Error('must qualify sources first'); };
+      context.PMJS.methods.matchesSource = unexpectedCheck;
+      context.PMJS.isatMethodHash = unexpectedCheck;
+      installPatch(context, name);
+      const refused = context.PMJS.optimizations.dump().filter(entry => entry.refusalReason);
       assert.equal(refused.length, 1);
-      assert.match(refused[0][1], /unqualified/);
+      assert.match(refused[0].refusalReason, /unqualified/);
     }
   });
 }
@@ -48,12 +44,7 @@ test('screen-effects refuses method lookalikes and retains authored side effects
   });
   context.PMJS.isatSourceQualification = { verified: true };
   context.PMJS.isatMethodHash = methodHash;
-  runModule(context, 'patches/isat/screen-effects.js');
-  context.PMJS.phases.emit('beforeBoot');
-  context.PMJS.phases.emit('afterGuestPlugins');
-  context.PMJS.phases.emit('afterPlugins');
-  context.PMJS.methods.install();
-  context.PMJS.optimizations.finalize();
+  installPatch(context, 'screen-effects');
   const refused = context.PMJS.optimizations.dump().filter(entry => entry.refusalReason);
   assert.equal(refused.length, 1);
   assert.deepEqual({ ...Spriteset.prototype }, originals);
