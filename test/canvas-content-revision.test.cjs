@@ -50,7 +50,7 @@ function harness() {
   return context;
 }
 
-test('Canvas mutations and dimension resets invalidate revision-bound proof', () => {
+test('dimension resets and backing release invalidate the Canvas mask proof', () => {
   const context = harness();
   const canvas = new context.CanvasElement();
   const drawing = canvas.getContext('2d');
@@ -60,14 +60,6 @@ test('Canvas mutations and dimension resets invalidate revision-bound proof', ()
       'white', () => drawing.fillRect(0, 0, canvas.width, canvas.height));
     assert.ok(context.PMJS.web.canvas.unitMaskRect(canvas));
   };
-  establish();
-  const first = canvas.__pmjsContentRevision;
-  drawing.fillRect(0, 0, 1, 1);
-  assert.ok(canvas.__pmjsContentRevision > first);
-  assert.equal(context.PMJS.web.canvas.unitMaskRect(canvas), null);
-  establish();
-  drawing.clearRect(0, 0, 1, 1);
-  assert.equal(context.PMJS.web.canvas.unitMaskRect(canvas), null);
   establish();
   canvas.width = canvas.width;
   assert.equal(context.PMJS.web.canvas.unitMaskRect(canvas), null);

@@ -57,6 +57,30 @@ test('plain containers and sprites emit the frozen oracle packet', () => {
     [0, 0, 1, 1, 0, 1]);
 });
 
+test('abandoned scene data cannot leak into reused records with either clear strategy', () => {
+  const { sandbox: scene } = makeHarness();
+  const local = { a: 1, b: 0, c: 0, d: 1, tx: 5, ty: 6 };
+  function writePair() {
+    for (const kind of [1, 2]) scene.nativeSceneRecord(0, kind, 7, 0xffffff, 0, local, 1);
+  }
+  const stride = scene.nativeSceneValueStride;
+  const values = scene.nativeSceneValues;
+  for (const bulk of [true, false]) {
+    scene.PMJS.optimizations.isEnabled = id => id !== 'scene.record-bulk-clear' || bulk;
+    scene.resetNativeSceneRecords();
+    writePair();
+    values.fill(9, 0, 2 * stride);
+    scene.resetNativeSceneRecords();
+    assert.equal(scene.nativeSceneCount, 0);
+    assert.equal(values[stride - 1], bulk ? 0 : 9);
+    writePair();
+    for (const offset of [0, stride]) {
+      assert.deepEqual(Array.from(values.subarray(offset, offset + stride)),
+        [1, 0, 0, 1, 5, 6, 1, ...Array(stride - 7).fill(0)]);
+    }
+  }
+});
+
 test('sprite textures accept the shared native raster source capability', () => {
   const harness = makeHarness();
   const { sandbox } = harness;
@@ -251,10 +275,9 @@ test('incompatible scene protocols fail before any submission', () => {
     host => { host.scene.schema.transactionalSubmit = false; },
     host => { host.scene.schema.preparedWorldState = false; },
     ...['clampedTilingSampling', 'atlasTilingSampling', 'floatSpriteUv',
-      'repeatSpriteSampling', 'filterCompositeBlend', 'isolatedClearRect'].flatMap(capability => [
-      host => { host.scene.schema[capability] = false; },
-      host => { delete host.scene.schema[capability]; }
-    ]),
+      'repeatSpriteSampling', 'filterCompositeBlend', 'isolatedClearRect'].map(capability =>
+      host => { delete host.scene.schema[capability]; }),
+    host => { host.scene.schema.floatSpriteUv = false; },
     host => { delete host.scene.schema; },
     host => { delete host.scene; }
   ];

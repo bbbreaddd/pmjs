@@ -8,18 +8,9 @@ const path = require('node:path');
 const { matrix, colors, cases } = require('./filter-boundary-cases.cjs');
 
 const native = require(path.resolve(process.argv[2]));
-const size = 16;
-native.initialize({
-  gameRoot: path.resolve(process.argv[3]),
-  assetRoot: '',
-  width: size,
-  height: size,
-  windowTitle: 'pmjs tone boundary pixels',
-});
-native.render.setClearColor(0, 0, 0, 0);
+const { size, canvas, record, sprite, submit, captureScene } = require('./helpers/filter-pixel-scene.cjs')(
+  native, path.resolve(process.argv[3]), 'pmjs tone boundary pixels');
 
-const schema = native.scene.schema;
-const noParent = 0xffffffff;
 const reference = JSON.parse(fs.readFileSync(path.join(__dirname, 'assets/reference/pixi-filter-boundary.json'), 'utf8'));
 assert.equal(reference.version, '4.8.9');
 const compared = new Set();
@@ -39,29 +30,6 @@ function compareReference(name, deferred, materialized) {
   compared.add(name);
 }
 
-function canvas(rgba, width = size, height = size) {
-  const image = native.canvas.create(width, height);
-  const pixels = new Uint8Array(width * height * 4);
-  for (let offset = 0; offset < pixels.length; offset += 4) {
-    pixels.set(rgba, offset);
-  }
-  native.canvas.writePixels(image.handle, 0, 0, width, height, pixels);
-  return image;
-}
-
-function record(kind, resource = 0, blend = 0, alpha = 1) {
-  const values = new Float32Array(schema.valueStride);
-  values.set([1, 0, 0, 1, 0, 0, alpha]);
-  return { metadata: [kind, noParent, resource, 0xffffff, blend, 0, 0], values };
-}
-
-function sprite(image, alpha = 1, blend = 0) {
-  const entry = record(1, image.handle, blend, alpha);
-  entry.values.set([0, 0, image.width, image.height], 9);
-  entry.values.set([image.width, image.height], 13);
-  return entry;
-}
-
 function tone(values, alpha = 1) {
   const entry = record(5, 0, 0, alpha);
   entry.values.set(values, 7);
@@ -78,16 +46,7 @@ function filterBegin(values) {
 }
 
 function render(entries) {
-  const metadata = new Uint32Array(entries.length * schema.metadataStride);
-  const values = new Float32Array(entries.length * schema.valueStride);
-  entries.forEach((entry, index) => {
-    metadata.set(entry.metadata, index * schema.metadataStride);
-    values.set(entry.values, index * schema.valueStride);
-  });
-  const before = native.render.stats();
-  native.beginFrame();
-  native.scene.submit(schema.version, metadata, values, entries.length);
-  native.renderFrame();
+  const before = submit(entries);
   const placement = native.render.presentation();
   const drawable = native.canvas.captureDrawable();
   let drawableCenter;
@@ -100,19 +59,10 @@ function render(entries) {
   } finally {
     native.canvas.release(drawable.handle);
   }
-  const capture = native.canvas.captureScene();
-  let pixels;
-  try {
-    pixels = Uint8Array.from(native.canvas.readPixels(
-      capture.handle, 0, 0, size, size));
-  } finally {
-    native.canvas.release(capture.handle);
-  }
+  const scene = captureScene();
   const after = native.render.stats();
-  const centerOffset = (8 * size + 8) * 4;
   return {
-    pixels,
-    sceneCenter: Array.from(pixels.subarray(centerOffset, centerOffset + 4)),
+    ...scene,
     drawableCenter,
     deferred: after.toneComposedPresentationFrames -
       before.toneComposedPresentationFrames,

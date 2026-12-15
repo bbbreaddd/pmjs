@@ -1,10 +1,8 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const test = require('node:test');
-const vm = require('node:vm');
+const { runModule } = require('../helpers/runtime-context.cjs');
 const { makeHarness, submitOnly } = require('../helpers/scene-encoder-harness.cjs');
 
 test('childless custom renderer labels log a visual leaf', () => {
@@ -19,22 +17,6 @@ test('childless custom renderer labels log a visual leaf', () => {
     [['render.renderer-plugin', 'Sprite:renderer=customchaos:visual-leaf']]);
   assert.deepEqual(harness.submitted[0].metadata.filter((_, index) => index % 7 === 0),
     [0, 0]);
-});
-
-test('rendered frames report exact versus degraded counts', () => {
-  const harness = makeHarness();
-  const { sandbox, sprite } = harness;
-  const root = new sandbox.PIXI.Container();
-  root.addChild(sprite());
-  sandbox.renderNativeStage(root, undefined, undefined, undefined, false, null, sandbox.PMJS.pixi4.getStageRenderOptions(root));
-  assert.equal(sandbox.renderNativeStage._framesTotal, 1);
-  assert.equal(sandbox.renderNativeStage._framesDegraded || 0, 0);
-  const filtered = sprite();
-  filtered._filters = [{ enabled: true }];
-  root.addChild(filtered);
-  sandbox.renderNativeStage(root, undefined, undefined, undefined, false, null, sandbox.PMJS.pixi4.getStageRenderOptions(root));
-  assert.equal(sandbox.renderNativeStage._framesTotal, 2);
-  assert.equal(sandbox.renderNativeStage._framesDegraded, 1);
 });
 
 test('reached custom render hooks reject before submitting an approximation', () => {
@@ -114,8 +96,7 @@ test('strict render-hook rejection precedes submission and restores the stage pa
   const { sandbox, sprite } = harness;
   sandbox.NativeHost.runtime.env = name =>
     name === 'PMJS_STRICT_COMPAT' ? '1' : undefined;
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../..',
-    'js/pmjs-core/compatibility.js'), 'utf8'), sandbox);
+  runModule(sandbox, 'js/pmjs-core/compatibility.js');
   const parent = new sandbox.PIXI.Container();
   const root = parent.addChild(new sandbox.PIXI.Container());
   for (let index = 0; index < 6; index++) root.addChild(sprite());
@@ -163,7 +144,7 @@ test('real compatibility observations preserve exact frames while unsupported hi
   for (const strict of [false, true]) {
     const h = makeHarness(), { sandbox, sprite } = h;
     sandbox.NativeHost.runtime = { env: name => name === 'PMJS_STRICT_COMPAT' && strict ? '1' : undefined };
-    vm.runInContext(fs.readFileSync(path.join(__dirname, '../../js/pmjs-core/compatibility.js'), 'utf8'), sandbox);
+    runModule(sandbox, 'js/pmjs-core/compatibility.js');
     const root = new sandbox.PIXI.Container(), cached = sprite();
     cached._cacheAsBitmap = true;
     cached._cacheData = { sprite: sprite() };

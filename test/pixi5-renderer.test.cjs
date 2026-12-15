@@ -6,10 +6,14 @@ const { packetNode } = require('./helpers/scene-encoder-harness.cjs');
 
 const { createContext, runModule } = require('./helpers/pixi5-context.cjs');
 
+function installRenderer(context) {
+  runModule(context, 'js/pmjs-pixi5/scene.js');
+  runModule(context, 'js/pmjs-pixi5/renderer.js');
+}
+
 test('Pixi 5 Application keeps plugins and uses the native renderer', () => {
   const fixture = createContext();
-  runModule(fixture.context, 'js/pmjs-pixi5/scene.js');
-  runModule(fixture.context, 'js/pmjs-pixi5/renderer.js');
+  installRenderer(fixture.context);
 
   const view = { style: {} };
   const app = new fixture.context.PIXI.Application({
@@ -34,8 +38,7 @@ test('Pixi 5 scene installation preserves the shared namespace and other capabil
   const extension = () => 'existing capability';
   const namespace = { extension };
   c.PMJS.pixi5 = namespace;
-  runModule(c, 'js/pmjs-pixi5/scene.js');
-  runModule(c, 'js/pmjs-pixi5/renderer.js');
+  installRenderer(c);
   assert.equal(c.PMJS.pixi5, namespace);
   assert.equal(c.PMJS.pixi5.extension(), 'existing capability');
   const app = new c.PIXI.Application({ width: 32, height: 24 });
@@ -45,8 +48,7 @@ test('Pixi 5 scene installation preserves the shared namespace and other capabil
 
 test('Pixi 5 scene encoder reads resource.source and submits sprites', () => {
   const fixture = createContext();
-  runModule(fixture.context, 'js/pmjs-pixi5/scene.js');
-  runModule(fixture.context, 'js/pmjs-pixi5/renderer.js');
+  installRenderer(fixture.context);
   const app = new fixture.context.PIXI.Application({ width: 100, height: 50 });
   fixture.context.PIXI.WRAP_MODES = { CLAMP: 0, REPEAT: 1, MIRRORED_REPEAT: 2 };
   const texture = {
@@ -91,8 +93,7 @@ test('Pixi 5 scene encoder reads resource.source and submits sprites', () => {
 
 test('Pixi 5 scene encoder accepts an unrealized BaseTexture resource', () => {
   const fixture = createContext();
-  runModule(fixture.context, 'js/pmjs-pixi5/scene.js');
-  runModule(fixture.context, 'js/pmjs-pixi5/renderer.js');
+  installRenderer(fixture.context);
   const app = new fixture.context.PIXI.Application({ width: 100, height: 50 });
   const texture = {
     baseTexture: { resource: null, resolution: 1, scaleMode: 0 },
@@ -110,8 +111,7 @@ test('Pixi 5 scene encoder accepts an unrealized BaseTexture resource', () => {
 
 test('invalid sprite textures retain children and resume drawing when ready', () => {
   const fixture = createContext(), c = fixture.context;
-  runModule(c, 'js/pmjs-pixi5/scene.js');
-  runModule(c, 'js/pmjs-pixi5/renderer.js');
+  installRenderer(c);
   let realizations = 0;
   const texture = {
     valid: false,
@@ -140,8 +140,7 @@ test('invalid sprite textures retain children and resume drawing when ready', ()
 test('unrounded sprites honor authored vertex preparation without moving children', () => {
   const fixture = createContext(), c = fixture.context;
   c.PIXI.Sprite.prototype.calculateVertices = function() {};
-  runModule(c, 'js/pmjs-pixi5/scene.js');
-  runModule(c, 'js/pmjs-pixi5/renderer.js');
+  installRenderer(c);
   const texture = { baseTexture: { resource: { source: { _nativeImage: { handle: 42 } } } },
     frame: { x: 0, y: 0, width: 8, height: 8 } };
   const parent = new c.PIXI.Sprite(texture), child = new c.PIXI.Sprite(texture);
@@ -168,8 +167,7 @@ test('unrounded sprites honor authored vertex preparation without moving childre
 
 test('rounded Pixi 5 sprites prepare world vertices while children retain local transforms', () => {
   const fixture = createContext();
-  runModule(fixture.context, 'js/pmjs-pixi5/scene.js');
-  runModule(fixture.context, 'js/pmjs-pixi5/renderer.js');
+  installRenderer(fixture.context);
   const texture = {
     baseTexture: { resource: { source: { _nativeImage: { handle: 42 } } } },
     frame: { x: 0, y: 0, width: 8, height: 8 },
@@ -222,8 +220,7 @@ test('Pixi 5 filter target discovery follows translated children', () => {
   context.PIXI.Graphics = class Graphics extends context.PIXI.Container {
     _render() {}
   };
-  runModule(context, 'js/pmjs-pixi5/scene.js');
-  runModule(context, 'js/pmjs-pixi5/renderer.js');
+  installRenderer(context);
   context.pmjsPixi5RegisterFilterEncoder(() => ({ kind: 20, parameters: [0.5] }));
   const app = new context.PIXI.Application({ width: 100, height: 50 });
   app.stage.filters = [{}];
@@ -253,8 +250,7 @@ test('Pixi 5 filter target discovery follows translated children', () => {
 
 test('Pixi 5 scene encoder emits full-texture TilingSprite packets', () => {
   const fixture = createContext();
-  runModule(fixture.context, 'js/pmjs-pixi5/scene.js');
-  runModule(fixture.context, 'js/pmjs-pixi5/renderer.js');
+  installRenderer(fixture.context);
   const app = new fixture.context.PIXI.Application({ width: 100, height: 50 });
   const texture = {
     baseTexture: {
@@ -292,8 +288,7 @@ test('Pixi 5 scene encoder emits full-texture TilingSprite packets', () => {
 
 test('Pixi 5 scene encoder isolates atlas frames used by TilingSprite', () => {
   const fixture = createContext();
-  runModule(fixture.context, 'js/pmjs-pixi5/scene.js');
-  runModule(fixture.context, 'js/pmjs-pixi5/renderer.js');
+  installRenderer(fixture.context);
   const app = new fixture.context.PIXI.Application({ width: 100, height: 50 });
   const source = { _nativeImage: { handle: 73 } };
   const texture = {
@@ -319,8 +314,7 @@ test('Pixi 5 scene encoder isolates atlas frames used by TilingSprite', () => {
 test('Pixi 5 tiling readiness omits invalid sampling without hiding children or later draws', () => {
   const fixture = createContext();
   const { context } = fixture;
-  runModule(context, 'js/pmjs-pixi5/scene.js');
-  runModule(context, 'js/pmjs-pixi5/renderer.js');
+  installRenderer(context);
   const app = new context.PIXI.Application({ width: 100, height: 50 });
   const texture = {
     valid: true,
@@ -368,8 +362,7 @@ test('Pixi 5 tiling readiness omits invalid sampling without hiding children or 
 
 test('Pixi 5 tiling cache invalidates when its canvas source changes', () => {
   const fixture = createContext();
-  runModule(fixture.context, 'js/pmjs-pixi5/scene.js');
-  runModule(fixture.context, 'js/pmjs-pixi5/renderer.js');
+  installRenderer(fixture.context);
   const app = new fixture.context.PIXI.Application({ width: 100, height: 50 });
   const source = { _nativeCanvas: { handle: 73 }, __pmjsContentRevision: 1,
     _ensureNativeCanvas() { return this._nativeCanvas; } };
@@ -389,8 +382,7 @@ test('Pixi 5 tiling cache invalidates when its canvas source changes', () => {
 
 test('Pixi 5 scene encoder omits non-drawable transform subtrees', () => {
   const fixture = createContext();
-  runModule(fixture.context, 'js/pmjs-pixi5/scene.js');
-  runModule(fixture.context, 'js/pmjs-pixi5/renderer.js');
+  installRenderer(fixture.context);
   const app = new fixture.context.PIXI.Application({ width: 100, height: 50 });
   const collapsed = new fixture.context.PIXI.Container();
   collapsed.transform.localTransform.a = 0;
@@ -406,8 +398,7 @@ test('Pixi 5 scene encoder omits non-drawable transform subtrees', () => {
 
 test('Pixi 5 renderer renders and extracts MZ RenderTexture canvases', () => {
   const fixture = createContext();
-  runModule(fixture.context, 'js/pmjs-pixi5/scene.js');
-  runModule(fixture.context, 'js/pmjs-pixi5/renderer.js');
+  installRenderer(fixture.context);
   const app = new fixture.context.PIXI.Application({ width: 100, height: 50 });
   const renderTexture = { baseTexture: { width: 40, height: 30, resolution: 2 } };
 
@@ -425,8 +416,7 @@ test('Pixi 5 renderer renders and extracts MZ RenderTexture canvases', () => {
 test('screen extraction registers the capture with canvas resource ownership', () => {
   const fixture = createContext(), c = fixture.context, tracked = [];
   c.trackNativeResource = (resource, kind) => { tracked.push({resource,kind});return resource; };
-  runModule(c, 'js/pmjs-pixi5/scene.js');
-  runModule(c, 'js/pmjs-pixi5/renderer.js');
+  installRenderer(c);
   const app = new c.PIXI.Application({width:100,height:50});
   const canvas = app.renderer.extract.canvas();
   assert.equal(canvas.width,100);assert.equal(canvas.height,50);
@@ -537,18 +527,21 @@ test('MZ rejects later filter drawing overrides before submitting a scene', () =
   assert.equal(submissions.length, 0);
 });
 
-test('Pixi 5 requires native scene node flags before submission', () => {
-  const { context, submissions } = createContext();
-  delete context.NativeHost.scene.schema.nodeFlags;
-  assert.throws(() => runModule(context, 'js/pmjs-pixi5/scene.js'), /node flags/);
-  assert.equal(submissions.length, 0);
-});
-
-test('Pixi 5 refuses an older native packet contract', () => {
-  const { context } = createContext();
-  context.NativeHost.scene.packetVersion = 29;
-  context.NativeHost.scene.schema.version = 29;
-  assert.throws(() => runModule(context, 'js/pmjs-pixi5/scene.js'), /scene schema/);
+test('Pixi 5 rejects incompatible scene schemas before submitting', () => {
+  function rejected(change, message) {
+    const { context, submissions } = createContext();
+    change(context.NativeHost.scene);
+    assert.throws(() => runModule(context, 'js/pmjs-pixi5/scene.js'), message);
+    assert.equal(submissions.length, 0);
+  }
+  rejected(scene => { scene.packetVersion = scene.schema.version = 29; }, /scene schema/);
+  rejected(scene => { delete scene.schema.nodeFlags; }, /node flags/);
+  rejected(scene => { scene.schema.floatSpriteUv = false; }, /missing floatSpriteUv/);
+  for (const capability of ['clampedTilingSampling', 'atlasTilingSampling', 'floatSpriteUv',
+    'repeatSpriteSampling', 'filterCompositeBlend', 'isolatedClearRect']) {
+    rejected(scene => { delete scene.schema[capability]; },
+      new RegExp('missing ' + capability + '; install the matching native add-on'));
+  }
 });
 
 test('Pixi 5 rejects reached instance and late prototype drawing overrides before submission', () => {
@@ -574,8 +567,7 @@ test('Pixi 5 rejects reached instance and late prototype drawing overrides befor
 
 test('Pixi 5 RenderTexture backing is drawable and screen size survives offscreen failure', () => {
   const fixture = createContext();
-  runModule(fixture.context, 'js/pmjs-pixi5/scene.js');
-  runModule(fixture.context, 'js/pmjs-pixi5/renderer.js');
+  installRenderer(fixture.context);
   const renderer = fixture.context.PIXI.Renderer.create({ width: 100, height: 50 });
   const stage = new fixture.context.PIXI.Container();
   const texture = { baseTexture: { width: 40, height: 30, resolution: 2 },
@@ -599,7 +591,7 @@ test('Pixi 5 RenderTexture backing is drawable and screen size survives offscree
 
 test('Pixi 5 tiling validates the renderer plugin and authored sampling before submission', () => {
   const f = createContext(), c = f.context;
-  runModule(c, 'js/pmjs-pixi5/scene.js'); runModule(c, 'js/pmjs-pixi5/renderer.js');
+  installRenderer(c);
   const app = new c.PIXI.Application({ width: 32, height: 24 });
   const texture = { valid: true, baseTexture: {
     resource: { source: { _nativeImage: { handle: 73 } } }, width: 4, height: 4 },
@@ -632,7 +624,7 @@ test('Pixi 5 tiling validates the renderer plugin and authored sampling before s
 
 test('Pixi 5 tiling prepares pivot and anchor sampling and preserves small or collapsed scales', () => {
   const f = createContext(), c = f.context;
-  runModule(c, 'js/pmjs-pixi5/scene.js'); runModule(c, 'js/pmjs-pixi5/renderer.js');
+  installRenderer(c);
   const app = new c.PIXI.Application({ width: 32, height: 24 });
   const texture = { baseTexture: { resource: { source: { _nativeImage: { handle: 73 } } },
     width: 4, height: 4 }, frame: { x: 0, y: 0, width: 4, height: 4 } };
@@ -662,7 +654,7 @@ test('Pixi 5 cropped tiling backing follows Texture destruction and explicit fra
     this.valid = false; this.baseDestroyed = destroyBase; return 'authored-destroy';
   };
   runModule(c, 'js/pmjs-core/methods.js');
-  runModule(c, 'js/pmjs-pixi5/scene.js'); runModule(c, 'js/pmjs-pixi5/renderer.js');
+  installRenderer(c);
   // A later authored wrapper must still run with its arguments and return value.
   const original = c.PIXI.Texture.prototype.destroy;
   c.PIXI.Texture.prototype.destroy = function(...args) { this.destroyCalls = (this.destroyCalls || 0) + 1; return original.apply(this, args); };
@@ -694,7 +686,7 @@ for (const strictCompatibility of [false, true]) {
   test('Pixi 5 compatibility policy preserves legal drawing or fails strictly (' + strictCompatibility + ')', () => {
     for (const failure of ['filter', 'mask', 'renderer', 'render-method', 'tiling-transform']) {
       const f = createContext({ strictCompatibility }), c = f.context;
-      runModule(c, 'js/pmjs-pixi5/scene.js'); runModule(c, 'js/pmjs-pixi5/renderer.js');
+      installRenderer(c);
       const texture = { baseTexture: { resource: { source: { _nativeImage: { handle: 73 } } },
         width: 4, height: 4 }, frame: { x: 0, y: 0, width: 4, height: 4 } };
       const app = new c.PIXI.Application({ width: 32, height: 24 });
@@ -729,7 +721,7 @@ for (const strictCompatibility of [false, true]) {
 
 test('production Pixi 5 rendering leaves authored errors and native submission errors visible', () => {
   const f = createContext({ strictCompatibility: false }), c = f.context;
-  runModule(c, 'js/pmjs-pixi5/scene.js'); runModule(c, 'js/pmjs-pixi5/renderer.js');
+  installRenderer(c);
   const app = new c.PIXI.Application({ width: 32, height: 24 });
   app.stage.updateTransform = () => { throw new Error('authored update'); };
   assert.throws(() => app.render(), /authored update/);
@@ -741,8 +733,7 @@ test('production Pixi 5 rendering leaves authored errors and native submission e
 
 test('RenderTexture images remain usable until replacement, resize, or disposal', () => {
   const fixture = createContext(), c = fixture.context;
-  runModule(c, 'js/pmjs-pixi5/scene.js');
-  runModule(c, 'js/pmjs-pixi5/renderer.js');
+  installRenderer(c);
   const renderer = new c.PIXI.Renderer({ transparent: true });
   const callbacks = {}, released = [], captures = [];
   let nextImage = 50;
@@ -787,26 +778,10 @@ test('RenderTexture images remain usable until replacement, resize, or disposal'
   assert.equal(base.__pmjsPixi5RenderCanvas, undefined);
 });
 
-
-test('Pixi 5 rejects missing required native capabilities before submitting', () => {
-  for (const capability of ['clampedTilingSampling', 'atlasTilingSampling', 'floatSpriteUv',
-    'repeatSpriteSampling', 'filterCompositeBlend', 'isolatedClearRect']) {
-    for (const missing of [false, undefined]) {
-      const { context, submissions } = createContext();
-      if (missing === undefined) delete context.NativeHost.scene.schema[capability];
-      else context.NativeHost.scene.schema[capability] = missing;
-      assert.throws(() => runModule(context, 'js/pmjs-pixi5/scene.js'),
-        new RegExp('missing ' + capability + '; install the matching native add-on'));
-      assert.equal(submissions.length, 0);
-    }
-  }
-});
-
 test('nested scene encoding restores the outer packet and state after success or failure', () => {
   for (const fail of [false, true]) {
     const fixture = createContext(), c = fixture.context;
-    runModule(c, 'js/pmjs-pixi5/scene.js');
-    runModule(c, 'js/pmjs-pixi5/renderer.js');
+    installRenderer(c);
     const app = new c.PIXI.Application({ width: 32, height: 24 });
     const sprite = handle => new c.PIXI.Sprite({
       baseTexture: { resource: { source: { _nativeImage: { handle } } }, resolution: 1 },

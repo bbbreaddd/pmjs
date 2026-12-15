@@ -8,7 +8,8 @@ const vm = require('node:vm');
 const { makeHarness, packetNode, preparedHarness, submitOnly } =
   require('../helpers/scene-encoder-harness.cjs');
 
-test('particle children upload sprite fields without dispatch', () => {  const harness = makeHarness();
+test('particle children upload sprite fields without dispatch', () => {
+  const harness = makeHarness();
   const { sandbox, sprite } = harness;
   const root = new sandbox.PIXI.Container();
   const container = new sandbox.PIXI.particles.ParticleContainer();
@@ -67,7 +68,7 @@ test('particle children carry tone and blend colors regardless of attachment tim
     [-100, 50, 0, 64, 0, 64].map(value => Math.fround(value / 255)));
 });
 
-test('registry disable selects ordinary sprite encoding with the same packet', () => {
+test('stage sprite-segment policy preserves transformed, tinted packets and respects the registry', () => {
   const harness = makeHarness();
   const { sandbox, sprite } = harness;
   const root = new sandbox.PIXI.Container();
@@ -79,17 +80,6 @@ test('registry disable selects ordinary sprite encoding with the same packet', (
     child.tint = 0xabcdef;
     root.addChild(child);
   }
-  const optimized = submitOnly(harness, root);
-  sandbox.PMJS.optimizations.isEnabled = id => id !== 'scene.plain-sprite-segment';
-  const ordinary = submitOnly(harness, root);
-  assert.deepEqual(ordinary, optimized);
-});
-
-test('stage sprite-segment policy preserves packets and respects the registry', () => {
-  const harness = makeHarness();
-  const { sandbox, sprite } = harness;
-  const root = new sandbox.PIXI.Container();
-  for (let index = 0; index < 6; index++) root.addChild(sprite(16 + index, 24 + index));
   let probes = 0;
   const binding = sandbox.nativePlainSpriteBinding;
   sandbox.nativePlainSpriteBinding = function(node) { probes++; return binding(node); };

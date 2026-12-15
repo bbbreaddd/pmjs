@@ -2,7 +2,6 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const vm = require('node:vm');
 const { makeHarness, packetNode, preparedHarness, submitOnly, maskSprite } =
   require('../helpers/scene-encoder-harness.cjs');
 
@@ -43,7 +42,6 @@ test('an empty WindowLayer preserves non-window drawing without mask callbacks',
 
 test('WindowLayer invokes effective masks and composites before non-window children', () => {
   const harness = makeHarness(), { sandbox, sprite } = harness;
-  sandbox.NativeHost.scene.schema.isolatedClearRect = true;
   const layer = new sandbox.WindowLayer();
   layer.filterArea = { x: 12, y: 8, width: 100, height: 100 };
   layer._windowRect = {};
@@ -86,17 +84,20 @@ test('WindowLayer rejects filter depth overflow before submitting partial drawin
   assert.ok(harness.compatHits.some(hit => hit[0] === 'render.filter-depth'));
 });
 
+function rectangleMask(sandbox, x, y, width, height) {
+  const mask = new sandbox.PIXI.Graphics();
+  mask.graphicsData = [{ fill: true, fillColor: 0xffffff, fillAlpha: 1,
+    lineWidth: 0, holes: [], shape: new sandbox.PIXI.Rectangle(x, y, width, height) }];
+  mask._localBounds = { x, y, width, height };
+  return mask;
+}
+
 test('active rectangle mask resolves to a scissor without alpha work', () => {
   const harness = makeHarness();
   const { sandbox, sprite } = harness;
   const root = new sandbox.PIXI.Container();
   const masked = sprite();
-  const mask = new sandbox.PIXI.Graphics();
-  mask.graphicsData = [{ fill: true, fillColor: 0xffffff, fillAlpha: 1,
-    lineWidth: 0, holes: [],
-    shape: new sandbox.PIXI.Rectangle(4, 4, 40, 30) }];
-  mask._localBounds = { x: 4, y: 4, width: 40, height: 30 };
-  masked.mask = mask;
+  masked.mask = rectangleMask(sandbox, 4, 4, 40, 30);
   root.addChild(masked);
   const packet = submitOnly(harness, root);
   assert.deepEqual(harness.counts,
@@ -203,23 +204,13 @@ test('disabled Sprite rectangle lowering retains the alpha-mask path', () => {
 });
 
 function directPacket(harness, node, clip, mask) {
-  harness.sandbox.__node = node;
-  harness.sandbox.__clip = clip || null;
-  harness.sandbox.__mask = mask || null;
-  const result = vm.runInContext(`(() => {
-    nativeSceneCount = 0;
-    nativeSceneFilterDepth = 0;
-    writeNativeSceneNode(__node, 0xffffffff, __clip, __mask);
-    return { count: nativeSceneCount,
-      kinds: Array.from(nativeSceneMetadata.slice(0, nativeSceneCount * 7))
-        .filter((_, index) => index % 7 === 0),
-      metadata: Array.from(nativeSceneMetadata.slice(0, nativeSceneCount * 7)),
-      values: Array.from(nativeSceneValues.slice(0, nativeSceneCount * 41)) };
-  })()`, harness.sandbox);
-  delete harness.sandbox.__node;
-  delete harness.sandbox.__clip;
-  delete harness.sandbox.__mask;
-  return JSON.parse(JSON.stringify(result));
+  const scene = harness.sandbox;
+  scene.resetNativeSceneRecords();
+  scene.nativeSceneFilterDepth = 0;
+  scene.writeNativeSceneNode(node, 0xffffffff, clip, mask);
+  const metadata = Array.from(scene.nativeSceneMetadata.subarray(0, scene.nativeSceneCount * 7));
+  return { metadata, kinds: metadata.filter((_, index) => index % 7 === 0),
+    values: Array.from(scene.nativeSceneValues.subarray(0, scene.nativeSceneCount * 41)) };
 }
 
 test('alpha masks travel as filter markers', () => {
@@ -242,12 +233,7 @@ test('nested filter and mask stack both markers', () => {
   const root = new sandbox.PIXI.Container();
   const nested = sprite();
   nested._filters = [new sandbox.PIXI.filters.BlurFilter(4, 1)];
-  const mask = new sandbox.PIXI.Graphics();
-  mask.graphicsData = [{ fill: true, fillColor: 0xffffff, fillAlpha: 1,
-    lineWidth: 0, holes: [],
-    shape: new sandbox.PIXI.Rectangle(0, 0, 40, 30) }];
-  mask._localBounds = { x: 0, y: 0, width: 40, height: 30 };
-  nested.mask = mask;
+  nested.mask = rectangleMask(sandbox, 0, 0, 40, 30);
   root.addChild(nested);
   const packet = submitOnly(harness, root);
 
@@ -275,44 +261,6 @@ test('forced clip and mask thread through traversal', () => {
   assert.equal(masked.metadata[0 * 7 + 2], 555);
 });
 
-test('window children render unclipped like stock WindowLayer', () => {
-  const harness = makeHarness();
-  const { sandbox, sprite } = harness;
-  const layer = new sandbox.WindowLayer();
-  const dialog = new sandbox.Window();
-  dialog._isWindow = true;
-  dialog.visible = true;
-  dialog._openness = 255;
-
-  dialog._updateCursor = () => {};
-  dialog._updateArrows = () => {};
-  dialog._updatePauseSign = () => {};
-  dialog._updateContents = () => {};
-  dialog.width = 400;
-  dialog.height = 150;
-  dialog.x = 100;
-  dialog.y = 400;
-  const bust = sprite();
-  bust.x = -60;
-  bust.y = -220;
-  dialog.addChild(bust);
-  layer.addChild(dialog);
-  const packet = submitOnly(harness, layer);
-  const flags = packet.metadata.filter((_, index) => index % 7 === 5);
-  assert.ok(flags.length >= 2);
-  for (const flag of flags) {
-    assert.equal(flag & 1, 0);
-  }
-});
-
-function trySubmitMaskStage(harness, stage) {
-  harness.submitted.length = 0;
-  harness.compatHits.length = 0;
-  const result = harness.sandbox.submitNativeScene(stage);
-  return { ok: result === true, packet: harness.submitted[0] || null,
-    hits: harness.compatHits.slice() };
-}
-
 function alphaMaskGroups(packet) {
   const groups = [];
   for (let index = 0; index < packet.metadata.length; index += 7) {
@@ -337,10 +285,7 @@ test('nested alpha masks stack without fallback', () => {
   const inner = sprite();
   inner.mask = maskB;
   outer.addChild(inner);
-  const result = trySubmitMaskStage(harness, stage);
-  assert.equal(result.ok, true);
-  assert.deepEqual(result.hits, []);
-  assert.equal(alphaMaskGroups(result.packet).length, 2);
+  assert.equal(alphaMaskGroups(submitOnly(harness, stage)).length, 2);
 });
 
 test('rotated mask node stays on the alpha path', () => {
@@ -357,10 +302,7 @@ test('rotated mask node stays on the alpha path', () => {
   const masked = sprite();
   masked.mask = mask;
   stage.addChild(masked);
-  const result = trySubmitMaskStage(harness, stage);
-  assert.equal(result.ok, true);
-  assert.deepEqual(result.hits, []);
-  assert.equal(alphaMaskGroups(result.packet).length, 1);
+  assert.equal(alphaMaskGroups(submitOnly(harness, stage)).length, 1);
 });
 
 test('mask and blur share one node without fallback', () => {
@@ -373,10 +315,7 @@ test('mask and blur share one node without fallback', () => {
   masked.mask = mask;
   masked._filters = [new sandbox.PIXI.filters.BlurFilter(4, 1)];
   stage.addChild(masked);
-  const result = trySubmitMaskStage(harness, stage);
-  assert.equal(result.ok, true);
-  assert.deepEqual(result.hits, []);
-  assert.equal(alphaMaskGroups(result.packet).length, 1);
+  assert.equal(alphaMaskGroups(submitOnly(harness, stage)).length, 1);
 });
 
 test('one mask shared by sibling sprites emits per node', () => {
@@ -391,10 +330,7 @@ test('one mask shared by sibling sprites emits per node', () => {
   const second = sprite();
   second.mask = mask;
   stage.addChild(second);
-  const result = trySubmitMaskStage(harness, stage);
-  assert.equal(result.ok, true);
-  assert.deepEqual(result.hits, []);
-  assert.equal(alphaMaskGroups(result.packet).length, 2);
+  assert.equal(alphaMaskGroups(submitOnly(harness, stage)).length, 2);
 });
 
 test('mask without pixels hides the node, not the frame', () => {
@@ -407,44 +343,37 @@ test('mask without pixels hides the node, not the frame', () => {
   const masked = sprite();
   masked.mask = empty;
   stage.addChild(masked);
-  const result = trySubmitMaskStage(harness, stage);
-  assert.equal(result.ok, true);
-  assert.equal(result.hits.length, 1);
-  assert.equal(result.hits[0][0], 'render.mask');
-  assert.equal(alphaMaskGroups(result.packet).length, 0);
+  assert.equal(sandbox.submitNativeScene(stage), true);
+  assert.equal(harness.compatHits.length, 1);
+  assert.equal(harness.compatHits[0][0], 'render.mask');
+  assert.equal(alphaMaskGroups(harness.submitted[0]).length, 0);
 });
 
-test('rotated window children render unclipped', () => {
+test('WindowLayer leaves children outside ordinary and rotated windows unclipped', () => {
   const harness = makeHarness();
   const { sandbox, sprite } = harness;
   const layer = new sandbox.WindowLayer();
   const dialog = new sandbox.Window();
-  dialog._isWindow = true;
-  dialog.visible = true;
-  dialog._openness = 255;
-  dialog._updateCursor = () => {};
-  dialog._updateArrows = () => {};
-  dialog._updatePauseSign = () => {};
-  dialog._updateContents = () => {};
-  dialog.width = 400;
-  dialog.height = 150;
-  dialog.x = 100;
-  dialog.y = 400;
-  dialog.transform.updateLocalTransform = function() {
-    this.localTransform = { a: 0, b: 1, c: -1, d: 0, tx: 100, ty: 400 };
-  };
+  Object.assign(dialog, { _isWindow: true, visible: true, _openness: 255,
+    width: 400, height: 150, x: 100, y: 400,
+    _updateCursor() {}, _updateArrows() {}, _updatePauseSign() {}, _updateContents() {} });
   const bust = sprite();
   bust.x = -60;
   bust.y = -220;
   dialog.addChild(bust);
   layer.addChild(dialog);
-  const packet = submitOnly(harness, layer);
-  const flags = packet.metadata.filter((_, index) => index % 7 === 5);
-  assert.ok(flags.length >= 2);
-  for (const flag of flags) {
-    assert.equal(flag & 1, 0);
+  function assertUnclipped() {
+    const packet = submitOnly(harness, layer);
+    const flags = packet.metadata.filter((_, index) => index % 7 === 5);
+    assert.ok(flags.length >= 2);
+    for (const flag of flags) assert.equal(flag & 1, 0);
+    assert.equal(alphaMaskGroups(packet).length, 0);
   }
-  assert.equal(alphaMaskGroups(packet).length, 0);
+  assertUnclipped();
+  dialog.transform.updateLocalTransform = function() {
+    this.localTransform = { a: 0, b: 1, c: -1, d: 0, tx: 100, ty: 400 };
+  };
+  assertUnclipped();
 });
 
 test('rectangular mask with colorMatrix filter preserves scissor and avoids alphaMask', () => {
@@ -452,12 +381,7 @@ test('rectangular mask with colorMatrix filter preserves scissor and avoids alph
   const { sandbox, sprite } = harness;
   const stage = new sandbox.PIXI.Container();
   const masked = sprite();
-  const mask = new sandbox.PIXI.Graphics();
-  mask.graphicsData = [{ fill: true, fillColor: 0xffffff, fillAlpha: 1,
-    lineWidth: 0, holes: [],
-    shape: new sandbox.PIXI.Rectangle(0, 0, 100, 50) }];
-  mask._localBounds = { x: 0, y: 0, width: 100, height: 50 };
-  masked.mask = mask;
+  masked.mask = rectangleMask(sandbox, 0, 0, 100, 50);
 
   const matrix = [
     0.5, 0, 0, 0, 0,
@@ -487,12 +411,7 @@ test('rectangular mask with colorMatrix acquiring alpha (m19 !== 0) stays on alp
   const { sandbox, sprite } = harness;
   const stage = new sandbox.PIXI.Container();
   const masked = sprite();
-  const mask = new sandbox.PIXI.Graphics();
-  mask.graphicsData = [{ fill: true, fillColor: 0xffffff, fillAlpha: 1,
-    lineWidth: 0, holes: [],
-    shape: new sandbox.PIXI.Rectangle(0, 0, 100, 50) }];
-  mask._localBounds = { x: 0, y: 0, width: 100, height: 50 };
-  masked.mask = mask;
+  masked.mask = rectangleMask(sandbox, 0, 0, 100, 50);
 
   const matrix = [
     1, 0, 0, 0, 0,

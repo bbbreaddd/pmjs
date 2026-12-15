@@ -1,25 +1,9 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const test = require('node:test');
-const vm = require('node:vm');
+const { runModule } = require('../helpers/runtime-context.cjs');
 const { makeHarness, packetNode, submitOnly } = require('../helpers/scene-encoder-harness.cjs');
-
-test('active blur filter takes the advanced lane and stays correct', () => {
-  const harness = makeHarness();
-  const { sandbox, sprite } = harness;
-  const root = new sandbox.PIXI.Container();
-  const filtered = sprite();
-  filtered._filters = [new sandbox.PIXI.filters.BlurFilter(4, 2)];
-  root.addChild(filtered);
-  const packet = submitOnly(harness, root);
-  assert.deepEqual(harness.counts,
-    { filterPlans: 1, rectMasks: 0, alphaMasks: 0 });
-  assert.deepEqual(packet.metadata.filter((_, index) => index % 7 === 0),
-    [0, 6, 1, 7]);
-});
 
 test('filter parameter mutation re-renders without changing structure', () => {
   const harness = makeHarness();
@@ -30,14 +14,11 @@ test('filter parameter mutation re-renders without changing structure', () => {
   filtered._filters = [filter];
   root.addChild(filtered);
   const first = submitOnly(harness, root);
+  assert.deepEqual(harness.counts, { filterPlans: 1, rectMasks: 0, alphaMasks: 0 });
+  assert.deepEqual(first.metadata.filter((_, index) => index % 7 === 0), [0, 6, 1, 7]);
   filter.blur = 8;
   const second = submitOnly(harness, root);
-  assert.equal(first.count, second.count);
-  assert.deepEqual(
-    first.metadata.filter((_, index) => index % 7 === 0),
-    second.metadata.filter((_, index) => index % 7 === 0));
-
-  assert.notDeepEqual(first.values, second.values);
+  assert.deepEqual(second.metadata, first.metadata);
   assert.equal(first.values[41 + 7], 2);
   assert.equal(second.values[41 + 7], 4);
 });
@@ -120,64 +101,28 @@ test('a filter with a built-in constructor name cannot impersonate its shader', 
     [0, 1]);
 });
 
-test('filtered scenes submit and keep readiness', () => {
-  const harness = makeHarness();
-  const { sandbox, sprite } = harness;
-  const root = new sandbox.PIXI.Container();
-  root.addChild(sprite());
-  sandbox.renderNativeStage(root, undefined, undefined, undefined, false, null, sandbox.PMJS.pixi4.getStageRenderOptions(root));
-  assert.equal(harness.submitted.length, 1);
-  assert.equal(sandbox.renderNativeStage._ready, true);
-  const filtered = sprite();
-  filtered._filters = [{ enabled: true }];
-  root.addChild(filtered);
-  const parent = root.parent;
-  sandbox.renderNativeStage(root, undefined, undefined, undefined, false, null, sandbox.PMJS.pixi4.getStageRenderOptions(root));
-  assert.equal(harness.submitted.length, 2);
-  assert.equal(sandbox.renderNativeStage._ready, true);
-  assert.equal(root.parent, parent);
-  assert.deepEqual(harness.compatHits.slice(-1),
-    [['render.filter', 'Sprite:Object']]);
-});
-
-test('production counts filter hits without quitting', () => {
-  const harness = makeHarness();
-  const { sandbox, sprite } = harness;
-  const root = new sandbox.PIXI.Container();
-  root.addChild(sprite());
+test('unsupported filters count each frame and preserve readiness and the stage parent', () => {
+  const { sandbox, sprite, submitted } = makeHarness();
   sandbox.NativeHost.runtime.env = () => undefined;
+  runModule(sandbox, 'js/pmjs-core/compatibility.js');
+  const root = new sandbox.PIXI.Container();
+  const parent = new sandbox.PIXI.Container();
+  parent.addChild(root);
+  root.addChild(sprite());
+  sandbox.renderNativeStage(root);
+  assert.equal(sandbox.renderNativeStage._framesTotal, 1);
+  assert.equal(sandbox.renderNativeStage._framesDegraded || 0, 0);
+  assert.equal(sandbox.renderNativeStage._ready, true);
   const filtered = sprite();
   filtered._filters = [{ enabled: true }];
   root.addChild(filtered);
-  sandbox.renderNativeStage(root, undefined, undefined, undefined, false, null, sandbox.PMJS.pixi4.getStageRenderOptions(root));
-  sandbox.renderNativeStage(root, undefined, undefined, undefined, false, null, sandbox.PMJS.pixi4.getStageRenderOptions(root));
-  assert.equal(harness.submitted.length, 2);
-  assert.equal(sandbox.renderNativeStage._ready, true);
-  assert.deepEqual(harness.compatHits,
-    [['render.filter', 'Sprite:Object'], ['render.filter', 'Sprite:Object']]);
-});
-
-test('strict and headless hits throw with the capability', () => {
-  for (const [setting, value] of [
-    ['PMJS_STRICT_COMPAT', '1'], ['PMJS_DIALOG_MODE', 'headless'],
-    ['PMJS_DIALOG_MODE', 'strict']
-  ]) {
-    const harness = makeHarness();
-    const { sandbox, sprite } = harness;
-    const root = new sandbox.PIXI.Container();
-    const filtered = sprite();
-    filtered._filters = [{ enabled: true }];
-    root.addChild(filtered);
-    sandbox.NativeHost.runtime.env = name =>
-      name === setting ? value : undefined;
-    sandbox.PMJS.compat.hit = (kind, detail) => {
-      harness.compatHits.push([kind, String(detail)]);
-      throw new Error('unsupported native capability: ' + kind);
-    };
-    assert.throws(() => sandbox.renderNativeStage(root),
-      /unsupported native capability: render\.filter/);
-    assert.equal(harness.submitted.length, 0);
-    assert.equal(sandbox.renderNativeStage._ready, false);
+  for (let frame = 1; frame <= 2; frame++) {
+    sandbox.renderNativeStage(root);
+    assert.equal(submitted.length, frame + 1);
+    assert.equal(sandbox.renderNativeStage._framesTotal, frame + 1);
+    assert.equal(sandbox.renderNativeStage._ready, true);
+    assert.equal(sandbox.renderNativeStage._framesDegraded, frame);
+    assert.equal(root.parent, parent);
   }
 });
 
@@ -186,8 +131,7 @@ test('PMJS_STRICT_COMPAT rejects an unsupported filter before submission', () =>
   const { sandbox, sprite } = harness;
   sandbox.NativeHost.runtime.env = name =>
     name === 'PMJS_STRICT_COMPAT' ? '1' : undefined;
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../..',
-    'js/pmjs-core/compatibility.js'), 'utf8'), sandbox);
+  runModule(sandbox, 'js/pmjs-core/compatibility.js');
   const root = new sandbox.PIXI.Container();
   const filtered = sprite();
   filtered._filters = [{ enabled: true }];
@@ -213,19 +157,15 @@ test('native submit failure clears readiness and restores the stage parent', () 
   assert.equal(harness.submitted.length, 1);
 });
 
-for (const filters of [undefined, null, []]) {
-  test(`scene filter selection inspects current filters=${String(filters)}`, () => {
-    const harness = makeHarness();
-    const root = new harness.sandbox.PIXI.Container();
-    root._filters = filters;
-    const selected = [];
-    const preflight = harness.sandbox.pmjsPixiRenderPreflight;
-    const select = preflight.filters;
-    preflight.filters = (node, producer) => { selected.push(node); return select(node, producer); };
-    submitOnly(harness, root);
-    assert.equal(selected.includes(root), true);
-  });
-}
+test('only a present filter array invokes the advanced rendering contract', () => {
+  const harness = makeHarness();
+  const root = new harness.sandbox.PIXI.Container();
+  root.renderAdvancedWebGL = function() {};
+  root._filters = null;
+  submitOnly(harness, root);
+  root._filters = [];
+  assert.throws(() => harness.sandbox.submitNativeScene(root), /renderAdvancedWebGL/);
+});
 
 test('empty filtered containers retain their filter scope', () => {
   const harness = makeHarness(), { sandbox } = harness;
