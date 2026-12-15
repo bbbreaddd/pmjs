@@ -1,7 +1,7 @@
 #include "graphics/renderer.hpp"
 #include "graphics/resources.hpp"
 
-#include <SDL.h>
+#include "helpers/renderer-context.hpp"
 #include <GLES3/gl3.h>
 #include <algorithm>
 #include <array>
@@ -18,27 +18,6 @@ bool recordBlendStates = false;
 void require(bool value, const char* message) {
   if (!value) throw std::runtime_error(message);
 }
-
-struct Context {
-  SDL_Window* window = nullptr;
-  SDL_GLContext gl = nullptr;
-  Context() {
-    SDL_SetHint(SDL_HINT_VIDEO_X11_FORCE_EGL, "1");
-    require(SDL_Init(SDL_INIT_VIDEO) == 0, SDL_GetError());
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-    window = SDL_CreateWindow("Renderer opaque blend", 0, 0, 16, 16,
-                              SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
-    require(window != nullptr, SDL_GetError());
-    gl = SDL_GL_CreateContext(window);
-    require(gl != nullptr, SDL_GetError());
-  }
-  ~Context() {
-    SDL_GL_DeleteContext(gl);
-    SDL_DestroyWindow(window);
-    SDL_Quit();
-  }
-};
 
 struct DrawResult {
   std::vector<bool> blend;
@@ -69,7 +48,7 @@ void __wrap_glDrawArrays(GLenum mode, GLint first, GLsizei count) {
 }
 
 int main() {
-  Context context;
+  pmjs::test::RendererContext context("Renderer opaque blend", 16, 16);
   pmjs::ImageStore images;
   pmjs::Renderer renderer(16, 16, images);
   renderer.setClearColor(0, 0, 1, 1);

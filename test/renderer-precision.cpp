@@ -1,5 +1,5 @@
 #include "graphics/renderer.hpp"
-#include <SDL.h>
+#include "helpers/renderer-context.hpp"
 #include <GLES3/gl3.h>
 #include <array>
 #include <cassert>
@@ -18,15 +18,7 @@ void __wrap_glLinkProgram(GLuint program) {
 }
 
 int main() {
-  SDL_SetHint(SDL_HINT_VIDEO_X11_FORCE_EGL, "1");
-  assert(SDL_Init(SDL_INIT_VIDEO) == 0);
-  SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
-  SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-  auto* window = SDL_CreateWindow("Renderer precision", 0, 0, 8, 8,
-                                  SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
-  assert(window);
-  const auto context = SDL_GL_CreateContext(window);
-  assert(context);
+  pmjs::test::RendererContext context("Renderer precision", 8, 8);
   unsigned familyLinks = 0;
   for (const auto* precision : {"mediump", "highp", "lowp", "default"}) {
     pmjs::ImageStore images;
@@ -83,7 +75,4 @@ int main() {
     }
     glUseProgram(0);
   }
-  SDL_GL_DeleteContext(context);
-  SDL_DestroyWindow(window);
-  SDL_Quit();
 }

@@ -1,6 +1,6 @@
 #include "graphics/renderer.hpp"
 #include "graphics/renderer_identity_shader.hpp"
-#include <SDL.h>
+#include "helpers/renderer-context.hpp"
 #include <GLES3/gl3.h>
 #include <array>
 #include <cassert>
@@ -84,15 +84,7 @@ void __wrap_glDeleteProgram(GLuint program) {
 }
 
 int main() {
-  SDL_SetHint(SDL_HINT_VIDEO_X11_FORCE_EGL, "1");
-  assert(SDL_Init(SDL_INIT_VIDEO) == 0);
-  SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
-  SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-  auto* window = SDL_CreateWindow("Shader stage cache", 0, 0, 8, 8,
-                                  SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
-  assert(window);
-  const auto context = SDL_GL_CreateContext(window);
-  assert(context);
+  pmjs::test::RendererContext context("Shader stage cache", 8, 8);
   {
     pmjs::ImageStore images;
     pmjs::Renderer renderer(8, 8, images);
@@ -244,7 +236,4 @@ int main() {
     glUseProgram(0);
   }
   assert(shaders.empty() && programs.empty());
-  SDL_GL_DeleteContext(context);
-  SDL_DestroyWindow(window);
-  SDL_Quit();
 }

@@ -1,5 +1,7 @@
 'use strict';
 
+const { scenePacket } = require('./helpers/scene-packet.cjs');
+
 process.env.PMJS_GRAPHICS_DIAGNOSTICS = '1';
 
 const assert = require('node:assert/strict');
@@ -72,12 +74,7 @@ function entries(inner, outer, source, clip, position = [0, 0]) {
 }
 
 function render(records, offscreen = false) {
-  const metadata = new Uint32Array(records.length * schema.metadataStride);
-  const values = new Float32Array(records.length * schema.valueStride);
-  records.forEach((entry, index) => {
-    metadata.set(entry.metadata, index * schema.metadataStride);
-    values.set(entry.values, index * schema.valueStride);
-  });
+  const { metadata, values } = scenePacket(native.scene.schema, records);
   const before = native.render.stats();
   native.beginFrame();
   native.scene.submit(schema.version, metadata, values, records.length);

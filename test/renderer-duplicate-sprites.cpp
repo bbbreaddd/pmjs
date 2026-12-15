@@ -1,6 +1,6 @@
 #include "graphics/renderer.hpp"
 #include "graphics/resources.hpp"
-#include <SDL.h>
+#include "helpers/renderer-context.hpp"
 #include <GLES3/gl3.h>
 #include <array>
 #include <cassert>
@@ -53,14 +53,7 @@ void __wrap_glReadPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum
 }
 
 int main() {
-  SDL_SetHint(SDL_HINT_VIDEO_X11_FORCE_EGL, "1");
-  assert(SDL_Init(SDL_INIT_VIDEO) == 0);
-  SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
-  SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-  auto* window = SDL_CreateWindow("Duplicate sprites", 0, 0, 16, 16, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
-  assert(window);
-  auto context = SDL_GL_CreateContext(window);
-  assert(context);
+  pmjs::test::RendererContext context("Duplicate sprites", 16, 16);
   {
     ImageStore images;
     Renderer renderer(16, 16, images);
@@ -176,7 +169,4 @@ int main() {
       assert(!images.inspect(transient->handle));
     }
   }
-  SDL_GL_DeleteContext(context);
-  SDL_DestroyWindow(window);
-  SDL_Quit();
 }

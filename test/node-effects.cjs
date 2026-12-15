@@ -8,9 +8,8 @@ native.initialize({ gameRoot: path.resolve(process.argv[3]), assetRoot: '', widt
 const fx = native.effects;
 const projection = [1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1, -64, 0, 0, 0, 1];
 const camera = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, -10, 1];
-const coordinateImage = native.canvas.create(48, 48);
-native.canvas.writePixels(coordinateImage.handle, 0, 0, 48, 48,
-  new Uint8Array(48 * 48 * 4).fill(255));
+const { coordinateImage, coordinatePlan, captureCoordinates } = require('./helpers/filter-coordinates.cjs');
+const image = coordinateImage(native);
 const coordinateProgram = native.render.createFilterProgram(
   'varying vec2 vTextureCoord; uniform sampler2D uSampler; void main(){' +
   'float below = vTextureCoord.y < 0.4921875 ? 1.0 : 0.0;' +
@@ -19,25 +18,7 @@ const coordinateProgram = native.render.createFilterProgram(
   'varying vec2 vTextureCoord; void main(){' +
   'gl_Position=vec4((projectionMatrix*vec3(aVertexPosition,1.0)).xy,0.0,1.0);' +
   'vTextureCoord=aTextureCoord;}');
-const coordinatePlan = native.render.createFilterPlan({ frame: [4, 4, 56, 56], resolutions: [1, 1],
-  passes: [{ program: coordinateProgram.handle, input: 0, output: 1, clear: false,
-    blend: 0, uniforms: [], samplers: [] }] });
-function coordinateFrame() {
-  const schema = native.scene.schema;
-  const metadata = new Uint32Array([
-    6, 0xffffffff, coordinatePlan.handle, 0xffffff, 31, 0, 0,
-    1, 0, coordinateImage.handle, 0xffffff, 0, 0, 0,
-    7, 0, 0, 0xffffff, 0, 0, 0,
-  ]);
-  const values = new Float32Array(schema.valueStride * 3);
-  for (let index = 0; index < 3; index++) values.set([1, 0, 0, 1, 0, 0, 1], index * schema.valueStride);
-  values.set([8, 8], schema.valueStride + 4);
-  values.set([0, 0, 48, 48, 48, 48], schema.valueStride + 9);
-  native.beginFrame();
-  native.scene.submit(schema.version, metadata, values, 3);
-  native.renderScene();
-  return Buffer.from(native.canvas.captureSceneRawPremultiplied());
-}
+const plan = coordinatePlan(native, coordinateProgram);
 function frame(handle, transform = projection) {
   native.beginFrame();
   const metadata = new Uint32Array([9, 0xffffffff, handle, 0xffffff, 0, 0, 0]);
@@ -86,15 +67,15 @@ try {
   }
   fx.update(context, 1);
   assert.ok(fx.exists(handle));
-  const coordinatesBeforeParticles = coordinateFrame();
+  const coordinatesBeforeParticles = captureCoordinates(native, image, plan);
   const targetBytesBeforeParticles = native.render.stats().rendererTargetBytes;
   const initial = frame(handle);
-  assert.deepEqual(coordinateFrame(), coordinatesBeforeParticles,
+  assert.deepEqual(captureCoordinates(native, image, plan), coordinatesBeforeParticles,
     'first particle rendering must not change color-only filter interpolation');
   const depthGrowth = native.render.stats().rendererTargetBytes - targetBytesBeforeParticles;
   assert.ok(depthGrowth === 0 || depthGrowth === 64 * 64 * 4,
     'first particles may allocate one scene depth attachment; filter targets are reused');
-  native.canvas.release(coordinateImage.handle);
+  native.canvas.release(image.handle);
   assert.ok(initial.some((value, index) => index % 4 === 0 && value > 200), 'particle must draw visible red pixels');
   assert.deepEqual(frame(handle), initial, 'rendering must not advance simulation');
   const sibling = fx.play(context, effect, 0, 0, 0);

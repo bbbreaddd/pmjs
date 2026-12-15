@@ -1,5 +1,7 @@
 'use strict';
 
+const { scenePacket } = require('./helpers/scene-packet.cjs');
+
 process.env.PMJS_GRAPHICS_DIAGNOSTICS = '1';
 
 const path = require('node:path');
@@ -33,12 +35,7 @@ function checkPixel(actual, expected, tolerance, label) {
 }
 
 function submit(records, target) {
-  const metadata = new Uint32Array(records.length * 7);
-  const values = new Float32Array(records.length * stride);
-  records.forEach((record, index) => {
-    metadata.set(record.metadata, index * 7);
-    values.set(record.values, index * stride);
-  });
+  const { metadata, values } = scenePacket(native.scene.schema, records);
   native.beginFrame();
   if (target) native.render.setRenderTargetSize(target.width, target.height);
   native.scene.submit(native.scene.packetVersion, metadata, values, records.length);

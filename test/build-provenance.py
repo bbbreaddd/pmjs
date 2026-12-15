@@ -160,7 +160,10 @@ include(cmake/Install.cmake)
         self.command('git', '-C', str(self.root), '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
                  'commit', '-qm', 'Fixture')
         self.build = self.root / 'build'
-        self.command('cmake', '-S', str(self.root), '-B', str(self.build), '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release')
+
+    def build_addon(self, *options, build_type='Release'):
+        self.command('cmake', '-S', str(self.root), '-B', str(self.build), '-G', 'Ninja',
+                     '-DCMAKE_BUILD_TYPE=' + build_type, *options)
         self.compile()
 
     def command(self, *args, success=True, env=None):
@@ -177,6 +180,10 @@ include(cmake/Install.cmake)
 
     def compile(self):
         return self.command('cmake', '--build', str(self.build), '--target', 'pmjs_native')
+
+    def addon_snapshot(self):
+        addon = self.build / 'pmjs_native.node'
+        return addon.read_bytes(), addon.stat().st_mtime_ns
 
     def runtime_install(self, destination):
         for component in ('native-addon', 'runtime'):
@@ -215,15 +222,15 @@ include(cmake/Install.cmake)
             release.checked_manifest(stage)
 
     def test_distribution_edits_do_not_reconfigure_or_relink(self):
-        addon = self.build / 'pmjs_native.node'
-        before = (addon.read_bytes(), addon.stat().st_mtime_ns)
+        self.build_addon()
+        before = self.addon_snapshot()
         first, _ = self.install('first')
         for name in ('docs/using.md', 'js/module.js', 'test/check.cjs'):
             (self.root / name).write_text('Changed distribution content\n')
         result = self.compile()
         self.assertNotIn('Re-running CMake', result.stdout)
         self.assertNotIn('Linking', result.stdout)
-        self.assertEqual(before, (addon.read_bytes(), addon.stat().st_mtime_ns))
+        self.assertEqual(before, self.addon_snapshot())
         second, _ = self.install('second')
         old = release.checked_manifest(first)
         new = release.checked_manifest(second)
@@ -235,8 +242,8 @@ include(cmake/Install.cmake)
         self.assertNotIn('Linking', self.compile().stdout)
 
     def test_installation_cmake_changes_do_not_relink_native_code(self):
-        addon = self.build / 'pmjs_native.node'
-        before = (addon.read_bytes(), addon.stat().st_mtime_ns)
+        self.build_addon()
+        before = self.addon_snapshot()
         first, _ = self.install('original-installation')
         installation = self.root / 'cmake/Install.cmake'
         installation.write_text(installation.read_text() +
@@ -251,7 +258,7 @@ include(cmake/Install.cmake)
         result = self.compile()
         self.assertIn('Re-running CMake', result.stdout)
         self.assertNotIn('Linking', result.stdout)
-        self.assertEqual(before, (addon.read_bytes(), addon.stat().st_mtime_ns))
+        self.assertEqual(before, self.addon_snapshot())
         second, _ = self.install('changed-installation')
         self.assertEqual((second / 'share/pmjs/notices/extra.LICENSE').read_text(), 'Original documentation\n')
         old = release.checked_manifest(first)
@@ -260,15 +267,15 @@ include(cmake/Install.cmake)
         self.assertNotEqual(old['source']['sourceSha256'], new['source']['sourceSha256'])
 
     def test_build_id_is_saved_at_install_without_relinking(self):
-        addon = self.build / 'pmjs_native.node'
-        before = (addon.read_bytes(), addon.stat().st_mtime_ns)
+        self.build_addon()
+        before = self.addon_snapshot()
         for name, build_id in [('named', 'build-2026-10-15-abc1234-123-1'), ('local', '')]:
             destination = self.root / 'dist' / name
             self.command('cmake', '--install', str(self.build), '--prefix', str(destination),
                          env={**os.environ, 'PMJS_BUILD_ID': build_id})
             info = json.loads((destination / 'build-info.json').read_text())
             self.assertEqual(info['buildId'], build_id or None)
-        self.assertEqual(before, (addon.read_bytes(), addon.stat().st_mtime_ns))
+        self.assertEqual(before, self.addon_snapshot())
         for build_id in ('has spaces', 'build\nforged-log-line'):
             result = self.command('cmake', '--install', str(self.build), '--prefix', str(self.root / 'dist/invalid'),
                                   env={**os.environ, 'PMJS_BUILD_ID': build_id}, success=False)
@@ -280,9 +287,7 @@ include(cmake/Install.cmake)
         (node / 'LICENSE').write_text('fixture license')
         subprocess.run(['cc', '-g', '-x', 'c', '-', '-o', node / 'bin/node'],
                        input='int main(void) { return 0; }', text=True, check=True)
-        self.command('cmake', '-S', str(self.root), '-B', str(self.build),
-                     '-DCMAKE_CXX_FLAGS=-g', '-DPMJS_NODE_ROOT=' + str(node))
-        self.compile()
+        self.build_addon('-DCMAKE_CXX_FLAGS=-g', '-DPMJS_NODE_ROOT=' + str(node))
         originals = [self.build / 'pmjs_native.node', node / 'bin/node',
                      self.root / 'dependencies/libprovider.so']
         before = [file.read_bytes() for file in originals]
@@ -312,6 +317,7 @@ include(cmake/Install.cmake)
         self.assertEqual(info['files'], release.inventory(stage))
 
     def test_package_command_selects_runtime_formats(self):
+        self.build_addon()
         stage = self.root / 'dist/pmjs-arm64'
         self.runtime_install(stage)
         installed_files = release.inventory(stage)
@@ -347,6 +353,7 @@ include(cmake/Install.cmake)
                     self.assertEqual((stage / 'build-info.json').read_bytes(), installed_metadata)
 
     def test_matching_sources_can_be_packaged_before_a_public_url_exists(self):
+        self.build_addon()
         stage, _ = self.install('local-sources')
         sources = stage.parent / 'sources.tar.gz'
         sources.write_bytes(b'fixture sources')
@@ -359,15 +366,13 @@ include(cmake/Install.cmake)
             release.manifest(stage, self.build, self.root, sources_url='https://example.org/sources.tar.gz')
 
     def test_debug_installation_keeps_symbols(self):
-        self.command('cmake', '-S', str(self.root), '-B', str(self.build), '-DCMAKE_BUILD_TYPE=Debug')
-        self.compile()
+        self.build_addon(build_type='Debug')
         stage, _ = self.install('debug')
         self.assertIn('.debug_info', self.command('readelf', '-S', '--wide',
                                                  str(stage / 'lib/pmjs_native.node')).stdout)
 
     def test_stripped_installation_manifest_is_repeatable(self):
-        self.command('cmake', '-S', str(self.root), '-B', str(self.build), '-DCMAKE_CXX_FLAGS=-g')
-        self.compile()
+        self.build_addon('-DCMAKE_CXX_FLAGS=-g')
         stage, _ = self.install('repeat-manifest')
         record = release.release_record(stage)
         before = (release.inventory(stage), (stage / 'build-info.json').read_bytes(), record.read_bytes())
@@ -378,12 +383,12 @@ include(cmake/Install.cmake)
         self.assertEqual(before, (release.inventory(stage), (stage / 'build-info.json').read_bytes(), record.read_bytes()))
 
     def test_installation_rejects_strip_tool_that_leaves_symbols(self):
-        self.command('cmake', '-S', str(self.root), '-B', str(self.build), '-DCMAKE_STRIP=/bin/true')
-        self.compile()
+        self.build_addon('-DCMAKE_STRIP=/bin/true')
         _, result = self.install('not-stripped', success=False)
         self.assertIn('Strip tool left debug information', result.stdout + result.stderr)
 
     def test_detached_provenance_is_bound_to_runtime_and_archive(self):
+        self.build_addon()
         stage, _ = self.install('detached')
         info = json.loads((stage / 'build-info.json').read_text())
         record = release.release_record(stage)
@@ -443,7 +448,7 @@ class DependencySources(unittest.TestCase):
         self.root = Path(self.temporary.name)
         for name in ('tools/release.py', 'tools/runtime_artifact.py', 'tools/dependencies.py', 'tools/llvm_tools.py',
                      'tools/linux-arm64/sdk-recipes.json',
-                     'tools/linux-arm64/sdk-packages.json', 'tools/linux-arm64/prepare-sdk.py',
+                     'tools/linux-arm64/sdk-packages.json',
                      'cmake/toolchains/portable-arm64.cmake'):
             target = self.root / name
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -561,8 +566,7 @@ class DependencySources(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Source archive differs'):
                 release.checked_manifest(stage)
 
-    def test_missing_or_changed_atomic_sources_are_rejected(self):
-        source = self.atomic_sources[0]
+    def check_rejected_source(self, source, destination):
         for content in (b'changed source archive', None):
             with self.subTest(content=content):
                 if content is None:
@@ -572,6 +576,14 @@ class DependencySources(unittest.TestCase):
                 result = self.sources()
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('Missing verified dependency source archive', result.stderr)
+                self.assertFalse(destination.exists())
+
+    def test_missing_or_changed_atomic_sources_are_rejected(self):
+        source = self.atomic_sources[0]
+        self.check_rejected_source(source, self.output / 'libatomic' / source.name)
+
+    def test_missing_or_changed_media_sources_are_rejected(self):
+        self.check_rejected_source(self.archive, self.output / ('ffmpeg-' + self.archive.name))
 
     def test_source_archive_rejects_missing_or_changed_atomic_sources(self):
         self.assertEqual(self.sources().returncode, 0)
@@ -587,18 +599,6 @@ class DependencySources(unittest.TestCase):
                     bundle.add(self.output, arcname='pmjs-ffmpeg-sources')
                 with self.assertRaisesRegex(ValueError, 'libatomic source'):
                     release.source_reference(output)
-
-    def test_missing_or_changed_media_sources_are_rejected(self):
-        for content in (b'changed source archive', None):
-            with self.subTest(content=content):
-                if content is None:
-                    self.archive.unlink()
-                else:
-                    self.archive.write_bytes(content)
-                result = self.sources()
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn('Missing verified dependency source archive', result.stderr)
-                self.assertFalse((self.output / ('ffmpeg-' + self.archive.name)).exists())
 
 
 if __name__ == '__main__':

@@ -1,5 +1,7 @@
 'use strict';
 
+const { scenePacket } = require('./helpers/scene-packet.cjs');
+
 process.env.PMJS_GRAPHICS_DIAGNOSTICS = '1';
 
 const assert = require('node:assert/strict');
@@ -40,12 +42,7 @@ function tiling(image, flags = 0, blend = 0, parent = noParent) {
 }
 
 function render(entries, target) {
-  const metadata = new Uint32Array(entries.length * schema.metadataStride);
-  const values = new Float32Array(entries.length * schema.valueStride);
-  entries.forEach((entry, index) => {
-    metadata.set(entry.metadata, index * schema.metadataStride);
-    values.set(entry.values, index * schema.valueStride);
-  });
+  const { metadata, values } = scenePacket(native.scene.schema, entries);
   const before = native.render.stats();
   native.beginFrame();
   native.scene.submit(schema.version, metadata, values, entries.length);

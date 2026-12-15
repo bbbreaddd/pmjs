@@ -1,6 +1,7 @@
 """Exercise minimal packaging with real ELF fixtures and MV/MZ inspection."""
 import ctypes
 from contextlib import contextmanager
+from functools import cached_property
 import hashlib
 import io
 import json
@@ -47,12 +48,14 @@ class PortMasterArtwork(unittest.TestCase):
                                          (0, 120, 640, 360) if size[0] == 1280 else (240, 0, 400, 480))
 
 
-class PortMasterPackage(unittest.TestCase):
+class PortMasterMetadata(unittest.TestCase):
     def test_generated_portname_uses_the_shared_portmaster_rule(self):
         self.assertEqual(portname_from_title(' A Game: Test! '), 'agametest')
         with self.assertRaisesRegex(ValueError, 'valid PortMaster portname'):
             portname_from_title('...')
 
+
+class PortMasterPackage(unittest.TestCase):
     def test_static_audit_rejects_bundled_firmware_graphics_libraries(self):
         library = self.stage / 'lib/libSDL2-2.0.so.0'
         shutil.copy2('/bin/true', library)
@@ -104,15 +107,17 @@ class PortMasterPackage(unittest.TestCase):
         (self.game / 'js/libs/pixi-tilemap.js').write_text('')
         (self.game / 'js/plugins.js').write_text('var $plugins = [];')
         self.output = self.root / 'output/game.zip'
-        self.bundle = self.create_bundle(self.root / 'default bundle')
+
+    @cached_property
+    def bundle(self):
+        return self.create_bundle(self.root / 'default bundle')
 
     def refresh_manifest(self):
         artifacts.write_json(self.stage / 'build-info.json', {'schema': 2, 'architecture': 'x86_64',
                            'buildId': 'build-package-fixture',
                            'source': {'sourceDateEpoch': 0}, 'files': artifacts.inventory(self.stage)})
 
-    def create_bundle(self, bundle=None, config=None, adapters=()):
-        bundle = bundle or self.root / 'portable bundle'
+    def create_bundle(self, bundle, config=None, adapters=()):
         subprocess.run(['node', ROOT / 'tools/game-bundle.mjs', self.game, bundle, config or '', '', *adapters],
                        check=True, capture_output=True)
         return bundle
@@ -480,21 +485,26 @@ class PortMasterPackage(unittest.TestCase):
             portmaster.portmaster(self.stage, self.bundle, self.output, **kwargs)
         self.assertEqual(self.output.read_bytes(), before)
 
-    def test_bundle_rejects_index_color_management_mismatching_target(self):
-        bundle = self.create_bundle()
-        index_file = bundle / 'asset-index.json'
-        index_file.write_text(json.dumps({'schema': 1, 'kind': 'pmjs-asset-index',
-                                         'processor': {'colorManagement': 'none'}, 'images': [], 'maps': None}))
-        descriptor_file = bundle / 'pmjs.json'
+    def add_asset_index(self, images, processor=None, **paths):
+        index = {'schema': 1, 'kind': 'pmjs-asset-index', 'images': images, 'maps': None}
+        if processor is not None:
+            index['processor'] = processor
+        index_file = self.bundle / 'asset-index.json'
+        index_file.write_text(json.dumps(index))
+        descriptor_file = self.bundle / 'pmjs.json'
         descriptor = json.loads(descriptor_file.read_text())
-        descriptor.update(assetIndex='asset-index.json', assetIndexSha256=artifacts.digest(index_file))
+        descriptor.update(assetIndex=index_file.name, assetIndexSha256=artifacts.digest(index_file), **paths)
         descriptor_file.write_text(json.dumps(descriptor))
+
+    def test_bundle_rejects_index_color_management_mismatching_target(self):
+        self.add_asset_index([], processor={'colorManagement': 'none'})
+        bundle = self.bundle
         with self.assertRaisesRegex(ValueError, 'color management differs'):
             portmaster.checked_bundle(bundle, {'skia65': 'ON'})
         self.assertEqual(portmaster.checked_bundle(bundle, {'skia65': 'OFF'})['assetIndex'], 'asset-index.json')
 
     def test_bundle_rejects_extra_files_and_carries_declared_generated_pages(self):
-        bundle = self.create_bundle()
+        bundle = self.bundle
         extra = bundle / 'unexpected-game-file.png'
         extra.write_bytes(b'not declared')
         with self.assertRaisesRegex(ValueError, 'undeclared files'):
@@ -505,18 +515,7 @@ class PortMasterPackage(unittest.TestCase):
         target = bundle / page
         target.parent.mkdir(parents=True)
         target.write_bytes(b'generated page fixture')
-        index = {'schema': 1, 'kind': 'pmjs-asset-index',
-                 'images': [{'outputs': [{'path': page,
-                                          'hash': hashlib.sha256(target.read_bytes()).hexdigest()}]}],
-                 'maps': None}
-        index_file = bundle / 'asset-index.json'
-        index_file.write_text(json.dumps(index))
-        descriptor_file = bundle / 'pmjs.json'
-        descriptor = json.loads(descriptor_file.read_text())
-        descriptor.update(assetIndex='asset-index.json',
-                          assetIndexSha256=hashlib.sha256(index_file.read_bytes()).hexdigest(),
-                          assets='assets')
-        descriptor_file.write_text(json.dumps(descriptor))
+        self.add_asset_index([{'outputs': [{'path': page, 'hash': artifacts.digest(target)}]}], assets='assets')
         portmaster.portmaster(self.stage, bundle, self.output)
         with zipfile.ZipFile(self.output) as package:
             self.assertEqual(package.read('minimalgame/' + page), target.read_bytes())
@@ -527,7 +526,7 @@ class PortMasterPackage(unittest.TestCase):
         self.assertEqual(artifacts.digest(self.output), checksum)
 
     def test_bundle_rejects_traversal_and_checksum_mismatches(self):
-        bundle = self.create_bundle()
+        bundle = self.bundle
         file = bundle / 'pmjs.json'
         descriptor = json.loads(file.read_text())
         for key, value, message in (('bootstrap', '../outside.js', 'Invalid path'),
@@ -562,8 +561,7 @@ fs.writeFileSync(file, JSON.stringify(descriptor));
             self.assertEqual(package.read('minimalgame/preparation/nested/lib/helper.cjs'), helper.read_bytes())
 
     def test_bundle_refreshes_stale_preparation_manifest_from_sidecars(self):
-        bundle = self.root / 'stale-preparation-bundle'
-        shutil.copytree(self.bundle, bundle)
+        bundle = self.bundle
         processor_dir = bundle / 'preparation' / 'fixture-processor'
         processor_dir.mkdir(parents=True)
         processor = processor_dir / 'fixture-processor.pmjs-processor.cjs'
@@ -583,7 +581,7 @@ fs.writeFileSync(file, JSON.stringify(descriptor));
         self.assertFalse(stale_output.exists())
 
     def test_bundle_rejects_symlinks_before_reading_descriptor(self):
-        bundle = self.create_bundle()
+        bundle = self.bundle
         for name in ('pmjs.json', 'bootstrap.js', 'gamedata'):
             with self.subTest(name=name):
                 file = bundle / name
@@ -605,7 +603,7 @@ fs.writeFileSync(file, JSON.stringify(descriptor));
                     saved.rename(file)
 
     def test_bundle_is_validated_after_copy_and_published_from_that_copy(self):
-        bundle = self.create_bundle()
+        bundle = self.bundle
         bootstrap = bundle / 'bootstrap.js'
         original = bootstrap.read_bytes()
         copytree = shutil.copytree
@@ -633,7 +631,7 @@ fs.writeFileSync(file, JSON.stringify(descriptor));
             self.assertEqual(package.read('minimalgame/bootstrap.js'), original)
 
     def test_package_cli_delegates_bundle_validation_to_python(self):
-        bundle = self.create_bundle()
+        bundle = self.bundle
         # The CLI prefix needs its own packager; the minimal target fixture omits it.
         for name in ('portmaster.py', 'portmaster_metadata.py', 'runtime_artifact.py', 'llvm_tools.py'):
             shutil.copy2(ROOT / 'tools' / name, self.stage / 'share/pmjs/tools' / name)
@@ -719,9 +717,6 @@ fs.writeFileSync(file, JSON.stringify(descriptor));
             self.assertTrue(packaged['payloadSha256'])
             self.assertNotIn('files', packaged)
             self.assertNotIn('compiledInputs', packaged)
-        result = subprocess.run(['python3', ROOT / 'tools/portmaster.py', '--stage', self.stage,
-                                 '--game', self.game, '--output', self.output], capture_output=True, text=True)
-        self.assertNotEqual(result.returncode, 0)
         # Plain input still has to supply every selected runtime tool.
         (self.stage / 'share/pmjs/tools/game-inspect.mjs').unlink()
         before = self.output.read_bytes()

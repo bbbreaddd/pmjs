@@ -1,5 +1,7 @@
 'use strict';
 
+const { scenePacket } = require('./helpers/scene-packet.cjs');
+
 process.env.PMJS_GRAPHICS_DIAGNOSTICS = '1';
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -62,12 +64,7 @@ test('block sprites share GPU storage across frames, effects and retained owners
       return { metadata: [1, 0xffffffff, image.handle, tint, options.blend || 0, flags, 0], values };
     }
     function submit(entries) {
-      const metadata = new Uint32Array(entries.length * schema.metadataStride);
-      const values = new Float32Array(entries.length * schema.valueStride);
-      entries.forEach((entry, index) => {
-        metadata.set(entry.metadata, index * schema.metadataStride);
-        values.set(entry.values, index * schema.valueStride);
-      });
+      const { metadata, values } = scenePacket(native.scene.schema, entries);
       native.beginFrame();
       native.scene.submit(schema.version, metadata, values, entries.length);
     }
