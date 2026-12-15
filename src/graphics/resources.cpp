@@ -653,7 +653,7 @@ struct ImageStore::PreparedBacking {
     bool indexedFormat = false;
     std::shared_ptr<SharedPreparedPage> shared;
     std::shared_ptr<SharedTexture> sharedTexture, sharedPremultipliedTexture;
-    std::uint32_t texture = 0, premultipliedTexture = 0, compactTexture = 0;
+    std::uint32_t texture = 0, premultipliedTexture = 0;
     ImageChannelStorage storage{0};
     std::shared_ptr<PaletteBacking> palette;
     std::vector<std::shared_ptr<PaletteBacking>> retiredPalettes;
@@ -690,9 +690,6 @@ struct ImageStore::PreparedBacking {
   };
   std::vector<ColorFrame> colors;
   std::size_t gpuBytes = 0;
-  std::optional<bool> compactEligible;
-  bool compactRealizationFailed = false;
-  std::array<std::uint32_t, 4> compactTables{};
   struct BlockTextures {
     std::uint32_t atlas = 0, table = 0;
     int channels = 0;
@@ -742,15 +739,6 @@ struct ImageStore::PreparedBacking {
       glDeleteTextures(1, &textures.table);
       textures = {};
     }
-  }
-
-  void clearCompactTextures() {
-    for (auto& page : pages) if (page.compactTexture) {
-      glDeleteTextures(1, &page.compactTexture);
-      page.compactTexture = 0;
-    }
-    glDeleteTextures(static_cast<GLsizei>(compactTables.size()), compactTables.data());
-    compactTables = {};
   }
 };
 
@@ -839,7 +827,6 @@ ImageStore::~ImageStore() {
       clearRetiredTextures(slot);
       if (slot.prepared) {
         slot.prepared->clearBlockTextures();
-        slot.prepared->clearCompactTextures();
         for (auto& page : slot.prepared->pages) {
           if (!page.sharedPremultipliedTexture && page.premultipliedTexture && page.premultipliedTexture != page.texture) glDeleteTextures(1, &page.premultipliedTexture);
           if (!page.sharedTexture && page.texture) glDeleteTextures(1, &page.texture);
@@ -2352,10 +2339,9 @@ void ImageStore::clearPrepared(Slot& slot) {
   if (slot.tiles) ++textureEpoch_;
   slot.tiles.reset();
   if (!slot.prepared) return;
-  if (slot.prepared->compactTables[0] || std::any_of(slot.prepared->blockTextures.begin(),
+  if (std::any_of(slot.prepared->blockTextures.begin(),
       slot.prepared->blockTextures.end(), [](const auto& textures) { return textures.atlas || textures.table; })) ++textureEpoch_;
   slot.prepared->clearBlockTextures();
-  slot.prepared->clearCompactTextures();
   for (auto& page : slot.prepared->pages) {
     if (!page.sharedPremultipliedTexture && page.premultipliedTexture && page.premultipliedTexture != page.texture) glDeleteTextures(1, &page.premultipliedTexture);
     if (!page.sharedTexture && page.texture) glDeleteTextures(1, &page.texture);
@@ -3904,12 +3890,6 @@ std::optional<BlockImageRegion> ImageStore::resolveBlockRegion(ImageHandle handl
     {8, logical->width, logical->height}, {(logical->width + 7) / 8, (logical->height + 7) / 8},
     logical->width, logical->height, premultiplied && !slot.premultiplied ? 2 : 1};
 }
-
-std::optional<CompactImageRegion> ImageStore::resolveCompactRegion(ImageHandle,
-    float, float, float, float) {
-  return std::nullopt;
-}
-
 
 bool ImageStore::materialize(Slot& slot, bool premultiplied) {
   auto& texture = premultiplied && !slot.premultiplied ? slot.premultipliedTexture : slot.texture;

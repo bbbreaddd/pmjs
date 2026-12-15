@@ -1324,43 +1324,6 @@ constexpr const char* multiTextureSpriteFragmentSource = R"(#version 300 es
       (texturePremultiplied ? vertexColor.a : outputColor.a);
   }
 )";
-constexpr const char* compactSpriteFragmentSource = R"(#version 300 es
-  precision mediump float;
-  uniform highp sampler2D image, indexX, indexY, phaseX, phaseY;
-  uniform bool pixiSpritePacking, texturePremultiplied;
-  uniform highp vec2 logicalSize, atlasSize, atlasOffset;
-  uniform highp vec4 contentBounds, fillColor;
-  in highp vec2 vertexUv;
-  in highp vec4 vertexColor;
-  out highp vec4 outputColor;
-  highp float indexAt(highp sampler2D table, highp vec2 uv) {
-    highp vec2 bytes = round(texture(table, uv).rg * 255.0);
-    return bytes.x + 256.0 * bytes.y;
-  }
-  highp vec2 decodePhase(highp float n, highp vec2 basis) {
-    highp float parity = mod(n, 2.0), block = mod(floor(n / 2.0), 2.0);
-    highp float delta = parity == 0.0 ? basis.x : 1.0 - basis.x;
-    bool left = parity == 0.0 ? basis.y != block : basis.y == block;
-    return left ? vec2(n - 1.0, 1.0 - delta) : vec2(n, delta);
-  }
-  void main() {
-    highp vec4 sampleColor = fillColor;
-#ifndef PMJS_COMPACT_FILL
-    highp vec2 x = decodePhase(indexAt(indexX, vec2(vertexUv.x, 0.5)),
-      texture(phaseX, vec2(vertexUv.x, 0.5)).rg);
-    highp vec2 y = decodePhase(indexAt(indexY, vec2(0.5, vertexUv.y)),
-      texture(phaseY, vec2(0.5, vertexUv.y)).rg);
-    highp vec2 pixel = vec2(x.x, y.x);
-    highp vec2 phase = roundEven(vec2(x.y, y.y) * 256.0) / 256.0;
-    bool outside = any(lessThan(pixel + vec2(1.0), contentBounds.xy)) ||
-      any(greaterThanEqual(pixel, contentBounds.zw));
-    if (!outside) sampleColor = texture(image, (pixel + atlasOffset + phase + vec2(0.5)) / atlasSize);
-#endif
-    outputColor = sampleColor * vertexColor;
-    outputColor.rgb *= pixiSpritePacking ? (texturePremultiplied ? 1.0 : sampleColor.a) :
-      (texturePremultiplied ? vertexColor.a : outputColor.a);
-  }
-)";
 constexpr const char* generatedTextureFragmentSource = R"(#version 300 es
   precision highp float;
   uniform highp sampler2D image;

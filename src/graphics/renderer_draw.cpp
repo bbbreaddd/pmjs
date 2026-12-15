@@ -688,9 +688,7 @@ void Renderer::renderScene() {
     std::array<float, 4> derivedUvTransform{};
     std::array<float, 4> derivedSampleBounds{};
     std::array<float, 2> derivedAtlasOffset{};
-    std::optional<CompactImageRegion> compact{};
     std::optional<BlockImageRegion> block{};
-    std::array<float, 4> compactBounds{};
     std::uint32_t paletteTable = 0, paletteBlocks = 0, paletteResidual = 0;
   };
   std::vector<DrawOperation> operations;
@@ -947,22 +945,7 @@ void Renderer::renderScene() {
     const std::uint32_t paletteTable = palette ? palette->table : derived ? derived->paletteTable : 0U;
     const std::uint32_t paletteBlocks = palette ? palette->blocks : derived ? derived->paletteBlocks : 0U,
       paletteResidual = palette ? palette->residual : derived ? derived->paletteResidual : 0U;
-    const bool compactEligible = logicalInfo && !palette && !block && !derived && !command.nearest &&
-      command.primitive == RenderCommand::Primitive::sprite &&
-      command.source[2] > 0 && localWidth > 0 && localHeight > 0 &&
-      !command.repeat && !command.mipmap && !command.clampedTilingSampling &&
-      !command.appliesColorMatrix && !appliesSpriteColor &&
-      !command.appliesMeshPostTintOverlay && !standaloneBitmapRegion &&
-      command.blur <= 0 && command.maskImage == 0 && command.textureRotation == 0 &&
-      inlineMatrix == nullptr &&
-      sceneProjection_ == std::array<float, 6>{1, 0, 0, 1, 0, 0} &&
-      viewportMapping == std::array<float, 4>{1, 1, 0, 0} &&
-      p1[0] > p0[0] && p3[1] > p0[1] && p1[1] == p0[1] && p3[0] == p0[0] &&
-      p2[0] == p1[0] && p2[1] == p3[1];
-    const auto compact = compactEligible ? images_.resolveCompactRegion(command.image,
-      command.source[0], command.source[1], command.source[2], command.source[3]) :
-      std::optional<CompactImageRegion>{};
-    if (!palette && !block && !derived && !compact && images_.hasPreparedBacking(command.image)) {
+    if (!palette && !block && !derived && images_.hasPreparedBacking(command.image)) {
       const char* reason = derivedEligible ? "unsupported-crop" :
         command.primitive != RenderCommand::Primitive::sprite ? "non-sprite" :
         command.mipmap ? "mipmaps" : command.repeat ? "repetition" :
@@ -976,7 +959,6 @@ void Renderer::renderScene() {
       images_.notePreparedFallback(command.image, reason);
     }
     const auto info = palette ? std::optional<ImageInfo>{palette->image} : block ? std::optional<ImageInfo>{block->image} :
-      compact ? std::optional<ImageInfo>{compact->image} :
       derived ? std::optional<ImageInfo>{derived->image} :
       command.image == 0 ? std::optional<ImageInfo>{} :
       (command.atlasTilingSampling || (command.pixiSpritePacking && !command.premultipliedSpriteTexture) ?
@@ -994,9 +976,9 @@ void Renderer::renderScene() {
         !standaloneBitmapRegion && !command.appliesMeshPostTintOverlay) {
       continue;
     }
-    const float textureWidth = privateColorFrame ? derived->image.width : (block || derived || compact) && logicalInfo ? static_cast<float>(logicalInfo->width) :
+    const float textureWidth = privateColorFrame ? derived->image.width : (block || derived) && logicalInfo ? static_cast<float>(logicalInfo->width) :
       info ? static_cast<float>(info->width) : 1.0F;
-    const float textureHeight = privateColorFrame ? derived->image.height : (block || derived || compact) && logicalInfo ? static_cast<float>(logicalInfo->height) :
+    const float textureHeight = privateColorFrame ? derived->image.height : (block || derived) && logicalInfo ? static_cast<float>(logicalInfo->height) :
       info ? static_cast<float>(info->height) : 1.0F;
     std::array<float, 4> derivedUvTransform{}, derivedSampleBounds{};
     std::array<float, 2> derivedAtlasOffset{};
@@ -1091,11 +1073,11 @@ void Renderer::renderScene() {
         !command.atlasTilingSampling && !command.maskImage && command.blur <= 0 &&
         !appliesSpriteColor && !command.appliesColorMatrix &&
         !command.appliesMeshPostTintOverlay && !standaloneBitmapRegion &&
-        !inlineMatrix && !paletteTable && !derivedImage && !block && !compact;
+        !inlineMatrix && !paletteTable && !derivedImage && !block;
     if (diagnostics_ && command.primitive == RenderCommand::Primitive::sprite) {
       if (multiTextureSprite) {
         if (derived) ++stats_.spriteBatchPreparedAccepted;
-      } else if (paletteTable || derivedImage || block || compact) ++stats_.spriteBatchPreparedExcluded;
+      } else if (paletteTable || derivedImage || block) ++stats_.spriteBatchPreparedExcluded;
       else if (appliesSpriteColor || command.appliesColorMatrix || command.appliesMeshPostTintOverlay ||
           inlineMatrix || command.maskImage || command.blur > 0) ++stats_.spriteBatchEffectExcluded;
       else ++stats_.spriteBatchSamplingExcluded;
@@ -1124,7 +1106,7 @@ void Renderer::renderScene() {
     const bool operationStateMatches = multiTextureStateMatches || (!operations.empty() &&
         operations.back().paletteTable == paletteTable &&
         operations.back().paletteBlocks == paletteBlocks && operations.back().paletteResidual == paletteResidual &&
-        !block && !operations.back().block && !compact && !operations.back().compact &&
+        !block && !operations.back().block &&
         operations.back().tileLayer == 0 &&
         operations.back().derivedImage == derivedImage &&
         operations.back().derivedUvTransform == derivedUvTransform &&
@@ -1215,18 +1197,6 @@ void Renderer::renderScene() {
       operations.back().block = block;
       operations.back().paletteTable = paletteTable;
       operations.back().paletteBlocks = paletteBlocks; operations.back().paletteResidual = paletteResidual;
-      if (compact) {
-        operations.back().compact = compact;
-        const auto& bounds = compact->contentBounds;
-        const float sx = (p1[0] - p0[0]) / command.source[2];
-        const float sy = (p3[1] - p0[1]) / command.source[3];
-        operations.back().compactBounds = {
-          p0[0] + (bounds[0] - 2 - command.source[0]) * sx,
-          p0[1] + (bounds[1] - 2 - command.source[1]) * sy,
-          p0[0] + (bounds[2] + 2 - command.source[0]) * sx,
-          p0[1] + (bounds[3] + 2 - command.source[1]) * sy};
-      }
-
     } else {
       operations.back().count += 6;
     }
@@ -2281,68 +2251,6 @@ void Renderer::renderScene() {
       static_cast<float>(sx * transform[2]), static_cast<float>(sy * transform[3]), 0,
       static_cast<float>(-1 - rasterFrame[0] * sx + transform[4] * sx),
       static_cast<float>(-ySign - rasterFrame[1] * sy + transform[5] * sy), 1};
-    if (operation.compact) {
-      ensurePixiPrograms();
-      const auto& region = *operation.compact;
-      glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, operation.texture);
-      const std::array<std::uint32_t, 4> tables{region.indexX, region.indexY, region.phaseX, region.phaseY};
-      for (std::size_t i = 0; i < tables.size(); ++i) {
-        glActiveTexture(GL_TEXTURE2 + i); glBindTexture(GL_TEXTURE_2D, tables[i]);
-      }
-      glActiveTexture(GL_TEXTURE0);
-      const int targetWidth = static_cast<int>(rasterFrame[2] * rasterResolution);
-      const int targetHeight = static_cast<int>(rasterFrame[3] * rasterResolution);
-      std::array<GLint, 4> previousClip{0, 0, targetWidth, targetHeight};
-      if (scissorActive) glGetIntegerv(GL_SCISSOR_BOX, previousClip.data());
-      const int left = std::max(0, previousClip[0]), bottom = std::max(0, previousClip[1]);
-      const int right = std::min(targetWidth, previousClip[0] + previousClip[2]);
-      const int top = std::min(targetHeight, previousClip[1] + previousClip[3]);
-      const auto& bounds = operation.compactBounds;
-      const float lowY = targetYDown ? bounds[1] - rasterFrame[1] : rasterFrame[1] + rasterFrame[3] - bounds[3];
-      const float highY = targetYDown ? bounds[3] - rasterFrame[1] : rasterFrame[1] + rasterFrame[3] - bounds[1];
-      const auto lower = [](float value, int low, int high) {
-        return static_cast<int>(std::floor(std::clamp(value, float(low), float(high))));
-      };
-      const auto upper = [](float value, int low, int high) {
-        return static_cast<int>(std::ceil(std::clamp(value, float(low), float(high))));
-      };
-      const int x0 = lower((bounds[0] - rasterFrame[0]) * rasterResolution, left, std::max(left, right));
-      const int x1 = upper((bounds[2] - rasterFrame[0]) * rasterResolution, left, std::max(left, right));
-      const int y0 = lower(lowY * rasterResolution, bottom, std::max(bottom, top));
-      const int y1 = upper(highY * rasterResolution, bottom, std::max(bottom, top));
-      const auto setup = [&](const CompactSpriteProgram& program) {
-        glUseProgram(program.program); glBindVertexArray(vertexArray_);
-        projectTarget(program.program);
-        glUniformMatrix3fv(program.projection, 1, GL_FALSE, projection.data());
-        glUniform1i(program.targetYDown, targetYDown);
-        glUniform1i(program.vertices, operation.spriteWorldVertices);
-        glUniform1i(program.packing, operation.pixiSpritePacking);
-        glUniform1i(program.premultiplied, operation.premultipliedSpriteTexture);
-        glUniform2f(program.logicalSize, region.logicalWidth, region.logicalHeight);
-        glUniform2f(program.atlasSize, region.image.width, region.image.height);
-        glUniform2fv(program.atlasOffset, 1, region.atlasOffset.data());
-        glUniform4fv(program.contentBounds, 1, region.contentBounds.data());
-        glUniform4fv(program.fill, 1, region.fill.data());
-      };
-      glEnable(GL_SCISSOR_TEST);
-      std::size_t draws = 0;
-      const auto strip = [&](int l, int b, int r, int t) {
-        if (l >= r || b >= t) return;
-        glScissor(l, b, r - l, t - b);
-        glDrawArrays(GL_TRIANGLES, operation.first, operation.count); ++draws;
-      };
-      // The original quad and UVs stay intact; disjoint scissors preserve opacity.
-      setup(compactFill_);
-      strip(left, bottom, x0, top); strip(x1, bottom, right, top);
-      strip(x0, bottom, x1, y0); strip(x0, y1, x1, top);
-      setup(compactSprite_); strip(x0, y0, x1, y1);
-      if (scissorActive) glScissor(previousClip[0], previousClip[1], previousClip[2], previousClip[3]);
-      else glDisable(GL_SCISSOR_TEST);
-      activeProgram = compactSprite_.program;
-      if (diagnostics_) { stats_.drawCalls += draws; stats_.spriteDrawCalls += draws; stats_.baseSpriteDrawCalls += draws; }
-      continue;
-    }
-
     const bool unfilteredSprite = operation.blur <= 0 && operation.maskImage == 0 &&
       !operation.appliesSpriteColor && !operation.standaloneBitmapRegion &&
       operation.inlineMatrix == nullptr;

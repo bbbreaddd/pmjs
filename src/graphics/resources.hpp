@@ -130,14 +130,6 @@ struct PaletteImageRegion {
   std::uint32_t table = 0, blocks = 0, residual = 0;
 };
 
-struct CompactImageRegion {
-  ImageInfo image;
-  std::array<float, 4> contentBounds{}, fill{};
-  std::array<float, 2> atlasOffset{};
-  int logicalWidth = 0, logicalHeight = 0;
-  std::uint32_t indexX = 0, indexY = 0, phaseX = 0, phaseY = 0;
-};
-
 struct BlockImageRegion {
   ImageInfo image;
   std::uint32_t table = 0;
@@ -307,8 +299,6 @@ class ImageStore {
   void setPalettizationEnabled(bool enabled) { palettizationEnabled_ = enabled; }
   void setCompactSamplingEnabled(bool enabled) { compactSamplingEnabled_ = enabled; }
   void setPreparedCropUploadsEnabled(bool enabled) { preparedCropUploadsEnabled_ = enabled; }
-  std::uint64_t compactUploadFailures() const { return compactUploadFailures_; }
-  std::uint64_t compactTextureUploads() const { return compactTextureUploads_; }
   std::uint64_t preparedCropUploads() const { return preparedCropUploads_; }
   std::uint64_t preparedCropUploadBytes() const { return preparedCropUploadBytes_; }
   std::uint64_t blockTextureUploads() const { return blockTextureUploads_; }
@@ -334,8 +324,6 @@ class ImageStore {
   std::size_t preparedPageTextureBytes() const;
   std::uint64_t renderReadbacks() const { return renderReadbacks_; }
   std::uint64_t paletteReadbacks() const { return paletteReadbacks_; }
-  std::optional<CompactImageRegion> resolveCompactRegion(
-      ImageHandle handle, float x, float y, float width, float height);
   std::optional<ImagePixels> readPixelsRegion(ImageHandle handle,
                                             int x, int y, int width, int height) const;
   std::optional<ImageInfo> acquireCached(const ImageFileSource& source, const std::string& tileSet = {});
@@ -472,7 +460,6 @@ class ImageStore {
   std::size_t preparedPageSplitThresholdBytes_ = defaultPreparedPageSplitThresholdBytes;
   bool palettizationEnabled_ = false;
   bool compactSamplingEnabled_ = true, preparedCropUploadsEnabled_ = true;
-  std::uint64_t compactUploadFailures_ = 0, compactTextureUploads_ = 0;
   std::uint64_t preparedCropUploads_ = 0, preparedCropUploadBytes_ = 0;
   std::uint64_t blockTextureUploads_ = 0, blockUploadFailures_ = 0, blockRegions_ = 0;
   std::uint64_t preparedFrameClock_ = 0;

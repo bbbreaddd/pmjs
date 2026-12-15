@@ -9,7 +9,7 @@ const { png } = require('./helpers/png.cjs');
 const { temporaryDirectory } = require('./helpers/temp.cjs');
 const native = require(path.resolve(process.argv[2]));
 
-test('compact prepared sprites match full textures through filters, fades and clips', async context => {
+test('compact-eligible prepared sprites match full textures through filters, fades and clips', async context => {
   const root = temporaryDirectory('pmjs-compact-sprite-');
   const multiRow = process.argv.includes('--multi-row');
   const columns = multiRow ? 4 : 5, rows = multiRow ? 5 : 1;
@@ -33,11 +33,11 @@ test('compact prepared sprites match full textures through filters, fades and cl
     const descriptor = await native.assets.processImage('source.png', directory,
       { grid: [columns, rows], crop: [0, 0, cellWidth, cellHeight], backdrop: [0, 0, 0, 255] });
     assert.ok(descriptor, 'fixture must retain prepared image storage');
-    assert.equal(descriptor.compactEligible, true, 'preparation certifies compact sampling');
+    assert.equal(descriptor.compactEligible, true, 'fixture must exercise compact-eligible input');
     if (process.argv.includes('--legacy-index')) delete descriptor.compactEligible;
     native.assets.installPrepared([{ source: 'source.png', directory, descriptor,
       sourceIdentity: native.assets.sourceIdentity('source.png') }]);
-    const compact = await native.images.loadAsync('source.png');
+    const prepared = await native.images.loadAsync('source.png');
     const fragment = 'varying vec2 vTextureCoord; uniform sampler2D uSampler; void main(){vec4 c=texture2D(uSampler,vTextureCoord);gl_FragColor=vec4(c.rgb*vec3(0.75,0.9,0.6),c.a);}';
     const vertex = 'attribute vec2 aVertexPosition; attribute vec2 aTextureCoord; uniform mat3 projectionMatrix; varying vec2 vTextureCoord; void main(){gl_Position=vec4((projectionMatrix*vec3(aVertexPosition,1.0)).xy,0,1);vTextureCoord=aTextureCoord;}';
     const program = native.render.createFilterProgram(fragment, vertex);
@@ -71,7 +71,7 @@ test('compact prepared sprites match full textures through filters, fades and cl
     for (const floatUv of multiRow ? [false, true] : [false]) {
       for (const filtered of [false, true]) for (const cell of cells) {
         for (const alpha of [0.37, 1]) for (const blend of [0, 1, 2, 3]) {
-          assert.deepEqual(render(compact, cell, alpha, blend, filtered, 1, false, floatUv),
+          assert.deepEqual(render(prepared, cell, alpha, blend, filtered, 1, false, floatUv),
             render(original, cell, alpha, blend, filtered, 1, false, floatUv),
             `filter=${filtered} cell=${cell} alpha=${alpha} blend=${blend} floatUv=${floatUv}`);
           comparisons++;
@@ -79,18 +79,18 @@ test('compact prepared sprites match full textures through filters, fades and cl
       }
       const posedCell = multiRow ? 19 : 2;
       for (const filtered of [false, true]) for (const scale of [0.98, 1.31]) for (const clip of [false, true]) {
-        assert.deepEqual(render(compact, posedCell, 0.63, 0, filtered, scale, clip, floatUv),
+        assert.deepEqual(render(prepared, posedCell, 0.63, 0, filtered, scale, clip, floatUv),
           render(original, posedCell, 0.63, 0, filtered, scale, clip, floatUv), `filter=${filtered} scale=${scale} clip=${clip}`);
         comparisons++;
       }
     }
     const memory = native.images.memory(100);
-    const owner = memory.largest.find(entry => entry.handle === compact.handle);
+    const owner = memory.largest.find(entry => entry.handle === prepared.handle);
     assert.ok(owner, 'prepared sprite owner must remain observable');
     assert.equal(owner.palette, false);
     assert.equal(memory.sourceTextureBuilds, 0);
-    context.diagnostic(JSON.stringify({ comparisons, compact: owner }));
-    native.images.release(compact.handle);
+    context.diagnostic(JSON.stringify({ comparisons, prepared: owner }));
+    native.images.release(prepared.handle);
     native.images.release(original.handle);
   } finally {
     native.runtime.quit();

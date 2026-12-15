@@ -574,14 +574,6 @@ class Renderer {
     int displacementImage = -1, bounds = -1, scale = -1;
   } displacement_;
   std::uint32_t simpleProgram_ = 0;
-  struct CompactSpriteProgram {
-    std::uint32_t program = 0;
-    int projection = -1, targetYDown = -1, vertices = -1;
-    int packing = -1, premultiplied = -1;
-    int logicalSize = -1, atlasSize = -1, atlasOffset = -1;
-    int contentBounds = -1, fill = -1;
-  };
-  CompactSpriteProgram compactSprite_, compactFill_;
   struct MultiTextureSpriteProgram {
     std::uint32_t program = 0;
     int projection = -1, targetYDown = -1, vertices = -1;

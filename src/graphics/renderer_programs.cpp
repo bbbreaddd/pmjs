@@ -427,7 +427,6 @@ void Renderer::createPixiPrograms(const std::string& precision) {
   GLuint displacement = 0;
   GLuint simple = 0;
   GLuint multiTextureSprite = 0;
-  GLuint compact = 0, compactFill = 0;
   GLuint tile = 0, fourTile = 0;
   GLuint nearestTile = 0, nearestFourTile = 0;
   GLuint meshOverlay = 0;
@@ -443,10 +442,6 @@ void Renderer::createPixiPrograms(const std::string& precision) {
     simple = linkPixiProgram(vertexSource, simpleFragmentSource);
     multiTextureSprite = linkPixiProgram(vertexSource,
       multiTextureSpriteFragmentSource);
-    compact = linkPixiProgram(vertexSource, compactSpriteFragmentSource);
-    std::string fillSource(compactSpriteFragmentSource);
-    fillSource.insert(fillSource.find('\n') + 1, "#define PMJS_COMPACT_FILL\n");
-    compactFill = linkPixiProgram(vertexSource, fillSource.c_str());
     tile = linkPixiProgram(tileVertexSource, tileFragmentSource);
     if (fourTileTextures_) {
       std::string vertex(tileVertexSource), fragment(tileFragmentSource);
@@ -483,8 +478,6 @@ void Renderer::createPixiPrograms(const std::string& precision) {
     if (displacement) glDeleteProgram(displacement);
     if (simple) glDeleteProgram(simple);
     if (multiTextureSprite) glDeleteProgram(multiTextureSprite);
-    if (compact) glDeleteProgram(compact);
-    if (compactFill) glDeleteProgram(compactFill);
     if (tile) glDeleteProgram(tile);
     if (fourTile) glDeleteProgram(fourTile);
     if (nearestTile) glDeleteProgram(nearestTile);
@@ -497,8 +490,6 @@ void Renderer::createPixiPrograms(const std::string& precision) {
   if (displacement_.program) glDeleteProgram(displacement_.program);
   if (simpleProgram_) glDeleteProgram(simpleProgram_);
   if (multiTextureSprite_.program) glDeleteProgram(multiTextureSprite_.program);
-  if (compactSprite_.program) glDeleteProgram(compactSprite_.program);
-  if (compactFill_.program) glDeleteProgram(compactFill_.program);
   if (tileProgram_) glDeleteProgram(tileProgram_);
   if (fourTileProgram_) glDeleteProgram(fourTileProgram_);
   if (nearestTileProgram_) glDeleteProgram(nearestTileProgram_);
@@ -533,28 +524,6 @@ void Renderer::createPixiPrograms(const std::string& precision) {
     multiTextureSprite_.images[slot] = glGetUniformLocation(multiTextureSprite, name.c_str());
     glUniform1i(multiTextureSprite_.images[slot], static_cast<GLint>(slot));
   }
-  const auto compactUniforms = [](GLuint program) {
-    CompactSpriteProgram result;
-    result.program = program;
-    result.projection = glGetUniformLocation(program, "spriteProjection");
-    result.targetYDown = glGetUniformLocation(program, "targetYDown");
-    result.vertices = glGetUniformLocation(program, "spriteWorldVertices");
-    result.packing = glGetUniformLocation(program, "pixiSpritePacking");
-    result.premultiplied = glGetUniformLocation(program, "texturePremultiplied");
-    result.logicalSize = glGetUniformLocation(program, "logicalSize");
-    result.atlasSize = glGetUniformLocation(program, "atlasSize");
-    result.atlasOffset = glGetUniformLocation(program, "atlasOffset");
-    result.contentBounds = glGetUniformLocation(program, "contentBounds");
-    result.fill = glGetUniformLocation(program, "fillColor");
-    glUseProgram(program);
-    glUniform1i(glGetUniformLocation(program, "image"), 0);
-    for (const auto& [name, unit] : std::array<std::pair<const char*, int>, 4>{
-        {{"indexX", 2}, {"indexY", 3}, {"phaseX", 4}, {"phaseY", 5}}})
-      glUniform1i(glGetUniformLocation(program, name), unit);
-    return result;
-  };
-  compactSprite_ = compactUniforms(compact);
-  compactFill_ = compactUniforms(compactFill);
   filterTargetYDownUniform_ = glGetUniformLocation(program_, "targetYDown");
   filterImageYDownUniform_ = glGetUniformLocation(program_, "imageYDown");
   simpleTargetYDownUniform_ = glGetUniformLocation(simpleProgram_, "targetYDown");
@@ -869,8 +838,6 @@ void Renderer::releaseResources(bool constructorFailure) {
   if (displacement_.program) glDeleteProgram(displacement_.program);
   if (simpleProgram_) glDeleteProgram(simpleProgram_);
   if (multiTextureSprite_.program) glDeleteProgram(multiTextureSprite_.program);
-  if (compactSprite_.program) glDeleteProgram(compactSprite_.program);
-  if (compactFill_.program) glDeleteProgram(compactFill_.program);
   if (generatedTextureProgram_) glDeleteProgram(generatedTextureProgram_);
   if (presentationProgram_) glDeleteProgram(presentationProgram_);
   if (spriteEffect_.program) glDeleteProgram(spriteEffect_.program);

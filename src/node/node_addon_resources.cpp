@@ -599,8 +599,6 @@ napi_value imageMemory(napi_env env, napi_callback_info info) try {
   setProperty(result, "preparedPageTextureBytes", number(env, images.preparedPageTextureBytes()));
   setProperty(result, "renderReadbacks", number(env, images.renderReadbacks()));
   setProperty(result, "paletteReadbacks", number(env, images.paletteReadbacks()));
-  setProperty(result, "compactUploadFailures", number(env, images.compactUploadFailures()));
-  setProperty(result, "compactTextureUploads", number(env, images.compactTextureUploads()));
   setProperty(result, "preparedCropUploads", number(env, images.preparedCropUploads()));
   setProperty(result, "preparedCropUploadBytes", number(env, images.preparedCropUploadBytes()));
   setProperty(result, "blockTextureUploads", number(env, images.blockTextureUploads()));
