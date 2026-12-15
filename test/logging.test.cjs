@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const path = require('node:path');
 const test = require('node:test');
-const { installConsoleLogging } = require('../runner/logging.cjs');
+const { installConsoleLogging } = require('../runner/diagnostics/logging.cjs');
 
 const prefix = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z (INFO|WARN|ERROR) /;
 

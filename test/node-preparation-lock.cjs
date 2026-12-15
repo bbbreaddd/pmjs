@@ -6,7 +6,7 @@ const path = require('node:path');
 const { fork } = require('node:child_process');
 const { once } = require('node:events');
 const { temporaryDirectory } = require('./helpers/temp.cjs');
-const { acquireLock } = require('../runner/preparation-lifetime.cjs');
+const { acquireLock } = require('../runner/preparation/lifetime.cjs');
 const addon = path.resolve(process.argv[2]);
 const { assets } = require(addon);
 

@@ -2,7 +2,7 @@
 'use strict';
 
 const fs = require('node:fs');
-const { assetIndexArtifacts } = require('../runner/asset-index.cjs');
+const { assetIndexArtifacts } = require('../runner/preparation/portable-index.cjs');
 
 try {
   if (process.argv.length !== 3) throw new Error('usage: verify-asset-index.cjs INDEX.json');

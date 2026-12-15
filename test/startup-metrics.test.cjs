@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { measureLauncherCheck } = require('../runner/startup-metrics.cjs');
+const { measureLauncherCheck } = require('../runner/diagnostics/startup-metrics.cjs');
 
 test('launcher verification log labels its check and pass with compact hash counts', () => {
   const lines = [];

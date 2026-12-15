@@ -7,7 +7,7 @@ const crypto = require('node:crypto');
 const os = require('node:os');
 const { performance } = require('node:perf_hooks');
 const { setTimeout } = require('node:timers/promises');
-const { writeJson } = require('./preparation-files.cjs');
+const { writeJson } = require('./files.cjs');
 const HASH = /^[a-f0-9]{64}(?:-[a-f0-9]{12})?$/;
 
 async function readJson(file) {

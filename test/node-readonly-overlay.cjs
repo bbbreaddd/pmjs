@@ -4,9 +4,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { temporaryDirectory } = require('./helpers/temp.cjs');
 const { png } = require('./helpers/png.cjs');
-const { prepareGameFiles } = require('../runner/game-preparation.cjs');
-const { createGameFilesystem } = require('../runner/storage.cjs');
-const { prepareAssets } = require('../runner/asset-preparation.cjs');
+const { prepareGameFiles } = require('../runner/preparation/game-files.cjs');
+const { createGameFilesystem } = require('../runner/filesystem/storage.cjs');
+const { prepareAssets } = require('../runner/preparation/index.cjs');
 const native = require(path.resolve(process.argv[2]));
 const root = temporaryDirectory('readonly-overlay-'), gameRoot = path.join(root, 'game');
 function write(name, bytes) {

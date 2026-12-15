@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { fileIdentity, readBoundedFile } = require('./preparation-files.cjs');
+const { fileIdentity, readBoundedFile } = require('./files.cjs');
 
 const MAX_INPUT_BYTES = 128 * 1024 * 1024;
 const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;

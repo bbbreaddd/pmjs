@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const test = require('node:test');
-const { createStorage } = require('../runner/storage.cjs');
+const { createStorage } = require('../runner/filesystem/storage.cjs');
 const { temporaryDirectory } = require('./helpers/temp.cjs');
 
 function fixture() {

@@ -5,8 +5,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const { temporaryDirectory } = require('./helpers/temp.cjs');
-const { storageClassifier, mapStorageInputs } = require('../runner/asset-storage-index.cjs');
-const { fileIdentity } = require('../runner/preparation-files.cjs');
+const { storageClassifier, mapStorageInputs } = require('../runner/preparation/offline/storage-index.cjs');
+const { fileIdentity } = require('../runner/preparation/files.cjs');
 const crypto = require('node:crypto');
 
 const decision = { version: 1, width: 1, height: 1, channels: 4, paletteBits: 0,

@@ -5,7 +5,8 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const test = require('node:test');
 const { temporaryDirectory } = require('./helpers/temp.cjs');
-const { packCache, loadPackedCache, inspectPacked, repairPackedCache } = require('../runner/packed-cache.cjs');
+const { packCache, loadPackedCache, repairPackedCache } = require('../runner/preparation/packed-cache.cjs');
+const { inspectPacked } = require('../runner/preparation/files.cjs');
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const quiet = { warn() {}, info() {} };
 function fixture() {
@@ -86,7 +87,7 @@ test('failed packing leaves originals intact, removes partial packs and releases
 });
 test('conversion refuses live readers and damaged packs fall back without mounting partial indices', async () => {
   const f = fixture();
-  const { createLease } = require('../runner/preparation-lifetime.cjs');
+  const { createLease } = require('../runner/preparation/lifetime.cjs');
   const release = await createLease(f.root, ['a'.repeat(64)]);
   try { await assert.rejects(packCache(f.root, f.assets), /live readers/); } finally { release(); }
   await packCache(f.root, f.assets);

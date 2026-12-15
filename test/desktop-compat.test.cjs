@@ -6,7 +6,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 const { runModule } = require('./helpers/runtime-context.cjs');
 const { temporaryDirectory } = require('./helpers/temp.cjs');
-const { createStorage } = require('../runner/storage.cjs');
+const { createStorage } = require('../runner/filesystem/storage.cjs');
 
 function desktop(engine) {
   const root = temporaryDirectory('desktop-');

@@ -2,9 +2,10 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { parsePluginManifest } = require('./plugin-manifest.cjs');
-const { automaticRecipe, oliviaPictureGrid, validRecipes } = require('./asset-preparation.cjs');
-const { automaticImageRecipes } = require('./yed-sideview-recipes.cjs');
+const { parsePluginManifest } = require('../../plugin-manifest.cjs');
+const { automaticRecipe, oliviaPictureGrid } = require('../recipes/image.cjs');
+const { validRecipes } = require('../asset-format.cjs');
+const { automaticImageRecipes } = require('../recipes/yed-sideview.cjs');
 
 const setupCall = /^this\.setupPictureCustomFrames\s*\(\s*(\d+|[\w$]+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)$/;
 const pictureShow = /^\$gameScreen\.showPicture\s*\(\s*(\d+)\s*,\s*(['"])([^'"\\;]+)\2(?:\s*,\s*-?\d+(?:\.\d+)?){8}\s*\)$/;

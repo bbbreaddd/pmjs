@@ -7,9 +7,9 @@ import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
 import { preparationInputs, resolveGameDirectory as gameDirectory } from './game-inspect.mjs';
 import { createBundle, gameDeclarations, readBundle } from './game-bundle.mjs';
-import { startupFiles, runtimeIdentity as computeRuntimeIdentity } from '../runner/startup-files.cjs';
-import { measureLauncherCheck } from '../runner/startup-metrics.cjs';
-import { installConsoleLogging, startLauncherLog } from '../runner/logging.cjs';
+import { startupFiles, runtimeIdentity as computeRuntimeIdentity } from '../runner/filesystem/startup-files.cjs';
+import { measureLauncherCheck } from '../runner/diagnostics/startup-metrics.cjs';
+import { installConsoleLogging, startLauncherLog } from '../runner/diagnostics/logging.cjs';
 import { formatLauncherIdentity, formatLauncherEnvironment } from '../runner/launcher-info.cjs';
 
 const require = createRequire(import.meta.url);
@@ -136,7 +136,7 @@ async function main() {
   if (first === '--help' || first === 'help') { console.log(help); return; }
   if (first === 'recover-save') {
     if (args.length !== 2 || guestArguments) throw new Error('expected SAVE_ROOT and RELATIVE_SAVE');
-    const { createSaveRecovery } = require('../runner/storage.cjs');
+    const { createSaveRecovery } = require('../runner/filesystem/storage.cjs');
     if (!createSaveRecovery(args[0]).restore(args[1])) throw new Error('no recovery copy for this save');
     console.log('Restored ' + args[1]);
     return;
@@ -256,13 +256,13 @@ async function main() {
   let record = command === 'prepare' || !previous || !matches(previous, context) ? prepare(context) : previous;
   verification.save();
   if (command === 'prepare') {
-    const { prepareGameAssets } = require(path.join(share, 'runner/preparation.cjs'));
-    const { offlineFilesystem } = require(path.join(share, 'runner/asset-index.cjs'));
+    const { prepareGameAssets } = require(path.join(share, 'runner/preparation/index.cjs'));
+    const { offlineFilesystem } = require(path.join(share, 'runner/preparation/offline/asset-index.cjs'));
     const { resolveDefaults } = require(path.join(share, 'runner/config.cjs'));
     const filesystem = offlineFilesystem(game, new Map());
     const addon = require(path.join(root, 'lib/pmjs_native.node'));
     const defaults = resolveDefaults({ gameRoot: game, config, assetCacheRoot: options['--asset-cache-root'] });
-    const preparedIndex = require(path.join(share, 'runner/asset-index.cjs')).loadAssetIndex(bundle?.assetIndex, addon, defaults);
+    const preparedIndex = require(path.join(share, 'runner/preparation/portable-index.cjs')).loadAssetIndex(bundle?.assetIndex, addon, defaults);
     await prepareGameAssets({ ...defaults.assetPreparation, gameRoot: game,
       cacheRoot: defaults.assetPreparation.cacheRoot || path.join(saveRoot, 'asset-cache'),
       native: { assets: Object.assign(Object.create(addon.assets), filesystem.assets), fs: filesystem.fs },
@@ -271,7 +271,7 @@ async function main() {
       portableIndex: preparedIndex, portableAssetRoot: bundle?.root, adapters });
     console.log(`Prepared ${game}`); return;
   }
-  const { runSupervised } = await import('../runner/supervisor.cjs');
+  const { runSupervised } = await import('../runner/process/supervisor.cjs');
   const result = await runSupervised(() => {
 
     context.inputs = gameInputs(game, config, manifest, adapters, 'prelaunch');

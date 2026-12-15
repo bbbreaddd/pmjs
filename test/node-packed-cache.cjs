@@ -7,7 +7,7 @@ const crypto = require('node:crypto');
 const test = require('node:test');
 const { png } = require('./helpers/png.cjs');
 const { temporaryDirectory } = require('./helpers/temp.cjs');
-const { packCache, loadPackedCache } = require('../runner/packed-cache.cjs');
+const { packCache, loadPackedCache } = require('../runner/preparation/packed-cache.cjs');
 const native = require(path.resolve(process.argv[2]));
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 
@@ -99,7 +99,7 @@ test('packed prepared pages preserve async loads, texture uploads, pixels and li
 });
 
 test('normal preparation reuses packed outputs without regenerating loose pages', async () => {
-  const { prepareGameAssets } = require('../runner/preparation.cjs');
+  const { prepareGameAssets } = require('../runner/preparation/index.cjs');
   const pixels = smallPixels;
   try {
     const scopedNative = { ...native, fs: { ...native.fs,
@@ -122,7 +122,7 @@ test('normal preparation reuses packed outputs without regenerating loose pages'
     native.images.release(ordinary.handle); native.images.release(image.handle);
     assert(!fs.existsSync(path.join(second.images.entries[0].directory, second.images.entries[0].descriptor.pages[0].path)));
     second.releaseCacheLease();
-    const third = await require('../runner/preparation-catalog.cjs').loadCatalog(options);
+    const third = await require('../runner/preparation/catalog.cjs').loadCatalog(options);
     assert(third && third.images.catalogHit);
     const fromCatalog = await native.images.loadAsync('img/pictures/test.png');
     assert.equal(fromCatalog.width, 128); native.images.release(fromCatalog.handle);
@@ -152,7 +152,7 @@ test('normal preparation reuses packed outputs without regenerating loose pages'
       const pack = path.join(first.root, index.data.packs[0].name);
       if (damage === 'missing') fs.unlinkSync(pack);
       else fs.appendFileSync(pack, 'damage');
-      assert.equal(await require('../runner/preparation-catalog.cjs').loadCatalog(options), null);
+      assert.equal(await require('../runner/preparation/catalog.cjs').loadCatalog(options), null);
       const repaired = await prepareGameAssets(options);
       assert.equal(repaired.images.generated, 1);
       assert.equal(repaired.images.installed, 1);
@@ -160,7 +160,7 @@ test('normal preparation reuses packed outputs without regenerating loose pages'
       assert(!fs.existsSync(path.join(first.root, 'packed-images.json')));
       assert(fs.existsSync(path.join(first.root, 'packed-images.invalid.json')));
       for (let launch = 0; launch < 2; ++launch) {
-        const recoveredCatalog = await require('../runner/preparation-catalog.cjs').loadCatalog(options);
+        const recoveredCatalog = await require('../runner/preparation/catalog.cjs').loadCatalog(options);
         assert(recoveredCatalog && recoveredCatalog.images.catalogHit, 'repaired cache must keep fast startup on later launches');
         recoveredCatalog.releaseCacheLease();
       }
@@ -169,7 +169,7 @@ test('normal preparation reuses packed outputs without regenerating loose pages'
     const disabled = await prepareGameAssets(noImages);
     assert.equal(disabled.images, undefined);
     disabled.releaseCacheLease();
-    const disabledCatalog = await require('../runner/preparation-catalog.cjs').loadCatalog(noImages);
+    const disabledCatalog = await require('../runner/preparation/catalog.cjs').loadCatalog(noImages);
     assert(disabledCatalog);
     assert.equal(native.images.memory().packedFileCount, 0);
     disabledCatalog.releaseCacheLease();
@@ -323,8 +323,8 @@ test('an interrupted conversion loads a mixture of packed and loose native pages
 });
 
 for (const damage of ['missing', 'modified']) test('preparation regenerates only assets in a ' + damage + ' pack', async () => {
-  const { prepareGameAssets } = require('../runner/preparation.cjs');
-  const { loadCatalog } = require('../runner/preparation-catalog.cjs');
+  const { prepareGameAssets } = require('../runner/preparation/index.cjs');
+  const { loadCatalog } = require('../runner/preparation/catalog.cjs');
   const prefix = 'img/pictures/recovery-' + damage + '-';
   const scopedNative = { ...native, fs: { ...native.fs,
     inventory: () => native.fs.inventory().filter(source => source.startsWith(prefix)) } };

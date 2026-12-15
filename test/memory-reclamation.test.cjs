@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { spawnSync } = require('node:child_process');
-const { createMemoryReclaimer } = require('../runner/memory-reclamation.cjs');
+const { createMemoryReclaimer } = require('../runner/diagnostics/memory-reclamation.cjs');
 const MiB = 1024 * 1024;
 
 test('pressure drops reconstructible CPU caches after finalizers and before allocator trimming', async () => {
@@ -170,7 +170,7 @@ test('collection respects healthy memory, active decodes, and the reclamation co
 test('real collection releases unreachable resource owners before trim and preserves live owners', () => {
   const source = `
     const assert = require('node:assert/strict');
-    const { createMemoryReclaimer } = require(${JSON.stringify(require.resolve('../runner/memory-reclamation.cjs'))});
+    const { createMemoryReclaimer } = require(${JSON.stringify(require.resolve('../runner/diagnostics/memory-reclamation.cjs'))});
     const resources = new Map();
     const finalizer = new FinalizationRegistry(id => resources.delete(id));
     function allocate(id) {
@@ -418,7 +418,7 @@ test('emergency deferrals do not read memory every frame', () => {
 });
 
 test('frame polling detects a fresh critical episode without waiting for diagnostics', () => {
-  const { reclamationMemoryState } = require('../runner/diagnostics.cjs');
+  const { reclamationMemoryState } = require('../runner/diagnostics/diagnostics.cjs');
   const f = fixture(); f.available = 300 * MiB;
   const reads = [], attempts = [];
   const reader = { readFileSync(file) {

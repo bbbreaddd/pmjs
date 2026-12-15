@@ -3,9 +3,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { fixture } = require('./helpers/map-preparation.cjs');
-const { prepareGameAssets } = require('../runner/preparation.cjs');
-const { generateAssetIndex } = require('../runner/asset-index.cjs');
-const { buildPortPreparation, verifyPortDescriptor } = require('../runner/port-preparation.cjs');
+const { prepareGameAssets } = require('../runner/preparation/index.cjs');
+const { generateAssetIndex } = require('../runner/preparation/offline/asset-index.cjs');
+const { buildPortPreparation, verifyPortDescriptor } = require('../runner/preparation/processors.cjs');
 const native = require(path.resolve(process.argv[2]));
 const f = fixture();
 let prepared;
@@ -82,9 +82,9 @@ fs.writeFileSync(path.join(f.gameRoot, 'source.bin'), 'input');
     assert.equal(repaired.outcomeCounts.generated, 1);
     assert.equal(JSON.stringify(portDescriptors), supplied);
     repaired.releaseCacheLease?.();
-    const { GameFileLayer } = require('../runner/game-preparation.cjs');
-    const { clearPreparedResources } = require('../runner/preparation.cjs');
-    const { loadCatalog } = require('../runner/preparation-catalog.cjs');
+    const { GameFileLayer } = require('../runner/preparation/game-files.cjs');
+    const { clearPreparedResources } = require('../runner/preparation/index.cjs');
+    const { loadCatalog } = require('../runner/preparation/catalog.cjs');
     const publish = plugin => {
       const layer = new GameFileLayer(f.cacheRoot, 'tile-overlay', native.assets);
       try {

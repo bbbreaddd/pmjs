@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const { ownerAlive, processStart } = require('./preparation-lifetime.cjs');
+const { ownerAlive, processStart } = require('./lifetime.cjs');
 const activeStages = new Set();
 const layerLeases = new Map();
 process.once('exit', () => { for (const file of layerLeases.keys()) { try { fs.unlinkSync(file); } catch {} } });
@@ -150,7 +150,8 @@ class GameFileLayer {
 
 function prepareGameFiles(options, native, phase = 'prepare') {
   if (!options.gamePreparation) return [];
-  const root = fs.existsSync(path.join(__dirname, 'patches')) ? __dirname : path.resolve(__dirname, '..');
+  const runner = path.dirname(__dirname);
+  const root = fs.existsSync(path.join(runner, 'patches')) ? runner : path.dirname(runner);
   const declaration = options.gamePreparation;
   if (typeof declaration !== 'string' || !declaration.endsWith('.cjs'))
     throw new Error('gamePreparation must name a runtime .cjs module');

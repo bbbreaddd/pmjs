@@ -134,7 +134,7 @@ export async function createBundle({ root, share, game, output, config, manifest
     const result = spawnSync(process.execPath, args, { stdio: 'inherit' });
     if (result.error) throw result.error;
     if (result.status !== 0) throw new Error(`bootstrap generation failed (${result.signal || result.status})`);
-    const { buildPortPreparation } = require(path.join(share, 'runner/port-preparation.cjs'));
+    const { buildPortPreparation } = require(path.join(share, 'runner/preparation/processors.cjs'));
     let addon = null;
     if (includePortAssets) {
       try { addon = require(path.join(root, 'lib/pmjs_native.node')); }
@@ -149,7 +149,7 @@ export async function createBundle({ root, share, game, output, config, manifest
       compressArtifact: addon?.assets?.compressPortArtifact });
     if (index || includePreparedPortAssets) {
       console.log('[pmjs] Preparing asset index; this may take a few minutes for a large game.');
-      const { generateAssetIndex } = require(path.join(share, 'runner/asset-index.cjs'));
+      const { generateAssetIndex } = require(path.join(share, 'runner/preparation/offline/asset-index.cjs'));
       const { resolveDefaults } = require(path.join(share, 'runner/config.cjs'));
       const indexConfig = configName && path.join(stage, configName);
       const options = resolveDefaults({ gameRoot: game, config: indexConfig });

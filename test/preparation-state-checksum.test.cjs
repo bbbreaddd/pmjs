@@ -7,7 +7,7 @@ const crypto = require('node:crypto');
 const test = require('node:test');
 const { temporaryDirectory } = require('./helpers/temp.cjs');
 const { preparationLocks } = require('./helpers/preparation-lock.cjs');
-const { openPreparation } = require('../runner/preparation-state.cjs');
+const { openPreparation } = require('../runner/preparation/state.cjs');
 
 const hash = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
@@ -60,7 +60,7 @@ test('canonical shape does not bypass invalid checksum rejection', async () => {
 });
 
 test('inventory includes declared prepared sources while excluding generated cache outputs', async () => {
-  const { inventory } = require('../runner/preparation-state.cjs');
+  const { inventory } = require('../runner/preparation/state.cjs');
   const root = temporaryDirectory('prepared-source-inventory-');
   const game = path.join(root, 'game'), cache = path.join(root, 'cache');
   const metadata = path.join(cache, 'metadata');

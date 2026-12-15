@@ -26,7 +26,7 @@ for (const { name, configured, explicitReducer } of [
         process.send({ type:'pmjs-session-complete',reload:false }, () => process.exit(0));
       });
     `);
-    const { runSupervised } = require('../runner/supervisor.cjs');
+    const { runSupervised } = require('../runner/process/supervisor.cjs');
     const options = { saveRoot: path.join(directory, 'saves') };
     if (configured) {
       options.config = path.join(directory, 'config.json');
@@ -70,7 +70,7 @@ for (const policy of [
       options.config = path.join(directory, 'config.json');
       fs.writeFileSync(options.config, JSON.stringify({ v8SemiSpaceMiB: 8, v8TurboInlining: false, v8Arguments: ['--invocation-count-for-turbofan=100', '--minimum-invocations-after-ic-update=50'] }));
     }
-    const result = await require('../runner/supervisor.cjs').runSupervised(options, { worker });
+    const result = await require('../runner/process/supervisor.cjs').runSupervised(options, { worker });
     assert.equal(result.code, 0);
     const child = JSON.parse(fs.readFileSync(resultFile, 'utf8'));
     assert.equal(child.args.includes('--max-semi-space-size=8'), policy.injected);
@@ -102,7 +102,7 @@ for (const stream of ['stdout', 'stderr']) {
     fs.writeFileSync(parent, `
       const fs = require('node:fs');
       let attempt = 0;
-      require(${JSON.stringify(path.resolve(__dirname, '../runner/supervisor.cjs'))})
+      require(${JSON.stringify(path.resolve(__dirname, '../runner/process/supervisor.cjs'))})
         .runSupervised(() => ({ saveRoot: ${JSON.stringify(path.join(directory, 'saves'))},
           attempt: ++attempt }),
           { worker: ${JSON.stringify(worker)} })

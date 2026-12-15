@@ -5,12 +5,15 @@ const fsp = fs.promises;
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { performance } = require('node:perf_hooks');
-const { acquireLock, adoptInstalledLease } = require('./preparation-lifetime.cjs');
-const { createInvalidators, installationReport, readCacheMetadata, writeCacheMetadata } = require('./preparation-state.cjs');
-const { discoverAdapterProcessors, discoverBundledProcessors, loadProcessor, selectedOutputs } = require('./port-preparation.cjs');
-const { CACHE_VERSION, PROCESSOR_IDENTITY } = require('./asset-preparation.cjs');
+const { acquireLock, adoptInstalledLease } = require('./lifetime.cjs');
+const { automaticImageRecipes } = require('./recipes/yed-sideview.cjs');
+const { loadPackedCache } = require('./packed-cache.cjs');
+const { inventory, createInvalidators, installationReport } = require('./state.cjs');
+const { readCacheMetadata, writeCacheMetadata } = require('./metadata.cjs');
+const { discoverAdapterProcessors, discoverBundledProcessors, loadProcessor, selectedOutputs } = require('./processors.cjs');
+const { CACHE_VERSION, PROCESSOR_IDENTITY } = require('./asset-format.cjs');
 const { COMPILER_VERSION } = require('./map-demand.cjs');
-const { fileIdentity, fileIdentityMatches, isFuseFilesystem } = require('./preparation-files.cjs');
+const { fileIdentity, fileIdentityMatches, isFuseFilesystem } = require('./files.cjs');
 
 // Bump when catalog contents or preparation decisions change incompatibly.
 const CATALOG_VERSION = 10;
@@ -290,11 +293,11 @@ async function loadCatalog(options) {
       const settingsFile = native.assets.sourcePath?.('data/System.json') || path.join(gameRoot, 'data/System.json');
       const settingsHash = await hashFile(settingsFile).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
       if (settingsHash !== data.imageSettingsHash) throw new Error('image encryption settings changed');
-      const automaticRecipes = options.automaticRecipes || await require('./yed-sideview-recipes.cjs').automaticImageRecipes({ native, gameRoot, logger });
+      const automaticRecipes = options.automaticRecipes || await automaticImageRecipes({ native, gameRoot, logger });
       if (JSON.stringify(automaticRecipes) !== JSON.stringify(data.automaticRecipes)) throw new Error('automatic image recipes changed');
     }
     if (options.images === false) native.assets.installPackedFiles?.([]);
-    const packed = options.images === false ? new Map() : await require('./packed-cache.cjs').loadPackedCache(root, native, logger);
+    const packed = options.images === false ? new Map() : await loadPackedCache(root, native, logger);
     if (packed === null || packed.damagedPacks?.length || data.packedImages !== (packed.size > 0)) throw new Error('packed image catalog changed');
     const releaseLease = await adoptInstalledLease(native.assets, root, data.keys);
     const relocated = JSON.stringify(data.sourceRoots) !== JSON.stringify(options.sourceRoots || []);
@@ -325,7 +328,7 @@ async function loadCatalog(options) {
         }
       }
       if (data.portDiscoveries.length) {
-        const files = await require('./preparation-state.cjs').inventory(gameRoot, native, cacheRoot, options.sourceRoots);
+        const files = await inventory(gameRoot, native, cacheRoot, options.sourceRoots);
         for (const discovery of data.portDiscoveries) {
           if (!Object.hasOwn(data.processorHashes, discovery.processor)) throw new Error('invalid port discovery processor');
           delete require.cache[discovery.processor];

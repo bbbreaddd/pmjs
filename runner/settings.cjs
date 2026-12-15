@@ -1,10 +1,7 @@
 'use strict';
 
-const fs = require('node:fs');
-const path = require('node:path');
-const vm = require('node:vm');
 const file = 'runtime-settings/settings.json';
-const { rebuildMarker } = require('./preparation-catalog.cjs');
+const { rebuildMarker } = require('./preparation/catalog.cjs');
 let fallbackText;
 const entries = [
   { id: 'scale', label: 'Scaling', values: ['default', 'fit', 'integer', 'crop', 'stretch'] },
@@ -118,7 +115,7 @@ function createSettings({ native, fonts, storage }) {
     const overlay = native.runtime.settingsOverlay({ title, question, yes, no, rows, footer, selected, fonts, confirming, confirmYes });
     if (overlay.hasFont) { native.runtime.settingsPresent(true); dirty = false; return; }
     if (!fallbackText) {
-      fallbackText = require('./fallback-font.cjs').loadFallbackText(__dirname);
+      fallbackText = require('./fallback-font.cjs').loadFallbackText();
     }
     const rasterWidth = overlay.width, rasterHeight = overlay.height;
     const pixels = native.canvas.readPixels(overlay.canvas, 0, 0, rasterWidth, rasterHeight);

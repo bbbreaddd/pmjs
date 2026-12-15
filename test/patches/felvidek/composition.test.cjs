@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const { temporaryDirectory } = require('../../helpers/temp.cjs');
-const { buildPortPreparation, discoverAdapterProcessors, verifyPortDescriptor } = require('../../../runner/port-preparation.cjs');
+const { buildPortPreparation, discoverAdapterProcessors, verifyPortDescriptor } = require('../../../runner/preparation/processors.cjs');
 const directory = path.resolve(__dirname, '../../../patches/felvidek');
 const inventory = require('../../../patches/felvidek/entry.json').modules;
 const adapters = inventory.map(file => path.join(directory, file));

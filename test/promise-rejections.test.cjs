@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
-const { installPromiseRejectionBridge } = require('../runner/promise-rejections.cjs');
+const { installPromiseRejectionBridge } = require('../runner/process/promise-rejections.cjs');
 
 test('guest Promise rejection bridge preserves Node events and late handling', () => {
   const host = new EventEmitter(), queue = [], delivered = [];

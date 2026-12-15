@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const test = require('node:test');
-const { createStorage } = require('../../../runner/storage.cjs');
+const { createStorage } = require('../../../runner/filesystem/storage.cjs');
 const { temporaryDirectory } = require('../../helpers/temp.cjs');
 const source = fs.readFileSync(path.join(__dirname, '../../../patches/isat/persistent-storage.js'), 'utf8');
 const encode = value => Buffer.from(value).toString('base64');

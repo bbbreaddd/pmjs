@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { temporaryDirectory } = require('./helpers/temp.cjs');
-const { createSubprocesses } = require('../runner/subprocess.cjs');
+const { createSubprocesses } = require('../runner/process/subprocess.cjs');
 
 function guestTasks(nodeErrors) {
   const context = vm.createContext({ console, performance, __pmjsBuiltinRequire: require,

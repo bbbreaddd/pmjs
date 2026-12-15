@@ -15,7 +15,7 @@ const pageFile = path.join(pageDirectory, pageName);
 fs.writeFileSync(pageFile, Buffer.from('generated image page'));
 const pageHash = crypto.createHash('sha256').update(fs.readFileSync(pageFile)).digest('hex');
 
-const preparationPath = require.resolve('../../runner/preparation.cjs');
+const preparationPath = require.resolve('../../runner/preparation/index.cjs');
 require(preparationPath);
 require.cache[preparationPath].exports.prepareGameAssets = async () => ({
   images: { total: 1, prepared: 1, decryptedEntries: [],
@@ -38,7 +38,7 @@ fs.mkdirSync(path.dirname(nativeAddonPath), { recursive: true });
 fs.writeFileSync(nativeAddonPath, 'fixture native addon');
 require.extensions['.node'] = module => { module.exports = addon; };
 
-const { generateAssetIndex } = require('../../runner/asset-index.cjs');
+const { generateAssetIndex } = require('../../runner/preparation/offline/asset-index.cjs');
 const descriptorPath = path.join(bundle, 'pmjs.json');
 const descriptor = JSON.parse(fs.readFileSync(descriptorPath, 'utf8'));
 const options = { width: 816, height: 624, assetPreparation: {

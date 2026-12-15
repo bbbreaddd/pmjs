@@ -36,7 +36,7 @@ function fixture(t) {
         runScript(source) { vm.runInContext(source, context); },
       },
     } });
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../runner/file-overrides.cjs'), 'utf8'), context);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../runner/filesystem/file-overrides.cjs'), 'utf8'), context);
   for (const name of ['filesystem', 'scheduler', 'events', 'requests', 'script-loader']) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../js/pmjs-web', name + '.js'), 'utf8'), context);
   }

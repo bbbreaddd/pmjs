@@ -7,11 +7,12 @@ const test = require('node:test');
 const { temporaryDirectory } = require('./helpers/temp.cjs');
 const { preparationLocks } = require('./helpers/preparation-lock.cjs');
 const { png } = require('./helpers/png.cjs');
-const { compileRpgMap, compileTiledMap, engineTilemap } = require('../runner/map-demand.cjs');
-const { prepareMaps, validTileDescriptor, engineContract } = require('../runner/map-preparation.cjs');
-const { prepareGameAssets } = require('../runner/preparation.cjs');
+const { compileRpgMap, compileTiledMap, engineTilemap } = require('../runner/preparation/map-demand.cjs');
+const { prepareMaps } = require('../runner/preparation/index.cjs');
+const { validTileDescriptor, engineContract } = require('../runner/preparation/maps.cjs');
+const { prepareGameAssets } = require('../runner/preparation/index.cjs');
 const { parse } = require('../runner/cli.cjs');
-const { validate } = require('../runner/index.cjs');
+const { validate } = require('../runner/config.cjs');
 const { fixture, core } = require('./helpers/map-preparation.cjs');
 function cachePath(f) { return path.join(f.cacheRoot, 'preparation-v1', crypto.createHash('sha256').update(JSON.stringify(path.resolve(f.gameRoot))).digest('hex').slice(0,16)); }
 function readIndex(f) { return JSON.parse(fs.readFileSync(path.join(cachePath(f),'preparation-state.json'))).data.indices.maps; }
@@ -720,7 +721,7 @@ test('portable negative map decisions skip repacking when inputs and contract ma
     ...f,
     cacheRoot: temporaryDirectory('pmjs-map-negative-recipient-'),
     portableIndex: {
-      compiler: cold.compilations ? require('../runner/map-demand.cjs').COMPILER_VERSION : undefined,
+      compiler: cold.compilations ? require('../runner/preparation/map-demand.cjs').COMPILER_VERSION : undefined,
       compilations: cold.compilations,
       mapInputs: Object.fromEntries(Object.entries(cold.mapInputs).map(([name, input]) =>
         [name, { ...input, dependencies: input.dependencies.map(({ logical, hash }) => ({ logical, hash })) }])),
@@ -766,7 +767,7 @@ test('portable preparationOrder controls map execution order and deduplicates sh
       if (event.phase === 'map-compile' && event.source) executionOrder.push(event.source);
     },
     portableIndex: {
-      compiler: require('../runner/map-demand.cjs').COMPILER_VERSION,
+      compiler: require('../runner/preparation/map-demand.cjs').COMPILER_VERSION,
       compilations: cold.compilations,
       mapInputs: Object.fromEntries(Object.entries(cold.mapInputs).map(([name, input]) =>
         [name, { ...input, dependencies: input.dependencies.map(({ logical, hash }) => ({ logical, hash })) }])),
@@ -848,9 +849,9 @@ test('native tile replay rejects conflicting overlaps, releases tile cache, and 
 });
 
 for (const encrypted of [false, true]) test('catalog rebinds relocated tile sources (encrypted: ' + encrypted + ')', async t => {
-  const { prepareGameAssets } = require('../runner/preparation.cjs');
-  const { loadCatalog } = require('../runner/preparation-catalog.cjs');
-  const { GameFileLayer } = require('../runner/game-preparation.cjs');
+  const { prepareGameAssets } = require('../runner/preparation/index.cjs');
+  const { loadCatalog } = require('../runner/preparation/catalog.cjs');
+  const { GameFileLayer } = require('../runner/preparation/game-files.cjs');
   const f = fixture(t), native = f.native;
   const originalResolve = native.assets.sourcePath;
   const tile = 'img/tilesets/B.' + (encrypted ? 'rpgmvp' : 'png');
@@ -947,7 +948,7 @@ for (const encrypted of [false, true]) test('catalog rebinds relocated tile sour
 });
 
 test('native tile repair appends only rejected maps and retains a usable partial catalog', async t => {
-  const { loadCatalog } = require('../runner/preparation-catalog.cjs');
+  const { loadCatalog } = require('../runner/preparation/catalog.cjs');
   const f = fixture();
   fs.writeFileSync(path.join(f.gameRoot, 'data/Map002.json'), JSON.stringify({ ...f.map, events: [null] }));
   const assets = f.native.assets;
@@ -1058,7 +1059,7 @@ test('catalog publication rejects maps changed after preparation', async t => {
 });
 
 test('a rejected map edited in place invalidates the catalog', async t => {
-  const { loadCatalog } = require('../runner/preparation-catalog.cjs');
+  const { loadCatalog } = require('../runner/preparation/catalog.cjs');
   const f = fixture(t);
   const assets = f.native.assets;
   assets.installPreparedCatalog = assets.installDerivedCatalog = () => ({ accepted: [], rejected: [] });
@@ -1080,13 +1081,13 @@ test('a rejected map edited in place invalidates the catalog', async t => {
 });
 
 test('oversized startup catalogs compress and remain loadable', async t => {
-  const { loadCatalog, saveCatalog } = require('../runner/preparation-catalog.cjs');
+  const { loadCatalog, saveCatalog } = require('../runner/preparation/catalog.cjs');
   const f = fixture(t);
   const assets = f.native.assets;
   const acceptEmpty = () => ({ accepted: [], rejected: [] });
   assets.installPreparedCatalog = assets.installDerivedCatalog = assets.installTileSetCatalog = acceptEmpty;
   const options = { ...f, images: false, maps: true, fastStartup: true };
-  const session = await require('../runner/preparation-state.cjs').openPreparation(options);
+  const session = await require('../runner/preparation/state.cjs').openPreparation(options);
   const metadata = 'x'.repeat(48 * 1024 * 1024);
   try {
     assert.equal(await saveCatalog(options, session, {
@@ -1103,7 +1104,7 @@ test('oversized startup catalogs compress and remain loadable', async t => {
 });
 
 test('catalog deduplicates map dependency records before source inspection', async t => {
-  const { saveCatalog } = require('../runner/preparation-catalog.cjs');
+  const { saveCatalog } = require('../runner/preparation/catalog.cjs');
   const f = fixture(t);
   const source = 'data/Tilesets.json', file = f.native.assets.sourcePath(source);
   const hash = crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');

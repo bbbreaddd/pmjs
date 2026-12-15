@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const test = require('node:test');
-const { runSupervised, openSessionLog, memorySnapshotCause, heartbeatTimeout } = require('../runner/supervisor.cjs');
+const { runSupervised, openSessionLog, memorySnapshotCause, heartbeatTimeout } = require('../runner/process/supervisor.cjs');
 const { temporaryDirectory } = require('./helpers/temp.cjs');
 
 test('supervisor keeps worker stderr/stdout and a signal-death record on disk', async () => {
@@ -64,7 +64,7 @@ test('worker killed before accepting IPC still gets a session file', async () =>
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-const { createOutputLimiter, readWorkerMemory, readLargestProcesses } = require('../runner/supervisor.cjs');
+const { createOutputLimiter, readWorkerMemory, readLargestProcesses } = require('../runner/process/supervisor.cjs');
 
 test('session files never exceed 2 MiB and preserve startup plus latest crash evidence', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmjs-log-roll-'));
@@ -284,7 +284,7 @@ test('older workers keep OS monitoring but do not receive unsupported memory req
 });
 
 test('worker memory and OOM counters use the mounted worker cgroup', () => {
-  const { oomKillCount, workerCgroupDirectory } = require('../runner/supervisor.cjs');
+  const { oomKillCount, workerCgroupDirectory } = require('../runner/process/supervisor.cjs');
   const files = {
     '/proc/321/cgroup': '0::/user.slice/game.scope\n',
     '/proc/321/mountinfo': '1 0 0:1 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n',
@@ -305,7 +305,7 @@ test('worker memory and OOM counters use the mounted worker cgroup', () => {
 });
 
 test('cgroup v1 memory membership resolves through the mounted controller root', () => {
-  const { workerCgroupDirectory } = require('../runner/supervisor.cjs');
+  const { workerCgroupDirectory } = require('../runner/process/supervisor.cjs');
   const files = {
     '/proc/322/cgroup': '2:cpu:/user.slice/game.scope\n5:memory:/user.slice/game.scope\n',
     '/proc/322/mountinfo': '7 1 0:5 / /sys/fs/cgroup/memory rw - cgroup cgroup rw,memory\n',
@@ -319,7 +319,7 @@ test('cgroup v1 memory membership resolves through the mounted controller root',
 });
 
 test('unresolved worker cgroup is not replaced with the supervisor cgroup', () => {
-  const { readWorkerMemory, workerCgroupDirectory } = require('../runner/supervisor.cjs');
+  const { readWorkerMemory, workerCgroupDirectory } = require('../runner/process/supervisor.cjs');
   const files = {
     '/proc/323/cgroup': '0::/worker.scope\n',
     '/proc/323/mountinfo': '7 1 0:5 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n',
@@ -366,7 +366,7 @@ test('a normal exit does not repeat rate-limited stderr in the session log', () 
 });
 
 test('OOM counter reads only its explicitly supplied cgroup directory', () => {
-  const { oomKillCount } = require('../runner/supervisor.cjs');
+  const { oomKillCount } = require('../runner/process/supervisor.cjs');
   const reader = { readFileSync: filename => {
     if (filename === '/sys/fs/cgroup/supervisor/memory.events.local') return 'oom 2\noom_kill 3\n';
     throw new Error('ENOENT');

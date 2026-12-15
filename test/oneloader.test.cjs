@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { temporaryDirectory } = require('./helpers/temp.cjs');
-const { prepareGameFiles } = require('../runner/game-preparation.cjs');
+const { prepareGameFiles } = require('../runner/preparation/game-files.cjs');
 
 function fixture() {
   const root = temporaryDirectory('oneloader-installed-'), gameRoot = path.join(root, 'game');
@@ -564,7 +564,7 @@ test('publication failure preserves prior omoriBackports and loadEncrypted yield
 });
 
 test('runner defers preparation until OneLoader publishes the startup overlay and reuses its catalog', async t => {
-  const { createPreparationLifecycle } = require('../runner/index.cjs');
+  const { createPreparationLifecycle } = require('../runner/preparation/startup.cjs');
   const { preparationLocks } = require('./helpers/preparation-lock.cjs');
   const { png } = require('./helpers/png.cjs');
   const crypto = require('node:crypto');

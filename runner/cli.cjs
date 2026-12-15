@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 
-const { runSupervised } = require('./supervisor.cjs');
+const { runSupervised } = require('./process/supervisor.cjs');
 
 function parse(argv) {
   const result = {};
@@ -34,7 +34,7 @@ function parse(argv) {
 }
 
 if (require.main === module) {
-  require('./logging.cjs').installConsoleLogging();
+  require('./diagnostics/logging.cjs').installConsoleLogging();
   Promise.resolve().then(() => runSupervised(parse(process.argv.slice(2)))).then(result => {
     if (result.signal) process.kill(process.pid, result.signal);
     else process.exitCode = result.code;

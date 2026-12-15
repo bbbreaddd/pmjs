@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
-const { createFpsCounter } = require('../runner/fps-counter.cjs');
+const { createFpsCounter } = require('../runner/diagnostics/fps-counter.cjs');
 
 function fixture(createCounter = createFpsCounter) {
   const overlays = [], fills = [];
@@ -49,19 +49,12 @@ test('counter is idle while disabled and measures presentation and logic cadence
 
 test('flattened runtime loads fallback text for the counter and fontless settings', () => {
   const { temporaryDirectory } = require('./helpers/temp.cjs');
-  const { createRequire } = require('node:module');
   const root = temporaryDirectory('fallback-font-layout-');
   fs.mkdirSync(path.join(root, 'js/pmjs-web'), { recursive: true });
   fs.copyFileSync(path.join(__dirname, '../js/pmjs-web/fallback-font.js'),
     path.join(root, 'js/pmjs-web/fallback-font.js'));
-  function load(name) {
-    const filename = path.join(__dirname, '../runner', name);
-    const module = { exports: {} };
-    vm.runInNewContext(fs.readFileSync(filename, 'utf8'),
-      { module, exports: module.exports, require: createRequire(filename), __dirname: root });
-    return module.exports;
-  }
-  const f = fixture(load('fps-counter.cjs').createFpsCounter);
+  fs.cpSync(path.join(__dirname, '../runner'), root, { recursive: true });
+  const f = fixture(require(path.join(root, 'diagnostics/fps-counter.cjs')).createFpsCounter);
   f.counter.frame(true, 0);
   f.expectLabels(['FPS ...', 'LOGIC ...']);
   f.counter.dispose();
@@ -74,7 +67,7 @@ test('flattened runtime loads fallback text for the counter and fontless setting
       lines: [{ x: 0, y: 0, pixel: 1, text: 'Settings' }] }),
     settingsPresent(value) { presented = value; }
   } };
-  const settings = load('settings.cjs').createSettings({ native, storage: { readText: () => null } });
+  const settings = require(path.join(root, 'settings.cjs')).createSettings({ native, storage: { readText: () => null } });
   settings.draw();
   assert.equal(presented, true);
   assert(pixels.some(value => value !== 0));

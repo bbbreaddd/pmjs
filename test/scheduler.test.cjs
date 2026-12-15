@@ -202,7 +202,7 @@ for (const stopAfter of [70, 600]) test('stopping a partially drained large queu
 
 test('timer and animation callback promises use browser rejection delivery without blocking', async t => {
   const { EventEmitter } = require('node:events');
-  const { installPromiseRejectionBridge } = require('../runner/promise-rejections.cjs');
+  const { installPromiseRejectionBridge } = require('../runner/process/promise-rejections.cjs');
   const { context, fatals } = fixture(t), host = new EventEmitter(), delivered = [];
   const remove = installPromiseRejectionBridge(host, {
     getTasks: () => context.PMJS.tasks,

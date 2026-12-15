@@ -2,8 +2,8 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { yedSideviewFrames } = require('../runner/yed-sideview-recipes.cjs');
-const { automaticRecipe } = require('../runner/asset-preparation.cjs');
+const { yedSideviewFrames } = require('../runner/preparation/recipes/yed-sideview.cjs');
+const { automaticRecipe } = require('../runner/preparation/recipes/image.cjs');
 
 function metadata({ enabled = true, actors = [], enemies = [], parameters = {} } = {}) {
   return new Map([

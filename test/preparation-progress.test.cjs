@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { progressLines, stageProgress } = require('../runner/index.cjs');
+const { progressLines, stageProgress } = require('../runner/preparation/progress.cjs');
 
 test('warm cache validation is distinguished from new preparation with counts, time and rate', () => {
   const progress = { phase: 'validate', source: 'img/pictures/portrait.png',

@@ -4,7 +4,7 @@ const test = require('node:test');
 const fs = require('node:fs');
 const path = require('node:path');
 const { temporaryDirectory } = require('./helpers/temp.cjs');
-const { GameFileLayer } = require('../runner/game-preparation.cjs');
+const { GameFileLayer } = require('../runner/preparation/game-files.cjs');
 
 test('unchanged game layers avoid staging payloads and changed layers retain reused members', t => {
   const root = temporaryDirectory('game-layer-reuse-');
@@ -55,7 +55,7 @@ test('publication reclaims dead generations and staging while live generations r
   const live = publish('retained');
   const parent = path.dirname(live.root), abandoned = path.join(parent, '.build-abandoned');
   fs.mkdirSync(abandoned); fs.writeFileSync(path.join(abandoned, 'partial'), 'partial');
-  const script = `const {GameFileLayer}=require(${JSON.stringify(require.resolve('../runner/game-preparation.cjs'))});
+  const script = `const {GameFileLayer}=require(${JSON.stringify(require.resolve('../runner/preparation/game-files.cjs'))});
     const layer=new GameFileLayer(process.argv[1], 'fixture');
     layer.write('data/one', process.argv[2]); console.log(layer.finish().root); layer.dispose();`;
   const generations = [];

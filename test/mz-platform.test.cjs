@@ -88,7 +88,7 @@ test('MZ prepared images preserve the bitmap URL and use encrypted loading on ca
 });
 
 test('MZ local save paths resolve through the native storage filesystem', t => {
-  const { createStorage } = require('../runner/storage.cjs');
+  const { createStorage } = require('../runner/filesystem/storage.cjs');
   const { temporaryDirectory } = require('./helpers/temp.cjs');
   const directory = temporaryDirectory('pmjs-mz-save-contract-');
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
@@ -116,7 +116,7 @@ test('MZ local save paths resolve through the native storage filesystem', t => {
 
 
 test('MZ compressed save strings survive UTF-8 writes, restart and backup recovery', t => {
-  const { createStorage } = require('../runner/storage.cjs');
+  const { createStorage } = require('../runner/filesystem/storage.cjs');
   const { deflateSync, inflateSync } = require('node:zlib');
   const { temporaryDirectory } = require('./helpers/temp.cjs');
   const directory = temporaryDirectory('pmjs-mz-compressed-save-');

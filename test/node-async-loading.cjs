@@ -6,7 +6,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const test = require('node:test');
 const { temporaryDirectory } = require('./helpers/temp.cjs');
-const { createStorage } = require('../runner/storage.cjs');
+const { createStorage } = require('../runner/filesystem/storage.cjs');
 const { png } = require('./helpers/png.cjs');
 const native = require(process.env.PMJS_NATIVE_ADDON || path.resolve(__dirname, '../build/pmjs_native.node'));
 const directory = temporaryDirectory('async-loading-');
@@ -32,7 +32,7 @@ test('native callback arguments reject omissions and ignore excess arguments', (
 });
 
 test('critical collection preserves image decodes already in flight', async () => {
-  const { createMemoryReclaimer } = require('../runner/memory-reclamation.cjs');
+  const { createMemoryReclaimer } = require('../runner/diagnostics/memory-reclamation.cjs');
   const pending = Array.from({ length: 8 }, () => native.images.loadAsync('collection.png', true));
   assert.ok(native.images.pendingDecodeJobs() > 0);
   assert.equal(native.images.pendingDecodeJobs(), native.images.memory(0).pendingDecodeJobs);

@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const {temporaryDirectory} = require('./helpers/temp.cjs');
-const {detect, scanList, offlineRecipeResolver} = require('../runner/offline-picture-grids.cjs');
+const {detect, scanList, offlineRecipeResolver} = require('../runner/preparation/offline/picture-grids.cjs');
 
 const command = (code, parameters = [], indent = 0) => ({code, parameters, indent});
 const show = (name, indent = 0) => command(231, [5, name], indent);

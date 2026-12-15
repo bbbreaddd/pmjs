@@ -144,7 +144,7 @@ assert.equal(native.images.memory().liveCount, initialImages,
   'clearing presentation releases its retained image');
 console.log('Rectangle presentation: pixels, retention, snapshots, stacking, clipping and ownership pass');
 
-const { createFpsCounter } = require('../runner/fps-counter.cjs');
+const { createFpsCounter } = require('../runner/diagnostics/fps-counter.cjs');
 const counter = createFpsCounter(native, { SceneManager: { updateScene() {} } });
 const counterImages = native.images.memory().liveCount;
 counter.frame(true, 0);

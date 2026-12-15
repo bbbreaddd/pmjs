@@ -105,7 +105,7 @@ async function preparationFiles(session, verifyHashes = false) {
     file = path.resolve(file);
     const packed = session.packedFiles?.get(file);
     if (packed) {
-      const checked = await require('./packed-cache.cjs').inspectPacked(packed, verifyHashes);
+      const checked = await inspectPacked(packed, verifyHashes);
       if (checked.reused) ++stats.reusedFiles;
       else {
         ++stats.hashedFiles; stats.hashedBytes += checked.size;
@@ -295,4 +295,22 @@ async function preparationFiles(session, verifyHashes = false) {
 
 }
 
-module.exports = { readBoundedFile, preparationFiles, writeJson, fileIdentity, fileIdentityMatches, isFuseFilesystem };
+async function inspectPacked(item, verify) {
+  if (verify) {
+    const handle = await fsp.open(item.pack, 'r');
+    try {
+      const before = fileIdentity(await handle.stat({ bigint: true }));
+      const digest = crypto.createHash('sha256'), buffer = Buffer.alloc(256 * 1024);
+      for (let offset = 0; offset < item.size;) {
+        const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, item.size - offset), item.offset + offset);
+        if (!bytesRead) throw new Error('truncated prepared pack');
+        digest.update(buffer.subarray(0, bytesRead)); offset += bytesRead;
+      }
+      if (digest.digest('hex') !== item.hash || before !== fileIdentity(await handle.stat({ bigint: true })))
+        throw new Error('packed image checksum differs');
+    } finally { await handle.close(); }
+  }
+  return { hash: item.hash, size: item.size, header: Buffer.from(item.header, 'base64'), reused: !verify };
+}
+
+module.exports = { inspectPacked, readBoundedFile, preparationFiles, writeJson, fileIdentity, fileIdentityMatches, isFuseFilesystem };

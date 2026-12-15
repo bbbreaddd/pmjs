@@ -4,8 +4,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { fork } = require('node:child_process');
 const { performance } = require('node:perf_hooks');
-const { resolveDefaults } = require('./config.cjs');
-const { MEMORY_PRESSURE_BYTES, processMappingDetails, parseProcessStatus } = require('./diagnostics.cjs');
+const { resolveDefaults } = require('../config.cjs');
+const { MEMORY_PRESSURE_BYTES, processMappingDetails, parseProcessStatus } = require('../diagnostics/diagnostics.cjs');
 
 const terminalStates = new WeakMap();
 function terminalState(stream) {
@@ -295,7 +295,7 @@ function createOutputLimiter(log, now = () => performance.now()) {
   return { write, finish };
 }
 
-async function runSupervised(prepare, { worker = path.join(__dirname, 'session.cjs'),
+async function runSupervised(prepare, { worker = path.join(__dirname, '../session.cjs'),
   monitorIntervalMs = MONITOR_INTERVAL_MS, memoryReader = readWorkerMemory,
   mappingReader = processMappingDetails,
   cpuReader = readCpuTicks, processListReader = readLargestProcesses,

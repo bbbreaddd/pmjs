@@ -6,8 +6,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const { parse } = require('../runner/cli.cjs');
-const { run, createPreparationLog, validate, resolveDefaults, parseTimingConfig, resolveSwapDefault, advanceDeadline,
-  sendSupervisorHeartbeat } = require('../runner/index.cjs');
+const { run, sendSupervisorHeartbeat } = require('../runner/index.cjs');
+const { createPreparationLog } = require('../runner/preparation/progress.cjs');
+const { validate, resolveDefaults, parseTimingConfig, resolveSwapDefault } = require('../runner/config.cjs');
+const { advanceDeadline } = require('../runner/game-loop.cjs');
 const { temporaryDirectory } = require('./helpers/temp.cjs');
 
 test('importing the runner preserves the embedding process code-cache compatibility', () => {
@@ -1034,7 +1036,7 @@ test('launch arguments require an array of strings', () => {
 });
 
 test('supervisor reloads into fresh processes, rechecks scripts and preserves saved state', async () => {
-  const { runSupervised } = require('../runner/supervisor.cjs');
+  const { runSupervised } = require('../runner/process/supervisor.cjs');
   const options = fixture('');
   const addon = require(options.addon);
   // Keep the fixture alive until the guest explicitly quits.
@@ -1067,7 +1069,7 @@ test('supervisor reloads into fresh processes, rechecks scripts and preserves sa
 });
 
 test('supervisor propagates session failure without restarting', async () => {
-  const { runSupervised } = require('../runner/supervisor.cjs');
+  const { runSupervised } = require('../runner/process/supervisor.cjs');
   const options = fixture('throw Error("session crash");');
   let launches = 0;
   const result = await runSupervised(() => { launches++; return { ...options, assetPreparation: 'off' }; });
@@ -1076,7 +1078,7 @@ test('supervisor propagates session failure without restarting', async () => {
 });
 
 test('a failed reload flush leaves the current session running and permits a retry', async () => {
-  const { runSupervised } = require('../runner/supervisor.cjs');
+  const { runSupervised } = require('../runner/process/supervisor.cjs');
   const options = fixture('');
   fs.writeFileSync(options.addon, `let alive=true; const value=(${native.toString()})([]); value.pollEvents=()=>alive; value.runtime.quit=()=>{alive=false;}; module.exports=value;`);
   options.assetPreparation = 'off';
@@ -1101,7 +1103,7 @@ test('a failed reload flush leaves the current session running and permits a ret
 });
 
 test('supervisor forwards termination to the active session without starting a replacement', async () => {
-  const { runSupervised } = require('../runner/supervisor.cjs');
+  const { runSupervised } = require('../runner/process/supervisor.cjs');
   const options = fixture("NativeHost.storage.writeText('ready','yes');globalThis.__pmjsTick=()=>{};globalThis.__pmjsRender=()=>{};");
   fs.writeFileSync(options.addon, `let alive=true; const value=(${native.toString()})([]); value.pollEvents=()=>alive; value.runtime.quit=()=>{alive=false;}; module.exports=value;`);
   fs.mkdirSync(options.saveRoot, { recursive: true });

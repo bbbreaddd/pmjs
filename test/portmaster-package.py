@@ -547,7 +547,7 @@ class PortMasterPackage(unittest.TestCase):
         subprocess.run(['node', '-e', """
 const fs = require('node:fs');
 const path = require('node:path');
-const { buildPortPreparation, verifyPortDescriptor } = require('./runner/port-preparation.cjs');
+const { buildPortPreparation, verifyPortDescriptor } = require('./runner/preparation/processors.cjs');
 const [bundleRoot, processor] = process.argv.slice(1);
 const file = path.join(bundleRoot, 'pmjs.json');
 const descriptor = JSON.parse(fs.readFileSync(file));

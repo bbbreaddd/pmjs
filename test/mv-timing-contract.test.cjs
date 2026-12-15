@@ -405,7 +405,7 @@ test('invalid timing options fail before wrapping authored scene updates', () =>
 });
 
 test('installer consumes runner-normalized timing without reading timing environment variables', () => {
-  const { parseTimingConfig } = require('../runner/index.cjs');
+  const { parseTimingConfig } = require('../runner/config.cjs');
   for (const env of [{}, { PMJS_RENDER_HZ: '30', PMJS_CATCHUP_MODE: 'smooth' },
     { PMJS_RENDER_HZ: '120' }, { PMJS_RENDER_HZ: '60', PMJS_UNCAPPED: '1' }]) {
     const timing = parseTimingConfig(env);

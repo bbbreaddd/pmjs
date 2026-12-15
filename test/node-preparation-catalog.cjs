@@ -6,9 +6,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { temporaryDirectory } = require('./helpers/temp.cjs');
 const { png } = require('./helpers/png.cjs');
-const { prepareGameAssets } = require('../runner/preparation.cjs');
-const { loadCatalog } = require('../runner/preparation-catalog.cjs');
-const { reader } = require('../runner/port-preparation.cjs');
+const { prepareGameAssets } = require('../runner/preparation/index.cjs');
+const { loadCatalog } = require('../runner/preparation/catalog.cjs');
+const { reader } = require('../runner/preparation/processors.cjs');
 const native = require(path.resolve(process.argv[2]));
 const root = temporaryDirectory('node-preparation-catalog-');
 const gameRoot = path.join(root, 'game');
@@ -176,8 +176,8 @@ async function run() {
   mapWarm.releaseCacheLease();
   fs.writeFileSync(brokenMap, JSON.stringify({ tilesetId: 1, width: 1, height: 1, data: [0, 0, 0, 0, 0, 0] }));
   assert.equal(await loadCatalog(mapOptions), null, 'repaired maps invalidate a recorded map failure');
-  const { GameFileLayer } = require('../runner/game-preparation.cjs');
-  const { clearPreparedResources } = require('../runner/preparation.cjs');
+  const { GameFileLayer } = require('../runner/preparation/game-files.cjs');
+  const { clearPreparedResources } = require('../runner/preparation/index.cjs');
   const publish = plugin => {
     const layer = new GameFileLayer(options.cacheRoot, 'catalog-overlay', native.assets);
     try {

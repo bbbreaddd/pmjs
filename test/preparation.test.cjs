@@ -6,9 +6,9 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { temporaryDirectory } = require('./helpers/temp.cjs');
 const { preparationLocks } = require('./helpers/preparation-lock.cjs');
-const { prepareGameAssets, summarizePreparation } = require('../runner/preparation.cjs');
-const { openPreparation } = require('../runner/preparation-state.cjs');
-const { loadCatalog } = require('../runner/preparation-catalog.cjs');
+const { prepareGameAssets, summarizePreparation } = require('../runner/preparation/index.cjs');
+const { openPreparation } = require('../runner/preparation/state.cjs');
+const { loadCatalog } = require('../runner/preparation/catalog.cjs');
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==', 'base64');
 const hash = value => crypto.createHash('sha256').update(value).digest('hex');
 function fixture() {
@@ -59,8 +59,8 @@ test('invalidation callbacks do not retain completed preparation or catalog payl
     const fs = require('node:fs'), path = require('node:path'), assert = require('node:assert/strict');
     const { temporaryDirectory } = require(${JSON.stringify(require.resolve('./helpers/temp.cjs'))});
     const { preparationLocks } = require(${JSON.stringify(require.resolve('./helpers/preparation-lock.cjs'))});
-    const { prepareGameAssets } = require(${JSON.stringify(require.resolve('../runner/preparation.cjs'))});
-    const { loadCatalog } = require(${JSON.stringify(require.resolve('../runner/preparation-catalog.cjs'))});
+    const { prepareGameAssets } = require(${JSON.stringify(require.resolve('../runner/preparation/index.cjs'))});
+    const { loadCatalog } = require(${JSON.stringify(require.resolve('../runner/preparation/catalog.cjs'))});
     const PNG = Buffer.from(${JSON.stringify(PNG.toString('base64'))}, 'base64');
     const fixture = ${fixture.toString()};
     async function collect() { for (let i = 0; i < 4; i++) { await new Promise(setImmediate); global.gc(); } }
@@ -248,22 +248,22 @@ test('startup catalogs survive unrelated runner edits and explain incompatible v
 
   const runner = path.join(f.root, 'runner');
   fs.cpSync(path.join(__dirname, '../runner'), runner, { recursive: true });
-  for (const name of ['asset-preparation.cjs', 'map-preparation.cjs', 'preparation-catalog.cjs'])
+  for (const name of ['preparation/assets.cjs', 'preparation/maps.cjs', 'preparation/catalog.cjs'])
     fs.appendFileSync(path.join(runner, name), '\n// Formatting-only change.\n');
-  const { loadCatalog: loadUpdatedCatalog } = require(path.join(runner, 'preparation-catalog.cjs'));
+  const { loadCatalog: loadUpdatedCatalog } = require(path.join(runner, 'preparation/catalog.cjs'));
   const warm = await loadUpdatedCatalog(options);
   assert.ok(warm?.images.catalogHit, 'compatible code updates reuse the existing catalog');
   warm.releaseCacheLease();
   assert.equal(f.jobs.length, 1);
 
   for (const [moduleName, revision, value, component] of [
-    ['asset-preparation.cjs', 'CACHE_VERSION', 999, 'imageFormat'],
-    ['map-demand.cjs', 'COMPILER_VERSION', 'fixture-map-compiler', 'mapCompiler'],
+    ['preparation/asset-format.cjs', 'CACHE_VERSION', 999, 'imageFormat'],
+    ['preparation/map-demand.cjs', 'COMPILER_VERSION', 'fixture-map-compiler', 'mapCompiler'],
   ]) {
     const revisedRunner = path.join(f.root, component);
     fs.cpSync(runner, revisedRunner, { recursive: true });
     fs.appendFileSync(path.join(revisedRunner, moduleName), `\nmodule.exports.${revision} = ${JSON.stringify(value)};\n`);
-    const revised = require(path.join(revisedRunner, 'preparation-catalog.cjs'));
+    const revised = require(path.join(revisedRunner, 'preparation/catalog.cjs'));
     assert.equal(await revised.loadCatalog(options), null);
     assert.ok(f.warnings.at(-1).includes('catalog signature changed: ' + component));
   }
@@ -950,7 +950,7 @@ test('deleting every map removes its registrations and unused results', async ()
 
 
 test('legacy generated outputs are reclaimed only after their live leases release them', async () => {
-  const { createLease } = require('../runner/preparation-lifetime.cjs');
+  const { createLease } = require('../runner/preparation/lifetime.cjs');
   const f = fixture(), key = 'a'.repeat(64), directory = path.join(f.options.cacheRoot, 'entries', key);
   fs.mkdirSync(directory, { recursive: true });
   fs.writeFileSync(path.join(directory, 'page-0.png'), PNG);
@@ -991,7 +991,7 @@ test('runtime compression and lossless settings override packaged defaults', asy
 });
 
 test('warm startup catalog skips reading and hashing unchanged portable asset index', async t => {
-  const { prepareStartupAssets } = require('../runner/index.cjs');
+  const { prepareStartupAssets } = require('../runner/preparation/startup.cjs');
   const f = fixture(), assets = f.options.native.assets;
   assets.installPrepared = (entries, capture) => {
     for (const entry of entries) if (capture) entry.pageIdentities = entry.descriptor.pages.map(() => 'page-id');

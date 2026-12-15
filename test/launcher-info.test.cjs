@@ -57,7 +57,7 @@ test('--build-info remains an implemented, version-free launcher command', () =>
 });
 
 test('recover-save restores a missing file without replacing an occupied slot', () => {
-  const { createStorage, createSaveRecovery } = require('../runner/storage.cjs');
+  const { createStorage, createSaveRecovery } = require('../runner/filesystem/storage.cjs');
   const root = temporaryDirectory('pmjs-recover-save-command-');
   fs.writeFileSync(path.join(root, 'build-info.json'), JSON.stringify({
     source: { dirty: true, commit: 'abc123' }

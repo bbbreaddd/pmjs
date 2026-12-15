@@ -4,7 +4,7 @@ const test = require('node:test');
 const fs = require('node:fs');
 const path = require('node:path');
 const { temporaryDirectory } = require('./helpers/temp.cjs');
-const { adoptInstalledLease } = require('../runner/preparation-lifetime.cjs');
+const { adoptInstalledLease } = require('../runner/preparation/lifetime.cjs');
 
 test('installed lease adoption deduplicates warm loads and protects prior lazy readers', async () => {
   const root = temporaryDirectory('installed-lease-'), assets = {};

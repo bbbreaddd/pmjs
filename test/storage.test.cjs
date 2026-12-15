@@ -6,7 +6,7 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 const { loadPmjsRuntime, runModule } = require('./helpers/runtime-context.cjs');
-const { createStorage, createGameFilesystem, createSaveRecovery } = require('../runner/storage.cjs');
+const { createStorage, createGameFilesystem, createSaveRecovery } = require('../runner/filesystem/storage.cjs');
 const { temporaryDirectory } = require('./helpers/temp.cjs');
 
 test('localStorage v2 namespace avoids legacy collisions and clears both namespaces', () => {

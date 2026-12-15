@@ -5,7 +5,7 @@ const { temporaryDirectory } = require('../../helpers/temp.cjs');
 const path = require('node:path');
 const vm = require('node:vm');
 const test = require('node:test');
-const { createStorage } = require('../../../runner/storage.cjs');
+const { createStorage } = require('../../../runner/filesystem/storage.cjs');
 const source = fs.readFileSync(path.join(__dirname, '../../../patches/isat/auxiliary-storage.js'), 'utf8');
 const encode = value => Buffer.from(value).toString('base64');
 

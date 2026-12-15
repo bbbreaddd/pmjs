@@ -4,7 +4,9 @@ const fs = require('node:fs');
 const fsp = fs.promises;
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { readBoundedFile, fileIdentity, fileIdentityMatches } = require('./preparation-files.cjs');
+const { inspectPacked, readBoundedFile, fileIdentity, fileIdentityMatches } = require('./files.cjs');
+const { retainLeases } = require('./lifetime.cjs');
+const { readState, validState } = require('./metadata.cjs');
 const maximumPackBytes = 64 * 1024 * 1024;
 const filename = 'packed-images.json';
 const maximumIndexBytes = 16 * 1024 * 1024;
@@ -146,24 +148,6 @@ async function publishPackedIndex(root, data, onPublished) {
   } finally { await fsp.rm(temporary, { force: true }); }
 }
 
-async function inspectPacked(item, verify) {
-  if (verify) {
-    const handle = await fsp.open(item.pack, 'r');
-    try {
-      const before = identity(await handle.stat({ bigint: true }));
-      const digest = crypto.createHash('sha256'), buffer = Buffer.alloc(256 * 1024);
-      for (let offset = 0; offset < item.size;) {
-        const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, item.size - offset), item.offset + offset);
-        if (!bytesRead) throw new Error('truncated prepared pack');
-        digest.update(buffer.subarray(0, bytesRead)); offset += bytesRead;
-      }
-      if (digest.digest('hex') !== item.hash || before !== identity(await handle.stat({ bigint: true })))
-        throw new Error('packed image checksum differs');
-    } finally { await handle.close(); }
-  }
-  return { hash: item.hash, size: item.size, header: Buffer.from(item.header, 'base64'), reused: !verify };
-}
-
 async function packCache(root, assets, { maximumBytes = maximumPackBytes, verifyHashes = false, compact = false } = {}) {
   root = await fsp.realpath(root);
   if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 32 || maximumBytes > maximumPackBytes)
@@ -190,13 +174,11 @@ async function packCache(root, assets, { maximumBytes = maximumPackBytes, verify
   }
   let output;
   try {
-    const { retainLeases } = require('./preparation-lifetime.cjs');
     await retainLeases(root, new Set());
     if ((await fsp.readdir(root)).some(name => /^\.lease-\d+-[a-f0-9]+\.json$/.test(name)))
       throw new Error('preparation cache has live readers');
     assets.installPackedFiles?.([]);
     const previous = await readPackedIndex(root).catch(() => ({ entries: new Map(), packs: [], invalid: true }));
-    const { readState, validState } = require('./preparation-state.cjs');
     const state = await readState(path.join(root, 'preparation-state.json'));
     if (!validState(state)) throw new Error('invalid preparation state');
     const pending = new Map();
@@ -339,4 +321,4 @@ async function packCache(root, assets, { maximumBytes = maximumPackBytes, verify
   }
 }
 
-module.exports = { loadPackedCache, inspectPacked, packCache, repairPackedCache };
+module.exports = { loadPackedCache, packCache, repairPackedCache };

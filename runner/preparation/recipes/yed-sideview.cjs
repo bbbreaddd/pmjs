@@ -2,7 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { parsePluginManifest } = require('./plugin-manifest.cjs');
+const { parsePluginManifest } = require('../../plugin-manifest.cjs');
 async function readImageMetadata(read, logger = console) {
   let olivia = false;
   const frames = new Map();

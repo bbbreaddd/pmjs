@@ -1,7 +1,7 @@
 'use strict';
 
 const path = require('node:path');
-const { packCache } = require('../runner/packed-cache.cjs');
+const { packCache } = require('../runner/preparation/packed-cache.cjs');
 
 const args = process.argv.slice(2);
 const flags = new Set(args.slice(2));

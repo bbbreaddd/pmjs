@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const { temporaryDirectory } = require('./helpers/temp.cjs');
-const { startupFiles, runtimeIdentity } = require('../runner/startup-files.cjs');
+const { startupFiles, runtimeIdentity } = require('../runner/filesystem/startup-files.cjs');
 
 test('startup receipts reuse unchanged bytes and rehash edits, replacements, upgrades and explicit verification', () => {
   const root = temporaryDirectory('startup-files-'), file = path.join(root, 'input');
@@ -101,7 +101,8 @@ test('composition identity follows plugin parser changes and ignores documentati
   }
   const parser = path.join(share, 'runner/plugin-manifest.cjs');
   fs.copyFileSync(path.join(__dirname, '../runner/plugin-manifest.cjs'), parser);
-  fs.copyFileSync(path.join(__dirname, '../runner/file-overrides.cjs'), path.join(share, 'runner/file-overrides.cjs'));
+  fs.mkdirSync(path.join(share, 'runner/filesystem'));
+  fs.copyFileSync(path.join(__dirname, '../runner/filesystem/file-overrides.cjs'), path.join(share, 'runner/filesystem/file-overrides.cjs'));
   const game = path.join(root, 'game');
   fs.mkdirSync(path.join(game, 'js/libs'), { recursive: true });
   fs.writeFileSync(path.join(game, 'js/libs/pixi.js'), 'PIXI.VERSION = "4.5.4";');

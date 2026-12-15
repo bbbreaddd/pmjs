@@ -6,7 +6,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const test = require('node:test');
 const { spawnSync } = require('node:child_process');
-const { createGameFilesystem, createStorage } = require('../runner/storage.cjs');
+const { createGameFilesystem, createStorage } = require('../runner/filesystem/storage.cjs');
 const native = require(process.env.PMJS_NATIVE_ADDON || path.resolve(__dirname, '../build/pmjs_native.node'));
 
 const base = temporaryDirectory('pmjs-game-files-base-');
@@ -156,7 +156,7 @@ test('native and save reader finalizers close abandoned descriptors', () => {
   const script = `
     const assert = require('node:assert/strict'), fs = require('node:fs'), os = require('node:os'), path = require('node:path');
     const native = require(${JSON.stringify(process.env.PMJS_NATIVE_ADDON || path.resolve(__dirname, '../build/pmjs_native.node'))});
-    const { createStorage } = require(${JSON.stringify(path.resolve(__dirname, '../runner/storage.cjs'))});
+    const { createStorage } = require(${JSON.stringify(path.resolve(__dirname, '../runner/filesystem/storage.cjs'))});
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pmjs-reader-gc-'));
     fs.writeFileSync(path.join(root, 'input'), 'abcdef');
     native.initialize({ gameRoot: root, assetRoot: '', width: 16, height: 16, windowTitle: 'reader finalizers' });

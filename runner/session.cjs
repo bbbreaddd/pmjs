@@ -19,7 +19,7 @@ sessionProcess.once('disconnect', () => {
   sessionProcess.exit(1);
 });
 try { fs.writeSync(2, '[pmjs] worker-start pid=' + sessionProcess.pid + '\n'); } catch (_) {}
-require('./logging.cjs').installConsoleLogging();
+require('./diagnostics/logging.cjs').installConsoleLogging();
 const { run } = require('./index.cjs');
 let captureMemorySnapshot = null;
 function sendDiagnosticsReady() {

@@ -18,7 +18,7 @@ On the target device, run from the copied runtime directory:
 
 ## Contribution
 
-The native host lives in `src/`. JavaScript compatibility layers live in `js/`. Startup and process management live in `runner/`.
+The native host lives in `src/`. JavaScript compatibility layers live in `js/`. The `runner/` entry points start the game and drive the frame loop. Its `process/`, `diagnostics/` and `filesystem/` directories handle supervision, reporting and storage. `runner/preparation/` processes game resources and keeps offline generation in `offline/`.
 
 Run the JavaScript tests with:
 

@@ -5,11 +5,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { preparationLocks } = require('./helpers/preparation-lock.cjs');
-const { prepareGameAssets } = require('../runner/preparation.cjs');
-const { loadCatalog } = require('../runner/preparation-catalog.cjs');
+const { prepareGameAssets } = require('../runner/preparation/index.cjs');
+const { loadCatalog } = require('../runner/preparation/catalog.cjs');
 const { temporaryDirectory } = require('./helpers/temp.cjs');
 const { buildPortPreparation, verifyPortDescriptor, reader, loadProcessor } =
-  require('../runner/port-preparation.cjs');
+  require('../runner/preparation/processors.cjs');
 
 const PROCESSOR_ID = 'fixture-prepared';
 const TRANSFORM_PREFIX = Buffer.from('fixture-processed:', 'latin1');
@@ -326,10 +326,10 @@ test('warm catalogs repeat port discovery and reject new eligible inputs and cha
 });
 
 test('runner refresh activates new artifact mappings and verification covers the final configuration', async t => {
-  const { createPreparationLifecycle } = require('../runner/index.cjs');
+  const { createPreparationLifecycle } = require('../runner/preparation/startup.cjs');
   const f = fixture(); f.writeSources('A', 'declined');
   const descriptors = buildPortPreparation({ bundleRoot: f.bundle, processors: [f.processor] });
-  const marker = require('../runner/preparation-catalog.cjs').rebuildMarker;
+  const marker = require('../runner/preparation/catalog.cjs').rebuildMarker;
   const storage = new Map([[marker, 'requested-repair']]);
   const assets = { ...preparationLocks(),
     sourcePath: source => f.source(source),
@@ -363,7 +363,7 @@ test('runner refresh activates new artifact mappings and verification covers the
 });
 
 test('bundled and adapter processors retain eager preparation with OneLoader', () => {
-  const { createPreparationLifecycle } = require('../runner/index.cjs');
+  const { createPreparationLifecycle } = require('../runner/preparation/startup.cjs');
   const f = fixture();
   const native = { runtime: { oneLoader: {} } };
   buildPortPreparation({ bundleRoot: f.bundle, processors: [f.processor] });
@@ -376,7 +376,7 @@ test('bundled and adapter processors retain eager preparation with OneLoader', (
 });
 
 test('bundled processors run at startup with image preparation disabled', async t => {
-  const { createPreparationLifecycle } = require('../runner/index.cjs');
+  const { createPreparationLifecycle } = require('../runner/preparation/startup.cjs');
   const f = fixture(); f.writeSources('A', 'declined');
   buildPortPreparation({ bundleRoot: f.bundle, processors: [f.processor] });
   const assets = { ...preparationLocks(),
@@ -394,7 +394,7 @@ test('bundled processors run at startup with image preparation disabled', async 
 });
 
 test('disabled runner preparation remains disabled during overlay refresh', async () => {
-  const { createPreparationLifecycle } = require('../runner/index.cjs');
+  const { createPreparationLifecycle } = require('../runner/preparation/startup.cjs');
   const native = { runtime: { oneLoader: {} }, assets: { installPrepared: entries => assert.deepEqual(entries, []) } };
   const lifecycle = createPreparationLifecycle({ assetPreparation: { enabled: false } }, native, null);
   assert.equal(lifecycle.deferred, false);

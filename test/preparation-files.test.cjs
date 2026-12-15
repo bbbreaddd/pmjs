@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const test = require('node:test');
 const { temporaryDirectory } = require('./helpers/temp.cjs');
-const { fileIdentity, preparationFiles } = require('../runner/preparation-files.cjs');
+const { fileIdentity, preparationFiles } = require('../runner/preparation/files.cjs');
 const copyFiles = () => preparationFiles({ data: { files: {} }, checkpoint: async () => {} });
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 

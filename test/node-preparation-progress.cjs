@@ -4,7 +4,7 @@ process.env.PMJS_GRAPHICS_DIAGNOSTICS = '1';
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const fs = require('node:fs');
-const { progressLines } = require('../runner/index.cjs');
+const { progressLines } = require('../runner/preparation/progress.cjs');
 const { performance } = require('node:perf_hooks');
 const native = require(path.resolve(process.argv[2]));
 native.initialize({ gameRoot: path.resolve(process.argv[3]), assetRoot: '',

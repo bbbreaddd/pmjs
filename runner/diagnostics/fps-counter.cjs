@@ -1,5 +1,5 @@
 'use strict';
-const { loadFallbackText } = require('./fallback-font.cjs');
+const { loadFallbackText } = require('../fallback-font.cjs');
 
 function createFpsCounter(native, globals = globalThis) {
   let canvas, fallbackText, start, frames = 0, steps = 0, firstSteps = 0;
@@ -37,7 +37,7 @@ function createFpsCounter(native, globals = globalThis) {
     start = now; frames = 0; firstSteps = steps;
     if (!canvas) {
       canvas = native.canvas.create(136, 56);
-      fallbackText = loadFallbackText(__dirname);
+      fallbackText = loadFallbackText();
     }
     native.canvas.clearRect(canvas.handle, 0, 0, 136, 56);
     native.canvas.fillRect(canvas.handle, 0, 0, 136, 56, 0x000000cc);

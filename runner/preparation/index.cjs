@@ -1,10 +1,11 @@
 'use strict';
 
 const path = require('node:path');
-const { openPreparation, inventory, createInvalidators } = require('./preparation-state.cjs');
-const { prepareAssetsPhase } = require('./asset-preparation.cjs');
-const { prepareMapsPhase } = require('./map-preparation.cjs');
-const { prepareForRun } = require('./port-preparation.cjs');
+const { openPreparation, inventory, createInvalidators } = require('./state.cjs');
+const { prepareAssetsPhase } = require('./assets.cjs');
+const { prepareMapsPhase } = require('./maps.cjs');
+const { saveCatalog } = require('./catalog.cjs');
+const { prepareForRun } = require('./processors.cjs');
 
 function clearPreparedResources(native) {
   native.assets.installPrepared?.([]);
@@ -149,7 +150,7 @@ async function prepareGameAssets(options) {
           .map(([, record]) => [record.id, record.outputs['data.pma1']]));
         await session.finish(options.fastStartup ? async () => {
           result.portArtifactHashes = artifactHashes();
-          try { result.catalogSaved = await require('./preparation-catalog.cjs').saveCatalog(options, session, result); }
+          try { result.catalogSaved = await saveCatalog(options, session, result); }
           catch (error) { logger.warn('[pmjs] cannot save startup catalog: ' + error.message); }
           return result.catalogSaved;
         } : null);
@@ -215,4 +216,32 @@ function summarizePreparation(value) {
   return summary;
 }
 
-module.exports = { prepareGameAssets, summarizePreparation, clearPreparedResources };
+async function prepareAssets(options) {
+  const onProgress = options.onProgress || (() => {});
+  const result = await prepareGameAssets({
+    ...options,
+    maps: false,
+    onProgress: value => {
+      if (value.phase !== 'start') onProgress(value);
+    }
+  });
+  if (result.images) result.images.releaseCacheLease = result.releaseCacheLease;
+  return result.images;
+}
+
+async function prepareMaps(options) {
+  const onProgress = options.onProgress || (() => {});
+  const result = await prepareGameAssets({
+    ...options,
+    portableIndex: { maps: options.portableIndex },
+    images: false,
+    maps: true,
+    onProgress: value => {
+      if (value.phase !== 'start') onProgress(value);
+    }
+  });
+  if (result.maps) result.maps.releaseCacheLease = result.releaseCacheLease;
+  return result.maps;
+}
+
+module.exports = { prepareGameAssets, prepareAssets, prepareMaps, summarizePreparation, clearPreparedResources };

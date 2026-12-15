@@ -8,8 +8,9 @@ const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const test = require('node:test');
 const { temporaryDirectory } = require('./helpers/temp.cjs');
-const { readAssetIndex, loadAssetIndex, offlineFilesystem, assetIndexArtifacts } = require('../runner/asset-index.cjs');
-const { COMPILER_VERSION } = require('../runner/map-demand.cjs');
+const { offlineFilesystem } = require('../runner/preparation/offline/asset-index.cjs');
+const { readAssetIndex, loadAssetIndex, assetIndexArtifacts } = require('../runner/preparation/portable-index.cjs');
+const { COMPILER_VERSION } = require('../runner/preparation/map-demand.cjs');
 const identity = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 test('offline bundle indexing records authored picture grids as portable policies', async t => {
@@ -44,7 +45,7 @@ test('offline bundle indexing records authored picture grids as portable policie
     classifyImageStorage() { throw new Error('storage classification is outside this fixture'); } } };
   require.cache[addon] = { exports: native };
   t.after(() => { delete require.cache[addon]; });
-  const { generateAssetIndex } = require('../runner/asset-index.cjs');
+  const { generateAssetIndex } = require('../runner/preparation/offline/asset-index.cjs');
   const options = { width: 816, height: 624, assetPreparation: { enabled: true, maps: false, recipes: [], pageCodec: 'png' } };
   await generateAssetIndex({ root, gameRoot, output, options });
   const recipe = { source, sourceHash: crypto.createHash('sha256').update(image).digest('hex'), grid: [3, 2] };
@@ -52,7 +53,7 @@ test('offline bundle indexing records authored picture grids as portable policie
   assert.deepEqual(seen, [recipe, null, null]);
   assert.deepEqual(policies[source].recipe, recipe);
   assert.equal(policies[source].inferredRecipe, true);
-  const { offlineRecipeResolver } = require('../runner/offline-picture-grids.cjs');
+  const { offlineRecipeResolver } = require('../runner/preparation/offline/picture-grids.cjs');
   const resolve = await offlineRecipeResolver(gameRoot);
   assert.deepEqual(await resolve(source, recipe.sourceHash), recipe);
   for (const rejected of [conflict, uncertain]) {
@@ -79,7 +80,7 @@ test('generated map indexes omit local source metadata without changing cached d
     width: 48, height: 48, regions: [{ rect: [0, 0, 48, 48], atlas: [1, 1, 48, 48], page: 0 }] });
   const descriptor = Object.freeze({ version: 1, halo: 1,
     pages: [{ path: 'tiles-0.png', width: 50, height: 50 }], sources: Object.freeze([source]) });
-  const preparation = require('../runner/preparation.cjs');
+  const preparation = require('../runner/preparation/index.cjs');
   let failedFiles = 1;
   t.mock.method(preparation, 'prepareGameAssets', async ({ logger }) => {
     const corruptImage = 'img/characters/corrupt.png';
@@ -91,7 +92,7 @@ test('generated map indexes omit local source metadata without changing cached d
         descriptor, outputs: [{ path: 'tiles-0.png', hash: checksum }] }],
     } };
   });
-  const modulePath = require.resolve('../runner/asset-index.cjs');
+  const modulePath = require.resolve('../runner/preparation/offline/asset-index.cjs');
   const originalModule = require.cache[modulePath];
   delete require.cache[modulePath];
   t.after(() => { require.cache[modulePath] = originalModule; });
@@ -151,7 +152,7 @@ for (const consumer of [false, true]) test(`offline audio indexing ${consumer ? 
       if(bytes.toString('ascii',0,4)!=='OggS')throw new Error('expected plaintext audio');module.exports.calls++;return null;}}]};`);
   }
   const cacheRoot = path.join(root, 'cache');
-  const { generateAssetIndex } = require('../runner/asset-index.cjs');
+  const { generateAssetIndex } = require('../runner/preparation/offline/asset-index.cjs');
   const result = await generateAssetIndex({ root, gameRoot, output, cacheRoot, includeAssets: false,
     options: { width: 64, height: 64, assetPreparation: { enabled: true, maps: false, recipes: [], pageCodec: 'png' } } });
   assert.equal(result.warningCount, 0);
@@ -485,7 +486,7 @@ test('portable settings survive incompatible calculated image data', () => {
 });
 
 test('game preparation supplies the same metadata to offline indexing and live reads', () => {
-  const { prepareGameFiles } = require('../runner/game-preparation.cjs');
+  const { prepareGameFiles } = require('../runner/preparation/game-files.cjs');
   const root = temporaryDirectory('prepared-index-metadata-');
   const gameRoot = path.join(root, 'game'), cacheRoot = path.join(root, 'cache');
   fs.mkdirSync(path.join(gameRoot, 'data'), { recursive: true });

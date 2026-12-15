@@ -3,8 +3,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { validStorageDecision } = require('./asset-preparation.cjs');
-const { fileIdentity } = require('./preparation-files.cjs');
+const { validStorageDecision } = require('../asset-format.cjs');
+const { fileIdentity } = require('../files.cjs');
 
 const hash = value => crypto.createHash('sha256').update(value).digest('hex');
 

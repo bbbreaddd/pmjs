@@ -2,7 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { validRecipes, astcSettings, validLosslessPrefixes } = require('./asset-preparation.cjs');
+const { validRecipes, astcSettings, validLosslessPrefixes } = require('./preparation/asset-format.cjs');
 
 function resolveDefaults(input) {
   let title = input.title;

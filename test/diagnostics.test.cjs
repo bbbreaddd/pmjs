@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { memoryState, memoryPressure, parseProcessStatus, processMappingDetails, gameContext, createDiagnostics } = require('../runner/diagnostics.cjs');
+const { memoryState, memoryPressure, parseProcessStatus, processMappingDetails, gameContext, createDiagnostics } = require('../runner/diagnostics/diagnostics.cjs');
 
 const MiB = 1024 * 1024;
 
@@ -273,7 +273,7 @@ test('supervisor memory snapshot captures separate V8 and native allocation cate
 });
 
 test('cgroup v2 descendant paths are probed before cgroup mount root', () => {
-  const { readCgroupFile } = require('../runner/diagnostics.cjs');
+  const { readCgroupFile } = require('../runner/diagnostics/diagnostics.cjs');
   const seen = [];
   const reader = { readFileSync(name) {
     seen.push(name);
@@ -286,7 +286,7 @@ test('cgroup v2 descendant paths are probed before cgroup mount root', () => {
 });
 
 test('reclamation sampling shares bounded headroom accounting without detailed metrics', () => {
-  const { reclamationMemoryState } = require('../runner/diagnostics.cjs');
+  const { reclamationMemoryState } = require('../runner/diagnostics/diagnostics.cjs');
   const files = {
     '/proc/self/cgroup': '0::/game\n',
     '/proc/meminfo': 'MemAvailable: 140000 kB\n',
@@ -314,7 +314,7 @@ test('reclamation sampling includes process swap without reading memory mappings
   } };
   const memoryUsage = () => assert.fail('full memoryUsage is unnecessary');
   memoryUsage.rss = () => 400 * MiB;
-  const state = require('../runner/diagnostics.cjs').reclamationMemoryState({ reader,
+  const state = require('../runner/diagnostics/diagnostics.cjs').reclamationMemoryState({ reader,
     processObject: { pid: 123, memoryUsage },
     osObject: { totalmem: () => 1024 * MiB, freemem: () => 0 } });
   assert.equal(state.swapBytes, 64000 * 1024);

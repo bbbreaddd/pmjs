@@ -4,11 +4,11 @@ const fs = require('node:fs');
 const fsp = fs.promises;
 const path = require('node:path');
 const crypto = require('node:crypto');
-const vm = require('node:vm');
-const { parsePluginManifest } = require('./plugin-manifest.cjs');
+const { parsePluginManifest } = require('../plugin-manifest.cjs');
 const { performance } = require('node:perf_hooks');
-const { resolveFileOverride } = require('./file-overrides.cjs');
-const { installationReport } = require('./preparation-state.cjs');
+const { resolveFileOverride } = require('../filesystem/file-overrides.cjs');
+const { installationReport } = require('./state.cjs');
+const { decryptFile } = require('./encryption.cjs');
 const { COMPILER_VERSION, mapContract, geometryEstimate, engineTilemap, compileRpgMap, compileTiledMap } = require('./map-demand.cjs');
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const identity = object => hash(JSON.stringify(object));
@@ -252,7 +252,7 @@ async function prepareMapsPhase({ gameRoot, cacheRoot, native, width = 816, heig
         try {
           ++result.snapshotDecryptions;
           const size = await files.size(input.file);
-          const { hash: decryptedHash } = await require('./asset-preparation.cjs').decryptFile(
+          const { hash: decryptedHash } = await decryptFile(
             input.file, temporary, input.encryptionKey, '.png', files, size);
           if (await digest(input.file) !== input.sourceHash ||
               native.assets.sourceIdentity(input.resolvedSource) !== input.sourceIdentity)
@@ -854,19 +854,5 @@ async function prepareMapsPhase({ gameRoot, cacheRoot, native, width = 816, heig
   }
   return result;
 }
-async function prepareMaps(options) {
-  const onProgress = options.onProgress || (() => {});
-  const result = await require('./preparation.cjs').prepareGameAssets({
-    ...options,
-    portableIndex: { maps: options.portableIndex },
-    images: false,
-    maps: true,
-    onProgress: value => {
-      if (value.phase !== 'start') onProgress(value);
-    }
-  });
-  if (result.maps) result.maps.releaseCacheLease = result.releaseCacheLease;
-  return result.maps;
-}
 
-module.exports = { prepareMapsPhase, prepareMaps, validTileDescriptor, validateEntry, identity, engineContract };
+module.exports = { prepareMapsPhase, validTileDescriptor, engineContract };
