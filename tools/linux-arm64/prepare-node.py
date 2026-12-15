@@ -43,10 +43,17 @@ def inventory(root, *, expected=None, stat_cache=None):
     return result
 
 
+def source_identity(spec):
+    if spec.get('build') == 'arm64-pointer-compression':
+        return {**spec, 'rustPatchSha256': digest(ROOT / 'node-rust-arm64.patch')}
+    return spec
+
+
 def verify(root, spec, *, stat_cache=None):
     record = json.loads((root / 'pmjs-node.json').read_text())
     expected = record.get('files') if isinstance(record.get('files'), dict) else None
-    if record.get('layout') != 'runtime-sdk' or record['source'] != spec or expected != inventory(root, expected=expected, stat_cache=stat_cache):
+    if (record.get('layout') != 'runtime-sdk' or record['source'] != source_identity(spec) or
+            expected != inventory(root, expected=expected, stat_cache=stat_cache)):
         raise ValueError('Node SDK identity mismatch; run prepare-node.py to restore it')
     for name in ['bin/node', 'include/node/node_api.h', 'LICENSE']:
         if not (root / name).is_file():
@@ -64,7 +71,7 @@ def build_arm64(source, output, sdk, jobs):
     tools.mkdir()
     libc = sdk / 'zig/lib/libc/include'
     probe_flags = ['--target=aarch64-linux-gnu', '-nostdlibinc']
-    for directory in ('aarch64-linux-gnu', 'generic-glibc', 'aarch64-linux-any', 'any-linux-any'):
+    for directory in json.loads((ROOT / 'sdk-recipes.json').read_text())['libcIncludes']:
         probe_flags.extend(['-isystem', str(libc / directory)])
     for name, compiler in [('cc', 'clang'), ('c++', 'clang++')]:
         host = shutil.which(compiler + '-20') or shutil.which(compiler)
@@ -113,6 +120,7 @@ def prepare(root, cache, spec, sdk, jobs):
         return
     except (OSError, ValueError, KeyError):
         stat_cache = {}
+    identity = source_identity(spec)
     cache.mkdir(parents=True, exist_ok=True)
     archive = cache / spec['artifact']
     if not archive.is_file() or digest(archive) != spec['sha256']:
@@ -140,7 +148,7 @@ def prepare(root, cache, spec, sdk, jobs):
                         member.name.removeprefix(prefix + '/').startswith(required[2]))]
             source.extractall(stage, members=members, filter='data')
             extracted = stage / prefix
-    record = {'layout': 'runtime-sdk', 'source': spec, 'files': inventory(extracted)}
+    record = {'layout': 'runtime-sdk', 'source': identity, 'files': inventory(extracted)}
     (extracted / 'pmjs-node.json').write_text(json.dumps(record, indent=2) + '\n')
     verify(extracted, spec)
     shutil.rmtree(root, ignore_errors=True)

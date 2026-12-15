@@ -47,6 +47,7 @@ class SdkCache(unittest.TestCase):
         source = self.root / (name + '-original')
         source.mkdir()
         for file, text in files.items():
+            (source / file).parent.mkdir(parents=True, exist_ok=True)
             (source / file).write_text(text)
         if (source / 'configure').exists():
             (source / 'configure').chmod(0o755)
@@ -66,6 +67,28 @@ class SdkCache(unittest.TestCase):
         result = subprocess.check_output([sys.executable, '-c',
             'import ctypes,sys; print(ctypes.CDLL(sys.argv[1]).value())', str(file)], text=True)
         return int(result)
+
+    def test_zig_libc_headers_are_verified_and_restored(self):
+        include = 'lib/libc/include/generic-glibc/stdlib.h'
+        for driver in (self.sdk / 'bin').iterdir():
+            driver.unlink()
+        self.archive('zig', {'zig': 'compiler', include: 'original'})
+        recipe = self.builder.recipes(self.sdk, self.spec)['toolchain']
+        header = self.sdk / 'zig' / include
+        with patch.object(self.builder, 'recipes', return_value={'toolchain': recipe}), \
+                patch.object(self.builder, 'sdk_metadata', return_value={}):
+            (self.tools / 'sdk-recipes.json').write_text(json.dumps(self.spec))
+            self.builder.prepare_locked(self.sdk, 2)
+            for damage in ('missing', 'changed'):
+                if damage == 'missing':
+                    header.unlink()
+                else:
+                    header.write_text('modified')
+                with self.assertRaisesRegex(ValueError, damage + '.*stdlib.h'):
+                    self.builder.prepare_locked(self.sdk, 2, verify=True)
+                self.builder.prepare_locked(self.sdk, 2)
+                self.assertEqual(header.read_text(), 'original')
+                self.builder.prepare_locked(self.sdk, 2, verify=True)
 
     def test_cached_output_detects_preserved_mtime_and_strict_checks_ignore_cache(self):
         file = self.sdk / 'bin/fixture'

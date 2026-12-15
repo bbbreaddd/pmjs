@@ -177,7 +177,7 @@ def publish(sdk, name, stage):
 def recipes(sdk, spec):
     # Increment the recipe revision when compiler or build behavior changes.
     toolchain = {"revision": spec["revision"], "source": spec["sources"]["zig"],
-                 "target": spec["target"], "cpu": spec["cpu"]}
+                 "target": spec["target"], "cpu": spec["cpu"], "libcIncludes": spec["libcIncludes"]}
     sysroot = {"packages": json.loads((ROOT / "sdk-packages.json").read_text()),
                "revision": spec["revision"]}
     result = {"toolchain": toolchain, "sysroot": sysroot}
@@ -214,9 +214,7 @@ def build_component(sdk, name, spec, recipe, jobs):
             download(recipe["packages"]["origin"] + source["Filename"], source["SHA256"])
     elif name == "toolchain":
         zig = sdk / "zig"
-        if (not zig.exists() or not (zig / "zig").exists() or
-                (read_record(sdk, name) or {}).get("recipe") != recipe or
-                cache_reason(sdk, read_record(sdk, name), recipe) == "changed output zig/zig"):
+        if cache_reason(sdk, read_record(sdk, name), recipe):
             shutil.rmtree(zig, ignore_errors=True)
             shutil.rmtree(work / "zig", ignore_errors=True)
             source = extract(download(recipe["source"]["url"], recipe["source"]["sha256"]), work / "zig")
@@ -225,7 +223,10 @@ def build_component(sdk, name, spec, recipe, jobs):
             file = sdk / "bin" / name_
             write_changed(file, text)
             file.chmod(0o755)
-        return [zig / "zig", *[sdk / "bin" / n for n in ["cc", "c++", "ar", "ranlib"]]]
+        files = [zig / "zig", *[sdk / "bin" / n for n in ["cc", "c++", "ar", "ranlib"]]]
+        for directory in recipe["libcIncludes"]:
+            files.extend(files_below(zig / "lib/libc/include" / directory))
+        return files
     else:
         previous = read_record(sdk, name)
         source_recipe = {"source": recipe["source"], "patches": recipe["component"].get("patches", [])}

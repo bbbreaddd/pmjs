@@ -65,6 +65,27 @@ class NodeSdk(unittest.TestCase):
         self.prepare()
         self.assertEqual(header.read_text(), 'include/node/node_api.h')
 
+    def test_arm64_patch_change_rebuilds_cached_node(self):
+        spec = {**self.spec, 'build': 'arm64-pointer-compression'}
+        rust_patch = self.root / 'node-rust-arm64.patch'
+        rust_patch.write_text('initial')
+
+        def build(source, output, sdk, jobs):
+            output.mkdir()
+            for name in ('bin', 'include', 'LICENSE'):
+                (source / name).rename(output / name)
+
+        with patch.object(node, 'ROOT', self.root), patch.object(node, 'build_arm64', side_effect=build) as compile_node:
+            self.prepare(spec)
+            self.prepare(spec)
+            self.assertEqual(compile_node.call_count, 1)
+            rust_patch.write_text('updated')
+            with self.assertRaisesRegex(ValueError, 'identity mismatch'):
+                node.verify(self.output, spec)
+            self.prepare(spec)
+            self.assertEqual(compile_node.call_count, 2)
+            node.verify(self.output, spec)
+
     def test_bad_download_does_not_replace_a_working_sdk(self):
         self.prepare()
         before = (self.output / 'pmjs-node.json').read_bytes()
