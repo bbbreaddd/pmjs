@@ -7,7 +7,7 @@ const crypto = require('node:crypto');
 const test = require('node:test');
 const source = fs.readFileSync(require.resolve('../js/pmjs-plugins/srd/battle-status-gauges.js'), 'utf8');
 
-function fixture({ disabled = false, unknown = false, composed = false } = {}) {
+function fixture({ disabled = false, unknown = false, composed = false, icons = false } = {}) {
   const loaded = new Map(), phases = new Map(), refusals = [], calls = { full: 0, gauge: 0 };
   const config = JSON.parse(source.match(/var knownConfig = ([\s\S]*?);/)[1]);
   config.texts = [];
@@ -54,6 +54,7 @@ function fixture({ disabled = false, unknown = false, composed = false } = {}) {
       if (calls.throwGauge) throw new Error('gauge failure');
     }
     drawGaugeUpgrade() { this.contents._canvas.__pmjsContentRevision++; }
+    drawActorIconsScale() {}
     drawIcons() { this._checkForRefresh.push([this._actor.allIcons(), 'actor.allIcons()']); }
     updateRefreshes() {
       for (const check of this._checkForRefresh) {
@@ -73,11 +74,12 @@ function fixture({ disabled = false, unknown = false, composed = false } = {}) {
   const originals = { refresh: Status.prototype.refresh, update: Status.prototype.updateRefreshes };
   const digest = fn => crypto.createHash('sha256').update(fn.toString().replace(/\r\n/g, '\n')).digest('hex');
   // Independent fixture pipeline; production fingerprint checks still execute.
-  let patched = source.replace(/var knownMethods = ([\s\S]*?);/, (_, json) => {
+  const updateHash = 'ffd96184669de4d75cdbcd5ba90ccca6f0c5fa033941f1d020eead313f466154';
+  const patched = source.replace(/var knownMethods = ([\s\S]*?);/, (_, json) => {
     const hashes = JSON.parse(json);
     for (const name of Object.keys(hashes)) hashes[name] = digest(Status.prototype[name]);
     return 'var knownMethods = ' + JSON.stringify(hashes) + ';';
-  }).replace(/var knownUpdates = .*?;/, 'var knownUpdates = ' + JSON.stringify([digest(originals.update)]) + ';');
+  }).replace(updateHash, digest(originals.update));
   if (unknown) Status.prototype.drawItem = function() { throw new Error('unknown'); };
   if (composed) Status.prototype.updateRefreshes = function() { originals.update.call(this); };
   const context = { __pmjsBuiltinRequire: require, Window_BattleStatusUpgrade: Status,
@@ -97,11 +99,48 @@ function fixture({ disabled = false, unknown = false, composed = false } = {}) {
   Object.assign(context.PMJS.plugins, pluginHooks);
   vm.runInContext(patched, context);
   loaded.get('SRD_BattleStatusCustomizer')();
+  if (icons) {
+    const wrapper = fs.readFileSync(require.resolve('../patches/isat/battle-status-icons.js'), 'utf8')
+      .replace(updateHash, digest(originals.update))
+      .replace('5079c41aea8d86f452570edc42bfd1d5463dca629bf0e68eb3dafc34578ee1d1',
+        digest(Status.prototype.drawActorIconsScale));
+    context.PMJS.isatSourceQualification = { verified: true };
+    context.PMJS.optimizations.install = definition => definition.install();
+    vm.runInContext(wrapper, context);
+    assert.notEqual(Status.prototype.updateRefreshes, originals.update);
+  }
   phases.get('beforeBoot')();
-  return { actor, images, Status, Bitmap, config, calls, refusals, originals,
+  return { context, actor, images, Status, Bitmap, config, calls, refusals, originals,
     window() { const window = new Status(); window.refresh(); return window; },
     speed(window) { window._actor._atbSpeed += 100; window.updateRefreshes(); } };
 }
+
+test('the reviewed ISAT icon wrapper still qualifies for ATB-only updates', () => {
+  const h = fixture({ icons: true }), w = h.window();
+  h.speed(w);
+  assert.deepEqual(h.refusals, []);
+  assert.equal(h.calls.full, 1);
+  assert.equal(h.calls.gauge, 3);
+});
+
+test('ISAT checks the shared drawing and layout contract even when SRD ATB is disabled', () => {
+  for (const change of ['none', 'adapter', 'method', 'layout', 'absorb', 'missing gauge']) {
+    const { context, config, Status, Bitmap, refusals } = fixture({ disabled: true });
+    const pmjs = context.PMJS;
+    pmjs.isatSourceQualification = { verified: true };
+    pmjs.optimizations.isEnabled = id => id === 'isat.retained-battle-hud';
+    pmjs.optimizations.install = definition => definition.install();
+    Object.assign(context, { Bitmap, Window: class {}, Graphics: {}, master2015hp: { isatSnp: {} } });
+    if (change === 'adapter') delete pmjs.plugins.srdBattleStatus;
+    if (change === 'method') Status.prototype.drawIcons = function() {};
+    if (change === 'layout') config.gaugeFontSize = '20';
+    if (change === 'absorb') config.gauges[1].absorb = true;
+    if (change === 'missing gauge') delete config.gauges[5];
+    require('./helpers/runtime-context.cjs').runModule(context, 'patches/isat/battle-hud.js');
+    assert.equal(!!pmjs.isatBattleHud, change === 'none', change);
+    assert.deepEqual(refusals, change === 'none' ? [] : ['unrecognized battle status pipeline or layout']);
+  }
+});
 
 test('ATB decreases, zero and full use one authored gauge draw and preserve styles', () => {
   const h = fixture(), w = h.window();

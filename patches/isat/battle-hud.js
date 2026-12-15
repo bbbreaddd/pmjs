@@ -15,97 +15,25 @@
         PMJS.optimizations.refuse(id, qualification && qualification.reason || 'unqualified battle status sources');
         return;
       }
-      var hash = PMJS.isatMethodHash;
-      var reviewedMethods = {
-        "refresh": "12f3f65a6f4325c0b64102976ca10653727f48865de7007ac382fab0e78df437",
-        "drawItem": "bb6471d0e665817d51c21d6bd596541635b378ba58fc45bf0201ee4ae4d4e493",
-        "drawAllImages": "67f7e85eaa88dfd1a938fe04f94f3e0dbd9cb833ae0b0b316ebf1354ac856e54",
-        "drawAllTexts": "f46bc3ec932384c4a7ca497eaccb880d8f1b3fd09a7c5b043eb1812eb92154e3",
-        "drawAllGauges": "b179edf14d74785a4632fd3ad535d1b62fb6945c672fd675fcb4d8af7d6e03ce",
-        "drawBasicGauge": "cc83dc7fa2b960e8465e3f23ed0be9d5d6bb3e5dc1679545a5a429fad5fe899a",
-        "drawGaugeUpgrade": "6c1a454402d1738caa29e93447d6a364f0036f93d0c8a08927027b763e3e8f81",
-        "drawIcons": "f16041bc14f21d1237f4eef9670bd8f1c3803a59fd2e4e69d43a2af04a21b83b"
-      };
-      var reviewedConfig = {
-        "faceX": "(boxWidth - 144) / 2",
-        "faceY": "0",
-        "faceWidth": "144",
-        "faceHeight": "144",
-        "iconX": "0",
-        "iconY": "93",
-        "iconWidth": "boxWidth",
-        "iconScale": "1",
-        "gaugeX": "0",
-        "gaugeY": "0",
-        "gaugeTextX": "x + 4",
-        "gaugeTextY": "y + 5",
-        "gaugeFont": "Gamefont",
-        "gaugeFontSize": "18",
-        "gaugeItalic": false,
-        "gaugeTextColor": "#ffffff",
-        "gaugeOutlineColor": "rgba(0, 0, 0, 0.5)",
-        "gaugeOutlineWidth": 4
-      };
-      var reviewedGauges = {
-        "1": {
-          "text": "TextManager.hpA",
-          "cur": "actor.hp",
-          "max": "actor.mhp",
-          "x": "0",
-          "y": "boxHeight - 42",
-          "width": "boxWidth",
-          "height": "23",
-          "color1": "\"#CECECE\"",
-          "color2": "this.hpGaugeColor2()",
-          "back": "\"#000000\"",
-          "cm": true
-        },
-        "5": {
-          "text": "",
-          "cur": "actor._atbSpeed",
-          "max": "Math.max(5000, BattleManager.highestBaseAgi() * 100)",
-          "x": "0",
-          "y": "boxHeight - 32",
-          "width": "boxWidth",
-          "height": "10",
-          "color1": "\"#393939\"",
-          "color2": "\"#818181\"",
-          "back": "\"#000000\"",
-          "cm": false
-        }
-      };
-      function matches(object, expected) {
-        return object && Object.keys(expected).every(function(key) {
-          var value = object[key];
-          return (typeof value === 'string' ? value.trim() : value) === expected[key];
-        });
-      }
-      if (!Object.keys(reviewedMethods).every(function(name) { return hash(prototype[name]) === reviewedMethods[name]; }) ||
-          !matches(SRD.BattleStatusCustomizer, reviewedConfig) ||
-          !matches(SRD.BattleStatusCustomizer.gauges[1], reviewedGauges[1]) ||
-          !matches(SRD.BattleStatusCustomizer.gauges[5], reviewedGauges[5]) ||
-          SRD.BattleStatusCustomizer.gauges[1].absorb || SRD.BattleStatusCustomizer.gauges[5].absorb) {
+      var status = PMJS.plugins && PMJS.plugins.srdBattleStatus;
+      var config = globalThis.SRD && SRD.BattleStatusCustomizer;
+      var drawing = status && status.reviewDrawing(prototype);
+      var layout = [];
+      if (!drawing || drawing.mismatch || !status.matchesLayout(config, layout)) {
         PMJS.optimizations.refuse(id, 'unrecognized battle status pipeline or layout');
         return;
       }
       var styles = ['fontFace', 'fontSize', 'fontBold', 'fontItalic', 'textColor',
         'outlineColor', 'outlineWidth', 'paintOpacity', '_allowTextTranslation'];
-      var names = ['refresh', 'drawItem', 'drawAllImages', 'drawAllTexts', 'drawAllGauges',
-        'drawBasicGauge', 'drawGaugeUpgrade', 'drawIcons', 'drawActorFace', 'drawFace',
-        'drawActorIconsScale', 'drawActorIconsTurns', 'drawIconScale', 'drawText',
-        'drawCurrentAndMax', 'contentsWidth', 'contentsHeight', 'lineHeight'];
-      var methods = {}, installed = {}, states = new WeakMap(), abandoned = new WeakSet();
-      names.forEach(function(name) { methods[name] = prototype[name]; });
-      var config = SRD.BattleStatusCustomizer;
+      var methods = drawing.methods;
+      ['drawActorFace', 'drawFace', 'drawActorIconsScale', 'drawActorIconsTurns', 'drawIconScale',
+        'drawText', 'drawCurrentAndMax', 'contentsWidth', 'contentsHeight', 'lineHeight'].forEach(function(name) {
+        methods[name] = prototype[name];
+      });
+      var names = Object.keys(methods);
+      var installed = {}, states = new WeakMap(), abandoned = new WeakSet();
       var gauges = config.gauges, texts = config.texts;
       var hpGauge = gauges[1], atbGauge = gauges[5];
-      var layout = [];
-      [[config, reviewedConfig], [gauges[1], reviewedGauges[1]],
-        [gauges[5], reviewedGauges[5]]].forEach(function(pair) {
-        Object.keys(pair[1]).forEach(function(key) {
-          layout.push({ object: pair[0], key: key, value: pair[0][key] });
-        });
-      });
       var contentsProperty = Object.getOwnPropertyDescriptor(Window.prototype, 'contents');
       var bitmapMethods = {};
       ['clear', 'fillRect', 'gradientFillRect', 'blt', 'drawText'].forEach(function(name) {

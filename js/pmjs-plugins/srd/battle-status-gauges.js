@@ -13,8 +13,12 @@
     "drawBasicGauge": "cc83dc7fa2b960e8465e3f23ed0be9d5d6bb3e5dc1679545a5a429fad5fe899a",
     "drawGaugeUpgrade": "6c1a454402d1738caa29e93447d6a364f0036f93d0c8a08927027b763e3e8f81",
     "drawIcons": "f16041bc14f21d1237f4eef9670bd8f1c3803a59fd2e4e69d43a2af04a21b83b"
-};
-  var knownUpdates = ["ffd96184669de4d75cdbcd5ba90ccca6f0c5fa033941f1d020eead313f466154", "08c883b0fc84ea7a10655de81f00fde0b04ffde26ac66013291c2761625ce86a"];
+  };
+  // Original updateRefreshes and the reviewed icon comparison wrapper.
+  var knownUpdates = [
+    "ffd96184669de4d75cdbcd5ba90ccca6f0c5fa033941f1d020eead313f466154",
+    "b0c90eaf558e2ab9ecc8cc0499baef0035a992c58ee51e0a91f0e617e2b8e5d6"
+  ];
   var knownConfig = {
     "faceX": "(boxWidth - 144) / 2",
     "faceY": "0",
@@ -34,44 +38,68 @@
     "gaugeTextColor": "#ffffff",
     "gaugeOutlineColor": "rgba(0, 0, 0, 0.5)",
     "gaugeOutlineWidth": 4
-};
+  };
   var knownGauges = {
     "1": {
-        "text": "TextManager.hpA",
-        "cur": "actor.hp",
-        "max": "actor.mhp",
-        "x": "0",
-        "y": "boxHeight - 42",
-        "width": "boxWidth",
-        "height": "23",
-        "color1": "\"#CECECE\"",
-        "color2": "this.hpGaugeColor2()",
-        "back": "\"#000000\"",
-        "cm": true
+      "text": "TextManager.hpA",
+      "cur": "actor.hp",
+      "max": "actor.mhp",
+      "x": "0",
+      "y": "boxHeight - 42",
+      "width": "boxWidth",
+      "height": "23",
+      "color1": "\"#CECECE\"",
+      "color2": "this.hpGaugeColor2()",
+      "back": "\"#000000\"",
+      "cm": true
     },
     "5": {
-        "text": "",
-        "cur": "actor._atbSpeed",
-        "max": "Math.max(5000, BattleManager.highestBaseAgi() * 100)",
-        "x": "0",
-        "y": "boxHeight - 32",
-        "width": "boxWidth",
-        "height": "10",
-        "color1": "\"#393939\"",
-        "color2": "\"#818181\"",
-        "back": "\"#000000\"",
-        "cm": false
+      "text": "",
+      "cur": "actor._atbSpeed",
+      "max": "Math.max(5000, BattleManager.highestBaseAgi() * 100)",
+      "x": "0",
+      "y": "boxHeight - 32",
+      "width": "boxWidth",
+      "height": "10",
+      "color1": "\"#393939\"",
+      "color2": "\"#818181\"",
+      "back": "\"#000000\"",
+      "cm": false
     }
-};
+  };
   var styles = ['fontFace', 'fontSize', 'fontBold', 'fontItalic', 'textColor',
     'outlineColor', 'outlineWidth', 'paintOpacity'];
 
-  function matches(object, expected) {
+  function reviewDrawing(prototype) {
+    var methods = {};
+    var mismatch = Object.keys(knownMethods).find(function(name) {
+      methods[name] = prototype[name];
+      return !PMJS.methods.matchesSource(methods[name], knownMethods[name]);
+    });
+    return { methods: methods, mismatch: mismatch };
+  }
+
+  function matches(object, expected, layout) {
     return object && Object.keys(expected).every(function(key) {
       var value = object[key];
-      return (typeof value === 'string' ? value.trim() : value) === expected[key];
+      if ((typeof value === 'string' ? value.trim() : value) !== expected[key]) return false;
+      if (layout) layout.push({ object: object, key: key, value: value });
+      return true;
     });
   }
+
+  function matchesLayout(config, layout) {
+    var gauges = config && config.gauges;
+    return !!gauges && matches(config, knownConfig, layout) &&
+      matches(gauges[1], knownGauges[1], layout) && matches(gauges[5], knownGauges[5], layout) &&
+      !gauges[1].absorb && !gauges[5].absorb;
+  }
+
+  PMJS.plugins.srdBattleStatus = Object.freeze({
+    reviewDrawing: reviewDrawing,
+    matchesLayout: matchesLayout
+  });
+
   function equal(a, b) {
     return a.length === b.length && a.every(function(value, index) { return value === b[index]; });
   }
@@ -102,19 +130,13 @@
     if (!PMJS.optimizations.isEnabled(id)) return;
     var prototype = globalThis.Window_BattleStatusUpgrade && Window_BattleStatusUpgrade.prototype;
     var config = globalThis.SRD && SRD.BattleStatusCustomizer;
-    var methods = {};
-    var mismatch = null;
-    if (!prototype || !config || !Object.keys(knownMethods).every(function(name) {
-      var fn = prototype[name];
-      if (typeof fn !== 'function') { mismatch = name; return false; }
-      methods[name] = fn;
-      var recognized = PMJS.methods.matchesSource(fn, knownMethods[name]);
-      if (!recognized) mismatch = name;
-      return recognized;
-    })) {
-      PMJS.optimizations.refuse(id, 'unrecognized battle status drawing pipeline', mismatch || 'Window_BattleStatusUpgrade/SRD.BattleStatusCustomizer');
+    var drawing = prototype && config && reviewDrawing(prototype);
+    if (!drawing || drawing.mismatch) {
+      PMJS.optimizations.refuse(id, 'unrecognized battle status drawing pipeline',
+        drawing && drawing.mismatch || 'Window_BattleStatusUpgrade/SRD.BattleStatusCustomizer');
       return;
     }
+    var methods = drawing.methods;
     var originalUpdate = prototype.updateRefreshes;
     if (typeof originalUpdate !== 'function' || !PMJS.methods.matchesSource(originalUpdate, knownUpdates)) {
       PMJS.optimizations.refuse(id, 'battle status refresh checks unavailable', 'updateRefreshes');
@@ -197,9 +219,7 @@
         context.globalCompositeOperation === 'source-over' && context._clipPaths && !context._clipPaths.length &&
         equal(context._transform, [1, 0, 0, 1, 0, 0]) && window._useFace && window._useIcon &&
         !window._texts.length && equal(window._gauges, [1, 5]) &&
-        config.texts && !config.texts[undefined] && !config.gauges[undefined] &&
-        matches(config, knownConfig) && matches(config.gauges[1], knownGauges[1]) &&
-        matches(config.gauges[5], knownGauges[5]) && !config.gauges[1].absorb && !config.gauges[5].absorb &&
+        config.texts && !config.texts[undefined] && matchesLayout(config) && !config.gauges[undefined] &&
         Object.keys(helpers).every(function(name) { return window[name] === helpers[name]; }) &&
         Object.keys(methods).every(function(name) { return window[name] === (name === 'refresh' ? optimizedRefresh : methods[name]); });
     }
