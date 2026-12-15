@@ -33,12 +33,14 @@ test('MV cells use independent slot bounds and reject incompatible data', () => 
     'js/plugins/Test.js':'Sprite_Animation.prototype.updateCellSprite = function(){};'}).size,0);
 });
 
-test('layout selection keeps ties and rejects new transitions and storage regressions', () => {
+test('smaller pages can cost more on disk but must preserve retained memory and the texture path', () => {
   const base = {largest:100,retained:120,bytes:80,count:1,texture:0,plan:'none'};
   const smaller = {...base,largest:70,retained:95};
   assert.ok(prefer(smaller,base));
+  assert.ok(prefer({...smaller,bytes:120},base));
   assert.ok(!prefer(base,base));
-  for (const change of [{count:2},{retained:121},{bytes:81},{texture:1},{plan:'dense8'}])
+  assert.ok(!prefer({...base,bytes:40},base));
+  for (const change of [{count:2},{retained:121},{texture:1},{plan:'dense8'}])
     assert.ok(!prefer({...smaller,...change},base));
 });
 
@@ -80,4 +82,50 @@ test('offline alternatives run sequentially, publish only the winner and clean u
   assets.requiresOriginalUpload = () => true;
   assert.deepEqual((await choose({})).selection, {kind: 'ordinary'});
   assert.equal(calls.length, 3);
+});
+
+test('ordinary pictures must beat a single filtered texture at full source size', async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { temporaryDirectory } = require('./helpers/temp.cjs');
+  const { imageSelection } = require('../runner/preparation/offline/image-selection.cjs');
+  const stage = temporaryDirectory('picture-');
+  const options = {encryptionKey:'test'};
+  const descriptor = {version:1, width:4, height:4, framePages:true,
+    texturePlan:'filteredTiles', textureArtifact:'texture.pmtx', textureRetainedBytes:80,
+    pages:[{path:'page-0.png', width:6, height:6}],
+    cells:[{rect:[0,0,4,4], crop:[0,0,4,4], fill:[0,0,0,0], page:0, atlas:[0,0,4,4]}]};
+  const storage = {width:4, height:4, channels:4, opaque:true};
+  const assets = {
+    preparationVersion:{pageSize:4},
+    requiresOriginalUpload:() => false,
+    async processImage() {
+      for (const file of [...descriptor.pages.map(p => p.path), descriptor.textureArtifact])
+        fs.writeFileSync(path.join(stage, file), 'output');
+      return descriptor;
+    },
+    classifyImageStorage(input, settings) {
+      assert.equal(input, 'source.rpgmvp');
+      assert.equal(settings, options);
+      return storage;
+    }
+  };
+  const selector = imageSelection({assets, fs:{exists:() => false}}, console);
+  const choose = (source = 'img/pictures/a.png') => selector.choose({
+    input:'source.rpgmvp', options, policy:selector.identity(source), stage, cancelled:() => false
+  });
+  const result = await choose();
+  assert.deepEqual(result.selection, {kind:'ordinary'});
+  assert.equal(result.descriptor, null);
+  assert.deepEqual(fs.readdirSync(stage), []);
+  assert.equal((await choose('img/sv_actors/a.png')).descriptor, descriptor);
+  storage.opaque = false;
+  assert.equal((await choose()).descriptor, descriptor);
+  storage.opaque = true;
+  descriptor.textureRetainedBytes = 64;
+  assert.equal((await choose()).descriptor, descriptor);
+  descriptor.textureRetainedBytes = 80;
+  descriptor.pages.push({path:'page-1.png',width:4,height:4});
+  assert.equal((await choose()).descriptor, descriptor);
+  assert.deepEqual(fs.readdirSync(stage).sort(), ['page-0.png','page-1.png','texture.pmtx']);
 });

@@ -21,8 +21,7 @@ function prefer(candidate, baseline) {
   // Changing texture paths or frame isolation needs separate cadence evidence.
   if (candidate.count !== 1 || baseline.count !== 1 || candidate.plan !== baseline.plan ||
       candidate.texture || baseline.texture || !candidate.retained || !baseline.retained) return false;
-  return candidate.largest < baseline.largest && candidate.retained <= baseline.retained &&
-    candidate.bytes <= baseline.bytes;
+  return candidate.largest < baseline.largest && candidate.retained <= baseline.retained;
 }
 
 function imageSelection(native, logger) {
@@ -41,7 +40,9 @@ function imageSelection(native, logger) {
   }
   return {
     identity(source, pictureGrid) {
-      return { version: 1, animation: sheets.get(source), picture: pictureGrid };
+      const animation = sheets.get(source);
+      return { version: animation || pictureGrid ? 2 : 1, animation, picture: pictureGrid,
+        ...(source.startsWith('img/pictures/') ? { compareOriginal: true } : {}) };
     },
     async choose({ source, logicalSource, sourceHash, recipe, input, stage, options, policy, cancelled }) {
       if (assets.requiresOriginalUpload(input, options))
@@ -59,6 +60,20 @@ function imageSelection(native, logger) {
       const comparisons = [base.result];
       const current = { descriptor, comparisons };
       if (!descriptor || descriptor.workspaceConstrained || !base.result.count || descriptor.compression) return current;
+      // A filtered atlas can beat its prepared pages but exceed even a full RGBA upload.
+      const rgbaBytes = descriptor.width * descriptor.height * 4;
+      if (policy.compareOriginal && base.result.count === 1 &&
+          base.result.plan === 'filteredTiles' && base.result.texture && descriptor.textureRetainedBytes > rgbaBytes &&
+          !descriptor.blockGrid && Math.max(descriptor.width, descriptor.height) <= assets.preparationVersion.pageSize) {
+        let storage;
+        try { storage = await assets.classifyImageStorage(input, options); }
+        catch (error) { logger.warn('[pmjs] cannot compare original ' + source + ': ' + error.message); }
+        if (storage?.opaque && storage.channels === 4 && storage.width === descriptor.width && storage.height === descriptor.height) {
+          comparisons.push({kind: 'ordinary', bytes: 0, retained: rgbaBytes, reason: 'smaller-original-texture'});
+          for (const file of descriptorOutputs(descriptor)) fs.unlinkSync(path.join(stage, file.path));
+          return { descriptor: null, selection: { kind: 'ordinary' }, comparisons };
+        }
+      }
       const grid = animationGrid(policy.animation, descriptor.width, descriptor.height);
       const alternatives = [];
       if (grid && !recipe) alternatives.push({kind: 'cells', grid});

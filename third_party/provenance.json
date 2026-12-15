@@ -115,6 +115,12 @@
       "license": "MIT",
       "notice": "LICENSE"
     },
+    "js/pmjs-plugins/yanfly/extended-message-packs.js": {
+      "origin": "compatibility",
+      "source": "PMJS",
+      "license": "MIT",
+      "notice": "LICENSE"
+    },
     "js/pmjs-plugins/yanfly/message-core.js": {
       "origin": "compatibility",
       "source": "PMJS",
