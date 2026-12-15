@@ -1,16 +1,12 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
+const { runModule } = require('./helpers/runtime-context.cjs');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const audioSource = fs.readFileSync(
-  path.resolve(__dirname, '../js/pmjs-rpgmaker/native-audio.js'), 'utf8');
-
 function contextFor(prepare) {
-  const calls = { plays: [], releases: [], fades: [], params: [], pans: [], master: [], suspensions: [], bindings: [] };
+  const calls = { loads: [], plays: [], releases: [], fades: [], params: [], pans: [], master: [], suspensions: [], bindings: [] };
   let nextHandle = 1;
   const context = {
     PMJS: { config: {} },
@@ -22,7 +18,10 @@ function contextFor(prepare) {
         setAudioContextSuspended(value) { calls.suspensions.push(value); },
         bindAudioContext(handle) { calls.bindings.push(handle); },
         audioContextTime() { return 2.5; },
-        loadAudio: function() { return { handle: nextHandle++, duration: 2 }; },
+        loadAudio(path, options) {
+          calls.loads.push([path, options.intent]);
+          return { handle: nextHandle++, duration: 2 };
+        },
         loadAudioBytes: function() { return { handle: nextHandle++, duration: 1 }; },
         playAudio: function(handle, loop, offset) {
           calls.plays.push([handle, loop, offset]);
@@ -45,8 +44,8 @@ function contextFor(prepare) {
   };
   if (prepare) prepare(context);
   vm.createContext(context);
-  vm.runInContext(fs.readFileSync(path.resolve(__dirname, '../js/pmjs-web/filesystem.js'), 'utf8'), context);
-  vm.runInContext(audioSource, context, { filename: 'pmjs-rpgmaker/native-audio.js' });
+  runModule(context, 'js/pmjs-web/filesystem.js');
+  runModule(context, 'js/pmjs-rpgmaker/native-audio.js');
   context.calls = calls;
   return context;
 }
@@ -214,22 +213,6 @@ test('update keeps replayed buffers and drops finished ones', () => {
   assert.equal(polls, 1);
 });
 
-test('intent hints and the rollback reach independent native loads', () => {
-  const context = contextFor();
-  const loads = [];
-  context.NativeHost.media.loadAudio = (path, options) => {
-    loads.push({ path, intent: options.intent });
-    return { handle: loads.length, duration: 1 };
-  };
-  context.PMJS.rpgmaker.audio.createVoice('effect').loadPath('audio/se/cursor.ogg');
-  context.PMJS.rpgmaker.audio.createVoice('music').loadPath('audio/bgm/theme.ogg');
-  assert.deepEqual(loads.map(load => load.intent), ['effect', 'music']);
-  context.PMJS.optimizations = { isEnabled: () => false };
-  context.PMJS.rpgmaker.audio.createVoice('effect').loadPath('audio/se/cursor.ogg');
-  assert.equal(loads[2].intent, 'unknown');
-});
-
-
 test('installing a replacement source releases only the replaced voice', () => {
   const context = contextFor();
   const first = context.PMJS.rpgmaker.audio.createVoice('effect');
@@ -262,20 +245,26 @@ test('voice initialization selects equal-power pan and absolute gain without cha
 
 test('source routing preserves normalized paths, intent, and independent replacement', () => {
   const context = contextFor();
-  const loads = [];
-  context.NativeHost.media.loadAudio = (path, options) => {
-    loads.push([path, options.intent]);
-    return { handle: loads.length, duration: 1 };
-  };
   const first = context.PMJS.rpgmaker.audio.createVoice('effect');
   const second = context.PMJS.rpgmaker.audio.createVoice('music');
   first.loadSource('file:///game/audio/se/Town%20Bell.ogg?v=2', () => null);
   second.loadSource('audio/bgm/theme.ogg');
   first.loadSource('audio/se/other.ogg');
-  assert.deepEqual(loads, [['audio/se/Town Bell.ogg', 'effect'], ['audio/bgm/theme.ogg', 'music'], ['audio/se/other.ogg', 'effect']]);
+  assert.deepEqual(context.calls.loads, [
+    ['audio/se/Town Bell.ogg', 'effect'],
+    ['audio/bgm/theme.ogg', 'music'],
+    ['audio/se/other.ogg', 'effect']
+  ]);
   assert.deepEqual(context.calls.releases, [1]);
   second.play(true, 0.5);
   assert.deepEqual(context.calls.plays, [[2, true, 0.5]]);
+});
+
+test('disabled audio hints use unknown intent', () => {
+  const context = contextFor();
+  context.PMJS.optimizations = { isEnabled: () => false };
+  context.PMJS.rpgmaker.audio.createVoice('effect').loadPath('audio/se/cursor.ogg');
+  assert.deepEqual(context.calls.loads, [['audio/se/cursor.ogg', 'unknown']]);
 });
 
 test('empty sources and an absent media host do not select encryption or attempt loading', () => {
@@ -379,12 +368,11 @@ test('replacement and explicit release unregister finalization while abandoned v
 });
 
 test('audio path policy remains outside the shared URL decoder', () => {
-  const context = contextFor(), paths = [];
-  context.NativeHost.media.loadAudio = path => { paths.push(path); return { handle: paths.length, duration: 1 }; };
+  const context = contextFor();
   const voice = context.PMJS.rpgmaker.audio.createVoice();
   voice.loadSource('file%3A%2F%2F%2Fgame%2Faudio%2Fname%2520.ogg?ignored');
   voice.loadSource('./audio/100%.ogg');
-  assert.deepEqual(paths, ['audio/name%20.ogg', 'audio/100%.ogg']);
+  assert.deepEqual(context.calls.loads.map(([path]) => path), ['audio/name%20.ogg', 'audio/100%.ogg']);
   assert.throws(() => voice.loadSource('audio/%FF.ogg'), /URI malformed/);
-  assert.equal(paths.length, 2);
+  assert.equal(context.calls.loads.length, 2);
 });

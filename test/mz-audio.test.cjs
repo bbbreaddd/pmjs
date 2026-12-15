@@ -1,17 +1,8 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const test = require('node:test');
-const vm = require('node:vm');
-
-const objectUrlSource = fs.readFileSync(
-  path.resolve(__dirname, '../js/pmjs-web/object-urls.js'), 'utf8');
-const audioSource = fs.readFileSync(
-  path.resolve(__dirname, '../js/pmjs-rpgmaker/native-audio.js'), 'utf8');
-const mzAudioSource = fs.readFileSync(
-  path.resolve(__dirname, '../js/pmjs-mz/audio.js'), 'utf8');
+const { installWebAudio, testWebAudioListeners } = require('./helpers/web-audio.cjs');
 
 function mediaStub() {
   const calls = { plays: 0, releases: [], fades: [], intents: [], parameters: [], pans: [] };
@@ -84,11 +75,7 @@ function contextFor(options) {
     XMLHttpRequest: Request,
     NativeHost: { media: mediaStub() }
   };
-  vm.createContext(context);
-  vm.runInContext(objectUrlSource, context, { filename: 'pmjs-web/object-urls.js' });
-  vm.runInContext(fs.readFileSync(path.resolve(__dirname, '../js/pmjs-web/filesystem.js'), 'utf8'), context);
-  vm.runInContext(audioSource, context, { filename: 'pmjs-rpgmaker/native-audio.js' });
-  vm.runInContext(mzAudioSource, context, { filename: 'pmjs-mz/audio.js' });
+  installWebAudio(context, 'mz');
   context.pendingRequests = pendingRequests;
   context.eventErrors = eventErrors;
   context.flushLoads = function() {
@@ -154,13 +141,6 @@ test('MZ plaintext audio overrides encrypted loading without masking missing fil
   context.flushLoads();
   assert.equal(encrypted.isReady(), true);
   plain.destroy(); encrypted.destroy();
-});
-
-test('MZ play-before-load reports logical playback immediately', () => {
-  const context = contextFor({ encrypted: true });
-  const buffer = context.playSe({ name: 'Hit', volume: 90, pitch: 100, pan: 0 });
-  assert.equal(buffer.isPlaying(), true);
-  assert.equal(context.NativeHost.media.calls.plays, 0);
 });
 
 for (const encrypted of [false, true]) {
@@ -322,6 +302,8 @@ test('MZ shutdown discards pending notifications and late installations without 
 test('MZ encrypted SE survives cleanupSe and plays after decryption', () => {
   const context = contextFor({ encrypted: true });
   const buffer = context.playSe({ name: 'Hit', volume: 90, pitch: 100, pan: 0 });
+  assert.equal(buffer.isPlaying(), true);
+  assert.equal(context.NativeHost.media.calls.plays, 0);
   const survivors = context.cleanupSe([buffer]);
   assert.equal(survivors.length, 1);
   assert.equal(survivors[0], buffer);
@@ -585,49 +567,9 @@ test('MZ repeated clear resets parameters without releasing an independent voice
 });
 
 
-test('MZ load hooks drain live callbacks and honor reentrant cancellation', async () => {
-  const context = contextFor();
-  const events = [];
-  const original = context.WebAudio.prototype._onLoad;
-  context.WebAudio.prototype._onLoad = function() {
-    events.push('hook');
-    return original.apply(this, arguments);
-  };
-  const url = context.URL.createObjectURL(new Blob([Uint8Array.from([1, 2])]));
-  const audio = new context.WebAudio(url);
-  audio.addLoadListener(() => { events.push('first'); audio.clear(); });
-  audio.addLoadListener(() => events.push('obsolete'));
+testWebAudioListeners('MZ', contextFor, async context => {
   await new Promise(resolve => setImmediate(resolve));
   context.flushLoads();
-  assert.deepEqual(events, ['hook', 'first']);
-
-  events.length = 0;
-  const next = new context.WebAudio(url);
-  next.addLoadListener(() => {
-    events.push('first');
-    next.addLoadListener(() => events.push('appended'));
-  });
-  next.addLoadListener(() => events.push('second'));
-  await new Promise(resolve => setImmediate(resolve));
-  context.flushLoads();
-  assert.deepEqual(events, ['hook', 'first', 'second', 'appended']);
-  next.clear();
-  context.URL.revokeObjectURL(url);
-});
-
-test('MZ stop callbacks appended during dispatch run in the same stop', () => {
-  const context = contextFor();
-  context.NativeHost.media.loadAudio = () => ({ handle: 1, duration: 1 });
-  const audio = new context.WebAudio('audio/se/test.ogg');
-  const events = [];
-  audio.addStopListener(() => {
-    events.push('first');
-    audio.addStopListener(() => events.push('appended'));
-  });
-  audio.addStopListener(() => events.push('second'));
-  audio.stop();
-  assert.deepEqual(events, ['first', 'second', 'appended']);
-  audio.clear();
 });
 
 test('MZ guest volume and pan wrappers use the engine clock and effective playback parameters', () => {

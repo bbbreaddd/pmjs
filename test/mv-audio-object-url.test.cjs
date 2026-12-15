@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { installWebAudio, testWebAudioListeners } = require('./helpers/web-audio.cjs');
 const test = require('node:test');
 const vm = require('node:vm');
 const fs = require('node:fs');
@@ -37,7 +38,7 @@ function contextFor(decrypter, XMLHttpRequest, clock = Date, streaming = false, 
         audioGainValue: () => gainValue,
         bindAudioGain: () => true,
         releaseAudioGain: () => true,
-        audioContextTime: () => clock.now() / 1000,
+        audioContextTime: () => 0,
         loadAudio: function() { throw new Error('path loader used'); },
         loadAudioBytes: function(buffer, options) {
           loadedOptions.push(options);
@@ -57,12 +58,7 @@ function contextFor(decrypter, XMLHttpRequest, clock = Date, streaming = false, 
   };
   context.gainEvents = gainEvents;
   context.setGainValue = (value) => { gainValue = value; };
-  context.NativeHost.media.audioContextTime = () => 0;
-  vm.createContext(context);
-  runModule(context, 'js/pmjs-web/object-urls.js');
-  runModule(context, 'js/pmjs-web/filesystem.js');
-  runModule(context, 'js/pmjs-rpgmaker/native-audio.js');
-  runModule(context, 'js/pmjs-mv/audio.js');
+  installWebAudio(context, 'mv');
   if (streaming) {
     for (const module of ['pmjs-core/methods', 'pmjs-rpgmaker/lifecycle', 'pmjs-rpgmaker/plugins']) {
       runModule(context, 'js/' + module + '.js');
@@ -130,7 +126,9 @@ test('MV WebAudio consumes a PMJS object URL and queues early playback', async (
   const audio = new context.WebAudio(url);
   audio.play(true, 0.25);
   assert.equal(audio._poll(), true, 'loading audio must remain in the maintenance list');
+  assert.equal(audio.isPlaying(), false);
   await settle();
+  assert.equal(audio.isPlaying(), false);
   assert.equal(context.loadedBytes.length, 1);
   assert.deepEqual(Array.from(context.loadedBytes[0]), [1, 2, 3]);
   assert.equal(audio.isReady(), true);
@@ -491,12 +489,17 @@ test('pending fade-in starts after native play and before load listeners', async
   };
   const url = context.URL.createObjectURL(new Blob([Uint8Array.from([1])]));
   const audio = new context.WebAudio(url);
+  context.NativeHost.media.fadeAudio = () => assert.fail('unexpected native fade');
+  audio.volume = 0.5;
+  calls.length = 0;
   audio.play(false, 0);
   audio.fadeIn(2);
   audio.addLoadListener(() => calls.push('loaded'));
   await settle();
-  assert.deepEqual(calls, [['gain', false, 1, 0], 'play',
-    ['gain', false, 0, 0], ['gain', true, 1, 2], 'loaded']);
+  assert.deepEqual(calls, [['gain', false, 0.5, 0], 'play',
+    ['gain', false, 0, 0], ['gain', true, 0.5, 2], 'loaded']);
+  assert.equal(audio.volume, 0.5);
+  context.URL.revokeObjectURL(url);
 });
 
 test('stop before load drains listeners and cancels later playback', async () => {
@@ -518,17 +521,6 @@ test('stop before load drains listeners and cancels later playback', async () =>
   assert.equal(stops, 1, 'cancelled listener must not fire during later playback');
 });
 
-test('MV play-before-load keeps native playback truth until loaded', async () => {
-  const context = contextFor({ hasEncryptedAudio: false });
-  const url = context.URL.createObjectURL(new Blob([Uint8Array.from([1])]));
-  const audio = new context.WebAudio(url);
-  audio.play(false, 0);
-  assert.equal(audio.isPlaying(), false);
-  await settle();
-  assert.equal(audio.isPlaying(), false);
-  assert.equal(audio.isReady(), true);
-});
-
 test('MV master volume mirrors through the engine-visible field', () => {
   const context = contextFor({ hasEncryptedAudio: false });
   let hosted = null;
@@ -541,18 +533,19 @@ test('MV master volume mirrors through the engine-visible field', () => {
   assert.equal(context.WebAudio._masterVolume, 0.75);
 });
 
-test('MV fadeOut fades gain without stopping the source', () => {
-  const context = contextFor({ hasEncryptedAudio: false });
-  const calls = [];
-  context.NativeHost.media.loadAudio = () => ({ handle: 5, duration: 1 });
-  context.NativeHost.media.fadeAudio = (handle, from, to, duration, stop) => {
-    calls.push([handle, from, to, duration, stop]);
-  };
-  const audio = new context.WebAudio('audio/se/fade.ogg');
-  audio.fadeOut(1.5);
-  assert.deepEqual(calls, []);
-  assert.deepEqual(context.gainEvents, [[1, false, 1, 0], [1, true, 0, 1.5]]);
-});
+for (const [method, args, target, duration] of [
+  ['fadeOut', [1.5], 0, 1.5],
+  ['_fadeTo', [0.5, 2], 0.5, 2]
+]) {
+  test('MV ' + method + ' schedules a gain ramp without stopping the source', () => {
+    const context = contextFor({ hasEncryptedAudio: false });
+    context.NativeHost.media.loadAudio = () => ({ handle: 5, duration: 1 });
+    context.NativeHost.media.fadeAudio = () => assert.fail('unexpected native fade');
+    const audio = new context.WebAudio('audio/se/fade.ogg');
+    audio[method](...args);
+    assert.deepEqual(context.gainEvents, [[1, false, 1, 0], [1, true, target, duration]]);
+  });
+}
 
 test('replaying a cached MV buffer cancels the previous playback’s fade', () => {
   const context = contextFor({ hasEncryptedAudio: false });
@@ -572,19 +565,6 @@ test('replaying a cached MV buffer cancels the previous playback’s fade', () =
     return true;
   };
   audio.play(true, 0);
-});
-
-test('MV fadeTo reaches native audio without stopping', () => {
-  const context = contextFor({ hasEncryptedAudio: false });
-  const calls = [];
-  context.NativeHost.media.loadAudio = () => ({ handle: 5, duration: 1 });
-  context.NativeHost.media.fadeAudio = (handle, from, to, duration, stop) => {
-    calls.push([handle, from, to, duration, stop]);
-  };
-  const audio = new context.WebAudio('audio/se/fade.ogg');
-  audio._fadeTo(0.5, 2);
-  assert.deepEqual(calls, []);
-  assert.deepEqual(context.gainEvents, [[1, false, 1, 0], [1, true, 0.5, 2]]);
 });
 
 test('MV clear drains a stop listener before releasing', () => {
@@ -643,23 +623,6 @@ test('MV gain values use AudioParam float precision while event times remain dou
   assert.deepEqual(assignments, [[1, false, Math.fround(1 / 3), 0, true]],
     'current value assignment also updates the native intrinsic value');
 });
-
-test('MV pending fade-in uses engine volume after asynchronous loading', async () => {
-  const context = contextFor({ hasEncryptedAudio: false });
-  const ramps = [];
-  context.NativeHost.media.fadeAudio = (...args) => ramps.push(args);
-  const url = context.URL.createObjectURL(new Blob([Uint8Array.from([1])]));
-  const audio = new context.WebAudio(url);
-  audio.volume = 0.5;
-  audio.play(true, 0);
-  audio.fadeIn(2);
-  await settle();
-  assert.deepEqual(ramps, []);
-  assert.deepEqual(context.gainEvents.slice(-2), [[1, false, 0, 0], [1, true, 0.5, 2]]);
-  assert.equal(audio.volume, 0.5);
-  context.URL.revokeObjectURL(url);
-});
-
 
 test('MV gains above one remain absolute and use the same native schedule', () => {
   const context = contextFor({ hasEncryptedAudio: false });
@@ -848,48 +811,7 @@ test('MV empty paths and an absent media host finish preparation without waiting
 });
 
 
-test('MV load hooks drain live callbacks and honor reentrant cancellation', async () => {
-  const context = contextFor();
-  const events = [];
-  const original = context.WebAudio.prototype._onLoad;
-  context.WebAudio.prototype._onLoad = function() {
-    events.push('hook');
-    return original.apply(this, arguments);
-  };
-  const url = context.URL.createObjectURL(new Blob([Uint8Array.from([1, 2])]));
-  const audio = new context.WebAudio(url);
-  audio.addLoadListener(() => { events.push('first'); audio.clear(); });
-  audio.addLoadListener(() => events.push('obsolete'));
-  await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(events, ['hook', 'first']);
-
-  events.length = 0;
-  const next = new context.WebAudio(url);
-  next.addLoadListener(() => {
-    events.push('first');
-    next.addLoadListener(() => events.push('appended'));
-  });
-  next.addLoadListener(() => events.push('second'));
-  await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(events, ['hook', 'first', 'second', 'appended']);
-  next.clear();
-  context.URL.revokeObjectURL(url);
-});
-
-test('MV stop callbacks appended during dispatch run in the same stop', () => {
-  const context = contextFor();
-  context.NativeHost.media.loadAudio = () => ({ handle: 1, duration: 1 });
-  const audio = new context.WebAudio('audio/se/test.ogg');
-  const events = [];
-  audio.addStopListener(() => {
-    events.push('first');
-    audio.addStopListener(() => events.push('appended'));
-  });
-  audio.addStopListener(() => events.push('second'));
-  audio.stop();
-  assert.deepEqual(events, ['first', 'second', 'appended']);
-  audio.clear();
-});
+testWebAudioListeners('MV', contextFor, settle);
 
 for (const outcome of ['reviewed', 'unknown', 'failed']) {
   test('streaming helper interception is scoped to the load attempt: ' + outcome, () => {

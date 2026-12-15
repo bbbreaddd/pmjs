@@ -6,28 +6,17 @@ const { spawnSync } = require('node:child_process');
 const { createMemoryReclaimer } = require('../runner/diagnostics/memory-reclamation.cjs');
 const MiB = 1024 * 1024;
 
-test('pressure drops reconstructible CPU caches after finalizers and before allocator trimming', async () => {
-  const order = [];
-  const f = fixture({ collectGarbage() { order.push('collect'); },
-    settleFinalizers: async () => { order.push('finalizers'); } });
-  f.native.images.releaseCpuCaches = () => order.push('caches');
-  const trim = f.native.runtime.trimAllocator;
-  f.native.runtime.trimAllocator = () => { order.push('trim'); return trim(); };
-  f.pressure();
-  await f.policy.atBoundary('scene-fade');
-  assert.deepEqual(order, ['collect', 'finalizers', 'caches', 'trim']);
-});
-
 test('optional allocator hooks do not disable collection of native resource owners', async () => {
   for (const runtime of [{}, { allocatorStats: () => undefined, trimAllocator: () => undefined }]) {
     let collections = 0;
-    const sample = () => ({ availableBytes: 80 * MiB, rssBytes: (500 - 20 * collections) * MiB });
-    const policy = createMemoryReclaimer({ native: { runtime, images: { pendingDecodeJobs: () => 0 } },
-      readMemory: sample, now: () => 0,
-      collectGarbage() { collections++; }, settleFinalizers: async () => {},
-      logger: { log() {}, warn(message) { assert.fail(message); } } });
-    policy.observe(sample()); policy.observe(sample());
-    const result = await policy.atBoundary('scene-fade');
+    const f = fixture({
+      collectGarbage() { collections++; f.rss -= 20 * MiB; },
+      settleFinalizers: async () => {}
+    }, runtime);
+    f.available = 80 * MiB;
+    f.pressure();
+    const result = await f.policy.atBoundary('scene-fade');
+    assert.deepEqual(f.warnings, []);
     assert.equal(collections, 1);
     assert.equal(result.released, false);
     assert.equal(result.recoveredBytes, 20 * MiB);
@@ -114,6 +103,9 @@ test('collection drains finalizers before inspecting free arenas and trimming', 
       return new Promise(resolve => { releaseFinalizers = () => { f.free = 64 * MiB; resolve(); }; });
     }
   });
+  f.native.images.releaseCpuCaches = () => calls.push('caches');
+  const trim = f.native.runtime.trimAllocator;
+  f.native.runtime.trimAllocator = () => { calls.push('trim'); return trim(); };
   f.free = 8 * MiB; f.pressure();
   const pending = f.policy.atBoundary('scene-fade');
   await new Promise(resolve => setImmediate(resolve));
@@ -124,6 +116,7 @@ test('collection drains finalizers before inspecting free arenas and trimming', 
   assert.equal(f.policy.atBoundary('scene-fade'), null, 'reclamation cannot overlap itself');
   releaseFinalizers();
   const result = await pending;
+  assert.deepEqual(calls, ['gc', 'finalizers', 'caches', 'trim']);
   assert.equal(f.trims, 1);
   assert.equal(result.gcMs, 7);
   assert.equal(result.recoveredBytes, 150 * MiB);
@@ -205,10 +198,10 @@ test('real collection releases unreachable resource owners before trim and prese
   assert.equal(child.status, 0, child.stderr || child.error?.message);
 });
 
-function fixture(options = {}) {
+function fixture(options = {}, runtime) {
   const f = { time: 0, rss: 540 * MiB, swap: 0, available: 160 * MiB,
     free: 160 * MiB, recovery: 150 * MiB, jobs: 0, trims: 0, logs: [], warnings: [] };
-  const native = { runtime: {
+  const native = { runtime: runtime ?? {
     allocatorStats: () => ({ freeArenaBytes: f.free }),
     trimAllocator() { f.trims++; f.time += 56; f.rss -= f.recovery; return f.recovery > 0; }
   }, images: { pendingDecodeJobs: () => f.jobs } };
@@ -239,6 +232,7 @@ test('pressure needs distinct observations and a supported rendering boundary', 
   assert.equal(f.policy.pending, false);
   f.policy.observe(f.sample());
   assert.equal(f.policy.pending, true);
+  f.time += 60000;
   assert.equal(f.policy.atBoundary(null), null);
   assert.equal(f.policy.atBoundary('dialogue-pause'), null);
   assert.equal(f.trims, 0);
@@ -378,14 +372,6 @@ test('a fade inside the grace period takes the critical trim invisibly', () => {
   f.time += 5000;
   assert.equal(f.policy.atBoundary(null), null);
   assert.equal(f.trims, 1);
-});
-
-test('non-critical pressure still waits for a fade', () => {
-  const f = fixture(); f.available = 150 * MiB; f.pressure();
-  f.time += 60000;
-  assert.equal(f.policy.atBoundary(null), null);
-  assert.equal(f.policy.atBoundary('dialogue-pause'), null);
-  assert.equal(f.trims, 0);
 });
 
 test('critical trims need regrowth and a minimum interval', () => {
