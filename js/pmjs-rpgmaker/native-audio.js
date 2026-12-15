@@ -193,6 +193,17 @@ NativeAudioVoice.prototype.loadObjectUrl = function(url) {
 NativeAudioVoice.prototype.fetchEncrypted = function(encryptedPath, decryptFn) {
   var generation = ++this.loadGeneration;
   this.loading = true;
+  if (needsDecodedGameRead(encryptedPath)) {
+    var resourcePath = gameReadPath(encryptedPath);
+    readGameBytesAsync(resourcePath).then(function(bytes) {
+      if (generation !== this.loadGeneration) return;
+      if (bytes === null) throw new Error('audio file is unavailable');
+      this.loadBytes(bytes, generation, { resourcePath: resourcePath });
+    }.bind(this)).catch(function(error) {
+      this.failLoad(encryptedPath, error, generation);
+    }.bind(this));
+    return;
+  }
   var request = new XMLHttpRequest();
   request.open('GET', encryptedPath);
   request.responseType = 'arraybuffer';

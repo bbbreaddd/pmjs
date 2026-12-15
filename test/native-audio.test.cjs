@@ -85,6 +85,35 @@ test('missing and rejected encrypted views retain the original encrypted path', 
   assert.equal(voice.handle, 1);
 });
 
+test('encrypted audio fallback uses the game file decoder exactly once', async () => {
+  const context = contextFor();
+  const resourcePath = 'audio/se/SYS_text.rpgmvo';
+  const decoded = Buffer.from('OggS');
+  context.NativeHost.runtime = { gameFiles: {
+    resolve: name => name,
+    needsDecodedRead: name => name === resourcePath,
+    readBytesAsync: async name => {
+      assert.equal(name, resourcePath);
+      return decoded;
+    }
+  } };
+  context.NativeHost.media.loadAudioBytes = (bytes, options) => {
+    assert.equal(bytes, decoded);
+    assert.equal(options.resourcePath, resourcePath);
+    return { handle: 12, duration: 1 };
+  };
+  const voice = context.PMJS.rpgmaker.audio.createVoice('effect');
+  await new Promise(resolve => {
+    voice.onInstalled = resolve;
+    voice.loadSource('audio/se/SYS_text.ogg', () => ({
+      path: resourcePath,
+      decrypt() { assert.fail('decoded audio should not be decrypted again'); }
+    }));
+  });
+  assert.equal(voice.handle, 12);
+  voice.release();
+});
+
 test('audio capability owns voices without leaking the constructor', () => {
   const context = contextFor();
   const audio = context.PMJS.rpgmaker.audio;
