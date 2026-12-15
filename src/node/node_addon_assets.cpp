@@ -341,12 +341,16 @@ void executeAsset(napi_env, void* opaque) noexcept {
   auto& work = *static_cast<AssetWork*>(opaque);
   try {
     if (work.storageSource) {
-      const auto bytes = ImageStore::readCapturedBytes(*work.storageSource);
-      if (!bytes) throw std::runtime_error("cannot read storage classification source");
-      auto pixels = ImageStore::decodeMemory(bytes->data(), bytes->size());
-      if (!pixels && work.storageSource->path().extension() == ".pml4") {
+      if (!work.storageSource->validEncryptionKey())
+        throw std::runtime_error("invalid encrypted image for storage classification");
+      std::optional<ImagePixels> pixels;
+      if (work.storageSource->path().extension() == ".pml4" && !work.options.encryptionKey) {
+        const auto bytes = ImageStore::readCapturedBytes(*work.storageSource);
+        if (!bytes) throw std::runtime_error("cannot read storage classification source");
         if (auto page = readLz4Page(*bytes, 128*1024*1024))
           pixels = ImagePixels{page->width, page->height, std::move(page->rgba)};
+      } else {
+        pixels = ImageStore::decodeFile(*work.storageSource);
       }
       if (!pixels) throw std::runtime_error("cannot decode image for storage classification");
       work.storage = ImageStore::classifyStorage(*pixels);
@@ -615,10 +619,21 @@ napi_value processImage(napi_env env, napi_callback_info info) try {
   return promise;
 } catch (const std::exception& error) { napi_throw_error(env, nullptr, error.what()); return nullptr; }
 
+napi_value requiresOriginalUpload(napi_env env, napi_callback_info info) try {
+  const auto args = arguments(env, info, 2);
+  std::optional<ImageEncryptionKey> key;
+  if (args.size() > 1 && hasProperty(env, args[1], "encryptionKey"))
+    key = parseEncryptionKey(env, property(env, args[1], "encryptionKey"));
+  const auto source = ImageStore::openFile(asString(env, args.at(0)), key);
+  return boolean(env, source && source->validEncryptionKey() && ImageStore::pngNeedsSeparateUpload(*source));
+} catch (const std::exception& error) { napi_throw_error(env, nullptr, error.what()); return nullptr; }
+
 napi_value classifyImageStorage(napi_env env, napi_callback_info info) try {
-  const auto args = arguments(env, info, 1);
+  const auto args = arguments(env, info, 2);
   auto work = std::make_unique<AssetWork>();
-  work->storageSource = ImageStore::openFile(asString(env, args.at(0)));
+  if (args.size() > 1 && hasProperty(env, args[1], "encryptionKey"))
+    work->options.encryptionKey = parseEncryptionKey(env, property(env, args[1], "encryptionKey"));
+  work->storageSource = ImageStore::openFile(asString(env, args.at(0)), work->options.encryptionKey);
   if (!work->storageSource) throw std::runtime_error("cannot capture image storage source");
   napi_value promise;
   check(env, napi_create_promise(env, &work->deferred, &promise), "cannot create storage classification promise");
@@ -1019,6 +1034,7 @@ void registerAssetMethods(napi_env env, napi_value exports) {
   method(env, assets, "processImage", processImage);
   method(env, assets, "preparationProfile", preparationProfile);
   method(env, assets, "installPackedFiles", installPackedFiles);
+  method(env, assets, "requiresOriginalUpload", requiresOriginalUpload);
   method(env, assets, "classifyImageStorage", classifyImageStorage);
   method(env, assets, "installImageStorage", installImageStorage);
   set(env, assets, "imageStorageVersion", number(env, 1));

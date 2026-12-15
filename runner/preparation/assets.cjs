@@ -35,6 +35,18 @@ function sourceFile(native, gameRoot, source) {
   }
   return path.join(gameRoot, source);
 }
+function validSelection({selection, descriptor, recipe}) {
+  if (recipe?.crop || recipe?.backdrop || recipe?.framePages) return false;
+  if (selection.kind === 'ordinary') return descriptor === null && selection.grid === undefined;
+  if (!descriptor || descriptor.compression || descriptor.framePages || descriptor.textureArtifact ||
+      descriptor.pages?.length !== 1 || !Array.isArray(selection.grid) || selection.grid.length !== 2) return false;
+  const [columns, rows] = selection.grid;
+  if (selection.kind === 'whole') return !!recipe && columns === 1 && rows === 1;
+  return !recipe && selection.kind === 'cells' && Number.isInteger(columns) && columns > 0 && columns <= 5 &&
+    Number.isInteger(rows) && rows > 0 && (rows === 1 || columns === 5) &&
+    descriptor.width === columns * 192 && descriptor.height === rows * 192;
+}
+
 function needsPremultipliedSamplingProof(descriptor) {
   return descriptor?.halo >= 2 && descriptor.pages.length > 0 &&
     !descriptor.safeLinearTrimmedSampling && !descriptor.safePremultipliedLinearTrimmedSampling &&
@@ -98,7 +110,7 @@ async function prepareAssetsPhase({ gameRoot, cacheRoot, recipes, native, onProg
   astc,
   preparationContext = 'live',
   materializeAudio = true,
-  pictureGrids, portableIndex = null, portableAssetRoot = null, policyOverrides = null,
+  pictureGrids, selector, portableIndex = null, portableAssetRoot = null, policyOverrides = null,
   processorIdentity = (native && native.assets && native.assets.preparationVersion) || PROCESSOR_IDENTITY, session }) {
   if (!session) throw new Error('asset preparation phase requires a preparation session');
   cacheRoot = session.root;
@@ -122,7 +134,7 @@ async function prepareAssetsPhase({ gameRoot, cacheRoot, recipes, native, onProg
   const started = performance.now();
   const result = { enabled: true, total: 0, completed: 0, generated: 0, hits: 0, negativeHits: 0,
     fallback: 0, failedFiles: 0, installFailures: 0, prepared: 0, installed: 0, decrypted: 0, sourceBytes: 0, cacheBytes: 0,
-    indexedNegative: 0, indexedLayoutAttempts: 0, indexedZeroPage: 0,
+    ordinarySelected: 0, indexedNegative: 0, indexedLayoutAttempts: 0, indexedZeroPage: 0,
     indexedPageCopies: 0, unindexedProcessed: 0, processingMs: 0, cacheMissReasons: {},
     cancelled: false, entries: [], decryptedEntries: [], audioViewEntries: [], audioViews: 0, ordinaryFailures: [], decisions: [], storageEntries: [], durationMs: 0 };
 
@@ -226,6 +238,8 @@ async function prepareAssetsPhase({ gameRoot, cacheRoot, recipes, native, onProg
             backingHash: manifest.decrypted ? manifest.outputs[manifest.decrypted] : sourceHash, storage: indexed.storage };
         if (offline) decision = { source, sourceHash, recipe: recipe || null,
           encryptionSettingsSha256: encrypted ? settings.hash : null,
+          ...(manifest.selection ? { selection: manifest.selection } : {}),
+          ...(manifest.comparisons ? { comparisons: manifest.comparisons } : {}),
           descriptor: manifest.descriptor, workspaceConstrained: manifest.workspaceConstrained === true,
           outputs: Object.fromEntries(Object.entries(manifest.outputs)
             .filter(([name]) => name !== manifest.decrypted)) };
@@ -257,6 +271,7 @@ async function prepareAssetsPhase({ gameRoot, cacheRoot, recipes, native, onProg
         if (decision) result.decisions.push(decision);
         if (decryptedEntry) result.decryptedEntries.push(decryptedEntry);
         if (imageEntry) result.entries.push(imageEntry);
+        else if ((indexed?.selection || manifest.selection)?.kind === 'ordinary') ++result.ordinarySelected;
         else if (!manifest.decrypted) result.fallback++;
         session.outcome('image:' + source, outcome);
       }
@@ -332,8 +347,14 @@ async function prepareAssetsPhase({ gameRoot, cacheRoot, recipes, native, onProg
           astcQuality: allowAstc ? imageAstc.quality : null,
           ...(encrypted ? { encryption: { version: 1, settingsHash: settings.hash }, characterLayout: 'mz-standard-v1',
             ...(directEncryptedImage ? { encryptedView: 1 } : {}), ...(encryptedJpeg ? { ordinaryJpeg: true } : {}) } : {}) };
-        const key = identity(keyInputs);
+        const selectionPolicy = offline && selector && !explicitRecipe && !allowAstc &&
+          extension === '.png' && !encryptedJpeg && (!encrypted || directEncryptedImage) &&
+          !recipe?.crop && !recipe?.backdrop && !recipe?.framePages
+          ? selector.identity(logicalSource.toLowerCase(), pictureGrid) : null;
+        if (selectionPolicy) keyInputs.selectionPolicy = selectionPolicy;
         const findIndexed = () => !encryptedJpeg && !session.repairSources.has(source) && indexedImages.get(source)?.find(record => {
+          if (record.selection && (explicitRecipe || portableIndex.imageOutputsCompatible !== true ||
+              record.resolvedSettings?.pageCodec !== pageCodec || !validSelection(record))) return false;
           const constrained = record.workspaceConstrained === true || record.descriptor?.workspaceConstrained === true;
           const cachedWorkspaceBytes = record.resolvedSettings?.workspaceBytes;
           const resolvedSettings = { allowPalettes, allowAstc, astcQuality: allowAstc ? imageAstc.quality : null, pageCodec,
@@ -349,12 +370,18 @@ async function prepareAssetsPhase({ gameRoot, cacheRoot, recipes, native, onProg
             record.descriptor && validDescriptor(record.descriptor));
         });
         indexed = findIndexed();
+        if (indexed?.selection) {
+          keyInputs.selection = indexed.selection;
+          if (indexed.descriptor) keyInputs.layout = identity(indexed.descriptor);
+        }
+        const key = identity(keyInputs);
         {
           directory = session.directory('entries', key);
           let missReason = null;
           let manifest = await cachedEntry(directory, key, sourceHash, files, reason => { missReason = reason; });
           let previousLayout;
-          if (!manifest && missReason === 'missing-entry' && previousProcessor && !session.repairSources.has(source)) {
+          if (!manifest && !selectionPolicy && !indexed?.selection && missReason === 'missing-entry' &&
+              previousProcessor && !session.repairSources.has(source)) {
             const priorKey = identity({ ...keyInputs, processorIdentity: previousProcessor });
             const priorDirectory = session.directory('entries', priorKey);
             const priorManifest = await cachedEntry(priorDirectory, priorKey, sourceHash, files);
@@ -401,6 +428,7 @@ async function prepareAssetsPhase({ gameRoot, cacheRoot, recipes, native, onProg
               indexed = findIndexed();
             }
             if (cancelled()) break;
+            let selection, comparisons;
             let descriptor = null, copied = false, processorWorkspaceConstrained = false;
             const indexedFallback = indexed?.descriptor === null;
             if (indexedFallback) ++result.indexedNegative;
@@ -446,10 +474,20 @@ async function prepareAssetsPhase({ gameRoot, cacheRoot, recipes, native, onProg
               else ++result.unindexedProcessed;
               const processingStarted = performance.now();
               try {
-                descriptor = await native.assets.processImage(source, stage, recipe || null,
-                  input, ...(native.assets.preparationWorkspaceVersion === 1
-                    ? [indexed ? indexed.descriptor : null, { workspaceBytes, allowPalettes, allowAstc, astcQuality: imageAstc.quality, ...(pageCodec === 'lz4' ? { pageCodec } : {}), ...(indexed?.storage ? { storage: indexed.storage } : {}), ...(preparationContext === 'offline' ? { exportFilteredTilePlan: true } : {}), ...(directEncryptedImage ? { encryptionKey: settings.key } : {}) }]
-                    : indexed ? [indexed.descriptor] : []));
+                const options = { workspaceBytes, allowPalettes, allowAstc, astcQuality: imageAstc.quality,
+                  ...(pageCodec === 'lz4' ? { pageCodec } : {}), ...(indexed?.storage ? { storage: indexed.storage } : {}),
+                  ...(offline ? { exportFilteredTilePlan: true } : {}),
+                  ...(directEncryptedImage ? { encryptionKey: settings.key } : {}) };
+                if (selectionPolicy) {
+                  ({ descriptor, selection, comparisons } = await selector.choose({ source, logicalSource, sourceHash,
+                    recipe, stage, input, options, policy: selectionPolicy, cancelled }));
+                } else {
+                  const effective = indexed?.selection?.grid
+                    ? { source: logicalSource, sourceHash, grid: indexed.selection.grid } : recipe;
+                  descriptor = await native.assets.processImage(source, stage, effective || null, input,
+                    ...(native.assets.preparationWorkspaceVersion === 1
+                      ? [indexed?.descriptor || null, options] : indexed ? [indexed.descriptor] : []));
+                }
                 if (descriptor?.resultVersion === 1 && descriptor.workspaceConstrained === true && descriptor.descriptor === null) {
                   processorWorkspaceConstrained = true;
                   descriptor = null;
@@ -473,6 +511,7 @@ async function prepareAssetsPhase({ gameRoot, cacheRoot, recipes, native, onProg
             const constrainedWorkspaceBytes = descriptor?.workspaceConstrained === true || processorWorkspaceConstrained ? workspaceBytes :
               indexed?.resolvedSettings?.workspaceBytes;
             manifest = { version: CACHE_VERSION, key, source, sourceHash, descriptor, descriptorHash: identity(descriptor), outputs,
+              ...(selection ? { selection } : {}), ...(comparisons ? { comparisons } : {}),
               ...(decrypted ? { decrypted } : {}),
               workspaceConstrained,
               ...(workspaceConstrained ? { workspaceBytes: constrainedWorkspaceBytes ?? workspaceBytes } : {}),

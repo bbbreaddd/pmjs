@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('node:fs');
+const crypto = require('node:crypto');
 const fsp = fs.promises;
 const path = require('node:path');
 const { PNG } = require('./asset-format.cjs');
@@ -38,7 +39,8 @@ async function encryptionSettings(native, gameRoot, files) {
     const system = JSON.parse(data);
     return { images: system.hasEncryptedImages === true, audio: system.hasEncryptedAudio === true,
       key: /^[a-f0-9]{32}$/i.test(system.encryptionKey) ? Buffer.from(system.encryptionKey, 'hex') : null,
-      hash: files.inspectSync(file, data, 'settings').hash, sourceIdentity };
+      hash: files ? files.inspectSync(file, data, 'settings').hash : crypto.createHash('sha256').update(data).digest('hex'),
+      sourceIdentity };
   } catch (cause) {
     return { error: new Error(`cannot read data/System.json encryption settings: ${cause.message}`, { cause }) };
   }

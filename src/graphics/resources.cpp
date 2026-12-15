@@ -933,7 +933,7 @@ std::optional<ImagePixels> ImageStore::decodeFile(const ImageFileSource& source,
   std::string error;
   auto pixels = pmjs::decodeMemory(bytes->data() + offset, bytes->size() - offset, maxDecodedBytes, &error);
   if (!pixels && !error.empty()) {
-    Log(LogLevel::Warning) << "[pmjs-images] decode-failed source=\"" << source.key()
+    Log(LogLevel::Warning) << "[pmjs-images] decode-failed source=\"" << source.fileIdentity()
                            << "\" decoder=png reason=\"" << error << "\"\n";
   }
   return pixels;
@@ -973,7 +973,8 @@ std::optional<ImageInfo> ImageStore::installDecoded(
   }
   const std::string& cacheKey = source.key();
 
-  auto created = createDecoded(pixels, storageDecision(source.key()));
+  const auto* known = storageDecision(source.fileIdentity());
+  auto created = createDecoded(pixels, known && source.validEncryptionKey() ? known : nullptr);
   if (!created) return std::nullopt;
   const std::size_t index = (created->handle & indexMask) - 1U;
   try {
@@ -2759,8 +2760,9 @@ std::optional<ImageInfo> ImageStore::installPreparedLoad(const ImageFileSource& 
                     return (cell.crop[2] == 0 || cell.crop[3] == 0) &&
                       std::all_of(cell.fill.begin(), cell.fill.end(), [](std::uint8_t v) { return v == 0; });
                   });
-  if (const auto* known = storageDecision(slot.cacheKey); known && known->hasPixelFacts &&
+  if (const auto* known = storageDecision(source.fileIdentity()); known && known->hasPixelFacts &&
       known->width == slot.width && known->height == slot.height) {
+    ++storageDecisionHits_;
     slot.knownAllZero = known->allZero;
     slot.opaque = known->opaque;
     slot.opacityRevision = slot.contentRevision;

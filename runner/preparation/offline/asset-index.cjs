@@ -5,9 +5,11 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { hasPathPrefix, astcSettings, validDescriptor, validStorageDecision } = require('../asset-format.cjs');
 const { validTileDescriptor } = require('../maps.cjs');
+const { encryptionSettings } = require('../encryption.cjs');
 const { prepareGameAssets } = require('../index.cjs');
 const { COMPILER_VERSION } = require('../map-demand.cjs');
 const { acquireLock } = require('../lifetime.cjs');
+const { imageSelection } = require('./image-selection.cjs');
 const { storageClassifier, mapStorageInputs } = require('./storage-index.cjs');
 const { compressPortableTilePlan } = require('../portable-index.cjs');
 const { discoverBundledProcessors } = require('../processors.cjs');
@@ -304,8 +306,10 @@ async function generateAssetIndex({ root, gameRoot, options, output, includeAsse
         logger.warn('[pmjs] authored picture grids unavailable: ' + error.message);
       }
     }
+    const selector = writeIndex && options.assetPreparation.enabled && native.assets.requiresOriginalUpload
+      ? imageSelection(native, logger) : null;
     const prepared = await prepareGameAssets({ gameRoot, cacheRoot, native,
-      ...options.assetPreparation, pictureGrids, images: options.assetPreparation.enabled,
+      ...options.assetPreparation, pictureGrids, selector, images: options.assetPreparation.enabled,
       materializeAudio: portDescriptors.length > 0 || discoverBundledProcessors(output).length > 0,
       maps: options.assetPreparation.enabled && options.assetPreparation.maps,
       preparationContext: 'offline', verifyHashes: true, logger, shouldCancel, sourceRoots,
@@ -333,6 +337,11 @@ async function generateAssetIndex({ root, gameRoot, options, output, includeAsse
         desc.outputs.push(value);
       }
     }
+    if (selector && reusableCache) {
+      const rows = images.decisions.filter(d => d.comparisons).map(({source, selection, comparisons}) =>
+        JSON.stringify({source, selection, comparisons}));
+      fs.writeFileSync(path.join(cacheRoot, 'image-comparisons.ndjson'), rows.join('\n') + '\n');
+    }
     const imageEntries = new Map();
     images.entries.forEach((entry, index) => {
       if (!imageEntries.has(entry.source)) imageEntries.set(entry.source, { entry, index });
@@ -340,6 +349,7 @@ async function generateAssetIndex({ root, gameRoot, options, output, includeAsse
     if (nativeAddon.assets.imageStorageVersion !== 1 || typeof nativeAddon.assets.classifyImageStorage !== 'function')
       throw new Error('image storage indexing requires a current host runtime');
     const decryptedInputs = new Map(images.decryptedEntries.map(entry => [entry.source, entry.file]));
+    const encryption = await encryptionSettings(native, gameRoot);
     const classifier = storageClassifier(nativeAddon.assets, cacheRoot, prepared.fileReceipts);
     const imageWarnings = new Map();
     const imageRecords = await mapStorageInputs(images.decisions, async decision => {
@@ -367,8 +377,12 @@ async function generateAssetIndex({ root, gameRoot, options, output, includeAsse
       const imageSource = decision.source.replace(/\.(png_|rpgmvp)$/i, '.png');
       if (imageSource.toLowerCase().endsWith('.png') && !transformsPixels) {
         try {
-          storage = await classifier.classify(
-            decryptedInputs.get(decision.source) || filesystem.assets.sourcePath(decision.source));
+          const plaintext = decryptedInputs.get(decision.source);
+          const direct = !plaintext && imageSource !== decision.source;
+          if (direct && (!encryption.images || !encryption.key || encryption.hash !== decision.encryptionSettingsSha256))
+            throw new Error('image encryption settings unavailable or changed');
+          storage = await classifier.classify(plaintext || filesystem.assets.sourcePath(decision.source),
+            direct ? encryption : undefined);
           if (!validStorageDecision(storage)) throw new Error('invalid storage decision');
           if (await classifier.hash(filesystem.assets.sourcePath(decision.source)) !== decision.sourceHash)
             throw new Error('image source changed during storage classification');
@@ -391,7 +405,8 @@ async function generateAssetIndex({ root, gameRoot, options, output, includeAsse
         }
         descriptor = { ...descriptor, pages };
       }
-      return { ...decision, descriptor: compressPortableTilePlan(descriptor), ...(storage ? { storage } : {}), outputs };
+      const { comparisons, ...portable } = decision;
+      return { ...portable, descriptor: compressPortableTilePlan(descriptor), ...(storage ? { storage } : {}), outputs };
     });
     classifier.save();
     for (const decision of images.decisions) if (imageWarnings.has(decision)) warnings.push(imageWarnings.get(decision));

@@ -195,3 +195,18 @@ test('general-options schema inserts text skip without changing other language d
   general.custom = {};
   assert.equal(restoreGeneralOptions(system), null);
 });
+
+test('offline metadata uses the same Tiled correction and preserves valid overrides', () => {
+  const { prepareAssetIndex } = require('../patches/omori/oneloader.cjs');
+  const name = 'maps/map288.json';
+  const original = '{\n "tiledversion":"1.0.3,\n "layers":[]\n}';
+  let input = original;
+  const options = { native: { runtime: {}, fs: { exists: file => file === name } },
+    read: () => Buffer.from(input), createLayer() {
+      const output = new Map();
+      return { write: (key, bytes) => output.set(key, bytes), finish: () => output, dispose() {} };
+    } };
+  assert.equal(prepareAssetIndex(options).get(name).toString(), restoreTiledMetadata(original));
+  input = '{"tiledversion":"1.0.3","layers":[1]}';
+  assert.equal(prepareAssetIndex(options), null);
+});

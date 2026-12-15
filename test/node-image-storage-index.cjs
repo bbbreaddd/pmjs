@@ -26,6 +26,7 @@ const options = { width: 32, height: 24, assetPreparation: {
 const fixtures = [
   { name: 'zero', width: 128, height: 128, count: 1, channels: 4, bits: 8 },
   { name: 'sparse', width: 512, height: 256, count: 256, channels: 4, bits: 8 },
+  { name: 'grayAlpha', width: 16, height: 16, count: 256, channels: 2, bits: 0 },
   { name: 'gray', width: 16, height: 16, count: 256, channels: 1, bits: 0 },
   { name: 'rgba', width: 16, height: 16, count: 256, channels: 4, bits: 0 },
   { name: 'palette8', width: 2048, height: 2048, count: 256, channels: 4, bits: 8 },
@@ -37,9 +38,9 @@ for (const f of fixtures) {
   for (let i = 0; i < pixels.length / 4; i++) {
     const color = i % f.count;
     pixels[i * 4] = color & 255;
-    pixels[i * 4 + 1] = f.name === 'gray' ? color : color >> 8;
-    pixels[i * 4 + 2] = f.name === 'gray' ? color : (color * 17 + (color >> 8) * 7) & 255;
-    pixels[i * 4 + 3] = f.name === 'rgba' ? (color * 31) & 255 : 255;
+    pixels[i * 4 + 1] = f.name.startsWith('gray') ? color : color >> 8;
+    pixels[i * 4 + 2] = f.name.startsWith('gray') ? color : (color * 17 + (color >> 8) * 7) & 255;
+    pixels[i * 4 + 3] = ['grayAlpha','rgba'].includes(f.name) ? (color * 31) & 255 : 255;
   }
   if (f.name === 'paletteResidual') for (let i = 0; i < f.width * f.height; ++i) {
     const rare = i % 31 === 0;
@@ -77,13 +78,21 @@ const handles = [];
     const index = loadAssetIndex(path.join(output, 'asset-index.json'), native, options);
     for (const f of fixtures) {
       const record = index.images.find(record => record.source === f.source);
+      const key = Buffer.from('00112233445566778899aabbccddeeff', 'hex');
+      const body = fs.readFileSync(path.join(gameRoot, f.source));
+      for (let i = 0; i < key.length; ++i) body[i] ^= key[i];
+      for (const extension of ['.png_', '.rpgmvp']) {
+        const encrypted = path.join(root, f.name + extension);
+        fs.writeFileSync(encrypted, Buffer.concat([Buffer.from('5250474d560000000003010000000000', 'hex'), body]));
+        assert.deepEqual(await native.assets.classifyImageStorage(encrypted, {encryptionKey:key}), record.storage);
+      }
       assert.equal(record.storage.paletteBits, f.bits, f.name);
       assert.equal(record.storage.channels, f.channels, f.name);
       assert.equal(record.storage.width, f.width);
       assert.equal(record.storage.height, f.height);
       assert.equal(record.storage.pixelFactsVersion, 1);
       assert.equal(record.storage.allZero, f.name === 'zero');
-      assert.equal(record.storage.opaque, !['zero', 'sparse', 'rgba'].includes(f.name));
+      assert.equal(record.storage.opaque, !['zero', 'sparse', 'rgba', 'grayAlpha'].includes(f.name));
       if (f.name === 'zero') record.storage.sparseRegions = [];
       if (f.name === 'sparse') {
         assert.ok(record.descriptor.pages.length > 0);
@@ -119,7 +128,7 @@ const handles = [];
     for (const f of fixtures.filter(f => !f.name.startsWith('palette'))) {
       const image = native.images.load(f.source);
       handles.push(image.handle);
-      assert.equal(native.images.isOpaque(image.handle), !['zero', 'sparse', 'rgba'].includes(f.name));
+      assert.equal(native.images.isOpaque(image.handle), !['zero', 'sparse', 'rgba', 'grayAlpha'].includes(f.name));
     }
     const warm = await prepareAssets(preparation);
     assert.equal(warm.validation.hashedFiles, 0);

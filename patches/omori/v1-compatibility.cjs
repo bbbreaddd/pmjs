@@ -212,16 +212,19 @@ function hasCompatibleGeneralOptions(system) {
   const general = system?.plugins?.optionsMenu?.general;
   return !!general && JSON.stringify(Object.keys(general)) === JSON.stringify(sixGeneralOptions);
 }
+function tiledMetadata(files) {
+  const name = 'maps/map288.json';
+  if (!files.exists(name)) return null;
+  const restored = restoreTiledMetadata(files.read(name).toString('utf8'));
+  return restored ? [name, Buffer.from(restored)] : null;
+}
 function evaluate({ native, files }) {
   const backports = {};
   const outputs = new Map();
-  const tiledPath = 'maps/map288.json';
-  if (files.exists(tiledPath)) {
-    const restored = restoreTiledMetadata(files.read(tiledPath).toString('utf8'));
-    if (restored) {
-      outputs.set(tiledPath, Buffer.from(restored));
-      backports.tiledMapMetadata = true;
-    }
+  const tiled = tiledMetadata(files);
+  if (tiled) {
+    outputs.set(...tiled);
+    backports.tiledMapMetadata = true;
   }
   const sheet = 'img/characters/' + sheetName + '.png';
   const data = 'data/Map466.json', map = 'maps/map466.json', atlas = 'img/tilesets/DW_NeighborsRoom.png';
@@ -313,7 +316,7 @@ module.exports = {
   restoreBedroom,
   restoreSummoningCircle,
   restoreGeneralOptions,
-  restoreTiledMetadata,
+  restoreTiledMetadata, tiledMetadata,
   watchedPaths,
   watchedKeys
 };

@@ -8,10 +8,11 @@ const { validRecipes } = require('../asset-format.cjs');
 const { automaticImageRecipes } = require('../recipes/yed-sideview.cjs');
 
 const setupCall = /^this\.setupPictureCustomFrames\s*\(\s*(\d+|[\w$]+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)$/;
-const pictureShow = /^\$gameScreen\.showPicture\s*\(\s*(\d+)\s*,\s*(['"])([^'"\\;]+)\2(?:\s*,\s*-?\d+(?:\.\d+)?){8}\s*\)$/;
+const pictureShow = /^\$gameScreen\.showPicture\s*\(\s*(\d+)\s*,\s*(['"])([^'"\\;]+)\2(?:\s*,\s*-?\d+(?:\.\d+)?){7,8}\s*\)$/;
 const animationCall = /^this\.setPictureAnimation\(\s*([\w$]+)\s*,\s*\[([\d,\s]*)\](?:\s*,\s*[\w]+)*\s*\)$/;
 const frameCall = /^this\.setPictureFrameIndex\(\s*([\w$]+)\s*,\s*(\d+)\s*\)$/;
 const removeCall = /^this\.removePictureCustomFrames\(\s*([\w$]+)\s*\)$/;
+const pinCall = /^this\.pinPictureToMap\(\s*([\w$]+)\s*(?:,\s*(?:true|false)\s*)?\)$/;
 const layerCall = /^BattleManager\.setPictureDisplayLayer\(\s*['"][a-z]+['"]\s*\)$/;
 const barriers = new Set([102, 117, 118, 357, 402, 403, 404]);
 const pngMagic = '89504e470d0a1a0a';
@@ -108,7 +109,7 @@ function scanList(list, source, record) {
           declare: /^(?:var|let|const)\s+([\w$]+)\s*=\s*(\d+)$/.exec(statement),
           setup: setupCall.exec(statement), show: pictureShow.exec(statement),
           animation: animationCall.exec(statement), frame: frameCall.exec(statement),
-          remove: removeCall.exec(statement), layer: layerCall.test(statement)
+          pin: pinCall.test(statement), remove: removeCall.exec(statement), layer: layerCall.test(statement)
         }));
         if (parsed.some(item => !Object.values(item).some(Boolean))) {
           const script = lines.join('\n');

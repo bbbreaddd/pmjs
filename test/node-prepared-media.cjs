@@ -84,7 +84,12 @@ async function main() {
   assert.equal(cold.entries[0].descriptor.cells.length, 12, 'all character cells retained');
   assert.deepEqual(Buffer.from(native.fs.readBytes('audio/bgm/tone.ogg')), wav);
   const original = native.images.loadBytes(imageBytes);
+  const storage = await native.assets.classifyImageStorage(path.join(gameRoot, imageSource), { encryptionKey: key });
+  assert.equal(native.assets.installImageStorage([{ source: imageSource, storage,
+    sourceIdentity: native.assets.sourceIdentity(imageSource) }]), 1);
+  const before = native.images.memory().storageDecisionHits;
   const prepared = await native.images.loadEncryptedAsync(imageSource, key.toString('hex'));
+  assert.equal(native.images.memory().storageDecisionHits, before + 1);
   assert.deepEqual([prepared.width, prepared.height], [width, height]);
   const residency = native.images.memory(100).largest.find(entry => entry.handle === prepared.handle);
   assert.equal(residency.sceneryBacking, true, 'encrypted image must use its prepared backing');
@@ -98,8 +103,10 @@ async function main() {
   assert.equal(native.assets.consumePreparationInvalidations(), 0,
     'a wrong decryption key must not invalidate the prepared source');
   const recoverableKey = Buffer.from(key); recoverableKey[15] ^= 1;
+  const priorHits = native.images.memory().storageDecisionHits;
   const recovered = await native.images.loadEncryptedAsync(imageSource, recoverableKey.toString('hex'));
   assert.notEqual(recovered.handle, prepared.handle);
+  assert.equal(native.images.memory().storageDecisionHits, priorHits);
   assert.equal(native.images.memory(100).largest.find(entry => entry.handle === recovered.handle).sceneryBacking, false,
     'PNG prefix recovery must use the ordinary decoder instead of accepting prepared data with a different key');
   native.images.release(recovered.handle);

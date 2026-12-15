@@ -122,3 +122,27 @@ test('workers preserve order, bound concurrency and settle before reporting fail
   }, 2), /failed/);
   assert.equal(finished, 2);
 });
+
+test('encrypted classifications are scoped to source bytes, settings and classifier version', async () => {
+  const root = temporaryDirectory('storage-encrypted-'), file = path.join(root, 'image');
+  fs.writeFileSync(file, 'first');
+  const calls = [];
+  const assets = { imageStorageVersion: 1, classifyImageStorage(_, options) {
+    calls.push(options?.encryptionKey);
+    return decision;
+  } };
+  const settings = { key: 'private-input', hash: 'system-a' };
+  const first = storageClassifier(assets, root);
+  await Promise.all([first.classify(file, settings), first.classify(file, settings)]);
+  first.save();
+  assert.ok(!fs.readFileSync(path.join(root, 'image-storage.json'), 'utf8').includes(settings.key));
+  const warm = storageClassifier(assets, root);
+  await warm.classify(file, settings);
+  await warm.classify(file);
+  await warm.classify(file, { ...settings, hash: 'system-b' });
+  assets.imageStorageVersion++;
+  await storageClassifier(assets, root).classify(file, settings);
+  fs.writeFileSync(file, 'replacement');
+  await warm.classify(file, settings);
+  assert.deepEqual(calls, [settings.key, undefined, settings.key, settings.key, settings.key]);
+});

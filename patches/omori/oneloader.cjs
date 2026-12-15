@@ -10,15 +10,19 @@ function writeMetadata(options, write) {
   native.runtime.gameFiles = { resolve: files.resolve, canonical: files.canonical,
     decode: files.decode, dependencies: files.dependencies };
   if (files.exists('data/System.json')) write('data/System.json', files.read('data/System.json'));
+  return files;
 }
 
 function prepareMetadata(options) {
   let output;
   try {
-    writeMetadata(options, (name, bytes) => {
+    const publish = (name, bytes) => {
       if (!output) output = options.createLayer('omori-metadata');
       output.write(name, bytes);
-    });
+    };
+    const files = writeMetadata(options, publish);
+    const tiled = compatibility.tiledMetadata(files);
+    if (tiled) publish(...tiled);
     return output ? output.finish() : null;
   } finally { if (output) output.dispose(); }
 }

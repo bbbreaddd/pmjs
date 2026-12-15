@@ -174,6 +174,7 @@ struct ImageMemoryEntry {
 class ImageFileSource {
  public:
   ~ImageFileSource();
+  bool validEncryptionKey() const;
   std::size_t encodedBytes() const { return size_; }
   const std::string& key() const { return key_; }
   const std::string& fileIdentity() const { return fileIdentity_.empty() ? key_ : fileIdentity_; }
@@ -185,7 +186,6 @@ class ImageFileSource {
   friend class ImageStore;
   ImageFileSource() = default;
   bool unchanged() const;
-  bool validEncryptionKey() const;
   bool inodeOnlyChangeFrom(const std::string& expected) const;
   int descriptor_ = -1;
   std::size_t size_ = 0, offset_ = 0, fileSize_ = 0;
@@ -237,6 +237,7 @@ class ImageStore {
   std::uint64_t storageDecisionHits() const { return storageDecisionHits_; }
   static std::size_t decodedStorageBytes(const ImagePixels& pixels);
   static std::optional<std::vector<std::uint8_t>> readCapturedBytes(const ImageFileSource& source);
+  static bool pngNeedsSeparateUpload(const ImageFileSource& source);
   static std::optional<ImagePixels> decodeFile(const ImageFileSource& source,
       std::size_t maxDecodedBytes = 128U*1024U*1024U);
   static std::optional<ImagePixels> decodeMemory(const void* data, std::size_t size);
@@ -535,7 +536,6 @@ class ImageStore {
       return compressedBytes ? compressedBytes : static_cast<std::size_t>(width) * height * storage.channels;
     };
   };
-  static bool pngNeedsSeparateUpload(const ImageFileSource& source);
   bool installPremultipliedPixels(Slot& slot, std::vector<std::uint8_t> rgba, bool changed);
   void setCachedPixels(const Slot& slot, std::optional<ImagePixels> pixels) const;
   std::shared_ptr<MemoryLedger> cpuMemory_ = std::make_shared<MemoryLedger>();

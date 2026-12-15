@@ -1915,3 +1915,26 @@ test('encryptedImagePreparation processes encrypted PNGs directly without materi
   assert.equal(result.entries[0].decryptedFile, undefined);
   assert.equal(validDescriptor(result.entries[0].descriptor), true);
 });
+
+test('an indexed ordinary choice supersedes a warm layout and yields to explicit recipes', async () => {
+  const f = fixture();
+  assert.equal((await prepareAssets(f)).entries.length, 1);
+  const sourceHash = crypto.createHash('sha256').update(PNG).digest('hex');
+  const record = { source: f.source, sourceHash, recipe: null, selection: { kind: 'ordinary' },
+    resolvedSettings: { allowPalettes: false, allowAstc: false, astcQuality: null, pageCodec: 'png' },
+    encryptionSettingsSha256: null, descriptor: null, outputs: [] };
+  const options = { ...f, portableIndex: { images: [record], imageOutputsCompatible: true } };
+  const cold = await prepareAssets(options);
+  assert.equal(cold.indexedNegative, 1);
+  assert.equal(cold.ordinarySelected, 1);
+  assert.equal(cold.fallback, 0);
+  assert.equal(cold.entries.length, 0);
+  assert.equal((await prepareAssets(options)).hits, 1);
+  assert.equal(f.jobs, 1);
+  assert.equal((await prepareAssets({ ...options, recipes: [{source:f.source, sourceHash, grid:[1,1]}] })).entries.length, 1);
+  options.portableIndex.imageOutputsCompatible = false;
+  assert.equal((await prepareAssets(options)).entries.length, 1);
+  options.portableIndex.imageOutputsCompatible = true;
+  record.selection = { kind: 'cells', grid: [5, 3] };
+  assert.equal((await prepareAssets(options)).entries.length, 1);
+});

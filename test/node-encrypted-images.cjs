@@ -20,7 +20,16 @@ fs.writeFileSync(path.join(root, 'short.png_'), Buffer.alloc(16));
 native.initialize({ gameRoot: root, width: 64, height: 64, windowTitle: 'encrypted images', imageWarmCacheBytes: 0 });
 async function main() {
   const ordinary = await native.images.loadAsync('plain.png', true);
+  const storage = await native.assets.classifyImageStorage(path.join(root, 'plain.png'));
+  const file = path.join(root, 'encrypted.png_');
+  assert.deepEqual(await native.assets.classifyImageStorage(file, { encryptionKey: key }), storage);
+  await assert.rejects(native.assets.classifyImageStorage(file, { encryptionKey: key.slice(0,30) + '00' }));
+  await assert.rejects(native.assets.classifyImageStorage(path.join(root, 'short.png_'), { encryptionKey: key }));
+  assert.equal(native.assets.installImageStorage([{ source: 'encrypted.png_', storage,
+    sourceIdentity: native.assets.sourceIdentity('encrypted.png_') }]), 1);
+  const before = native.images.memory().storageDecisionHits;
   const viewed = await native.images.loadEncryptedAsync('encrypted.png_', key, true);
+  assert.equal(native.images.memory().storageDecisionHits, before + 1);
   assert.deepEqual([viewed.width, viewed.height], [ordinary.width, ordinary.height]);
   const canvas = native.canvas.create(32, 48);
   const capture = image => {

@@ -40,22 +40,24 @@ function storageClassifier(assets, cacheRoot, verifiedFiles = {}) {
   }
   return {
     hash: checksumOf,
-    async classify(source) {
+    async classify(source, encryption) {
       const checksum = await checksumOf(source);
-      if (!pending.has(checksum)) {
+      const id = encryption ? hash(JSON.stringify([checksum, encryption.hash])) : checksum;
+      if (!pending.has(id)) {
         const work = (async () => {
-          const storage = validStorageDecision(saved[checksum]) ? saved[checksum] :
-            await assets.classifyImageStorage(source);
+          const storage = validStorageDecision(saved[id]) ? saved[id] :
+            encryption ? await assets.classifyImageStorage(source, { encryptionKey: encryption.key }) :
+              await assets.classifyImageStorage(source);
           if (!validStorageDecision(storage)) throw new Error('invalid image storage decision');
           if (await checksumOf(source) !== checksum)
             throw new Error('image changed during storage classification');
-          decisions[checksum] = storage;
+          decisions[id] = storage;
           return storage;
         })();
-        pending.set(checksum, work);
-        work.catch(() => pending.delete(checksum));
+        pending.set(id, work);
+        work.catch(() => pending.delete(id));
       }
-      const storage = await pending.get(checksum);
+      const storage = await pending.get(id);
       if (await checksumOf(source) !== checksum)
         throw new Error('image changed during storage classification');
       return storage;

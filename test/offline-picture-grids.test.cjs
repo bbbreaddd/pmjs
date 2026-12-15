@@ -156,3 +156,11 @@ test('reads enabled MV and MZ plugin layouts and encrypted image headers', async
     fs.rmSync(root, {recursive: true, force: true});
   }
 });
+
+test('standard MV showPicture and literal pinning preserve the bound picture', () => {
+  const reports = [];
+  scanList([command(355, ["$gameScreen.showPicture(7, 'sign', 1, 462, -200, 100, 100, 255, 0);"]),
+    command(655, ['var id = 7; this.pinPictureToMap(id, true);']),
+    command(655, ['this.setupPictureCustomFrames(id, 384, 274, 2, 1);'])], {}, r => reports.push(r));
+  assert.deepEqual(reports.map(r => [r.name, r.columns, r.rows]), [['sign', 2, 1]]);
+});
