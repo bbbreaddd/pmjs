@@ -265,6 +265,18 @@ test('FUSE inode drift during mounting still rejects the mapping', async t => {
   assert.deepEqual(f.assets.installed, []);
 });
 
+function observePackWrites(t, onWrite) {
+  const open = fs.promises.open.bind(fs.promises);
+  t.mock.method(fs.promises, 'open', async (file, ...args) => {
+    const handle = await open(file, ...args);
+    if (!String(file).endsWith('.pmpk') || args[0] !== 'wx') return handle;
+    return { close: () => handle.close(), sync: () => handle.sync(), writeFile: async bytes => {
+      await handle.writeFile(bytes);
+      onWrite(bytes);
+    } };
+  });
+}
+
 for (const repack of [false, true]) test((repack ? 'repacking' : 'conversion') + ' bounds temporary payload to one batch', async t => {
   const f = repack ? await fragmentedFixture() : fixture(), maximumBytes = 80;
   function payloadBytes() {
@@ -275,15 +287,8 @@ for (const repack of [false, true]) test((repack ? 'repacking' : 'conversion') +
   }
   const baseline = payloadBytes();
   let peak = baseline, publications = 0;
-  const open = fs.promises.open.bind(fs.promises), rename = fs.promises.rename.bind(fs.promises);
-  t.mock.method(fs.promises, 'open', async (file, ...args) => {
-    const handle = await open(file, ...args);
-    if (!String(file).endsWith('.pmpk') || args[0] !== 'wx') return handle;
-    return { close: () => handle.close(), sync: () => handle.sync(), writeFile: async bytes => {
-      await handle.writeFile(bytes);
-      peak = Math.max(peak, payloadBytes());
-    } };
-  });
+  const rename = fs.promises.rename.bind(fs.promises);
+  observePackWrites(t, () => { peak = Math.max(peak, payloadBytes()); });
   t.mock.method(fs.promises, 'rename', async (from, to) => {
     await rename(from, to);
     if (to === path.join(f.root, 'packed-images.json')) publications++;
@@ -296,33 +301,7 @@ for (const repack of [false, true]) test((repack ? 'repacking' : 'conversion') +
   assert.equal(payloadBytes(), 114);
 });
 
-test('a later publication failure preserves completed batches and remaining loose inputs', async t => {
-  const f = fixture(), rename = fs.promises.rename.bind(fs.promises);
-  let publications = 0;
-  const failure = t.mock.method(fs.promises, 'rename', async (from, to) => {
-    if (to === path.join(f.root, 'packed-images.json') && ++publications === 2) throw new Error('later publication failed');
-    return rename(from, to);
-  });
-  await assert.rejects(packCache(f.root, f.assets, { maximumBytes: 80 }), /later publication failed/);
-  failure.mock.restore();
-  const entries = await loadPackedCache(f.root, { assets: f.assets }, quiet);
-  assert.equal(entries.size, 2);
-  for (const [name, original] of f.originals) {
-    if (entries.has(name)) {
-      await inspectPacked(entries.get(name), true);
-      assert.equal(fs.existsSync(name), false);
-    } else assert.deepEqual(fs.readFileSync(name), original);
-  }
-  assert.equal(fs.readdirSync(f.root).filter(name => name.endsWith('.pmpk')).length, 1);
-  assert.equal((await packCache(f.root, f.assets, { maximumBytes: 80 })).files, 3);
-  const retried = await loadPackedCache(f.root, { assets: f.assets }, quiet);
-  for (const entry of retried.values()) await inspectPacked(entry, true);
-});
-
-test('later repacking failure preserves unconverted old packs and completed replacements', async t => {
-  const f = await fragmentedFixture();
-  const before = await loadPackedCache(f.root, { assets: f.assets }, quiet);
-  const oldPacks = new Set([...before.values()].map(item => item.pack));
+async function interruptSecondPublication(t, f) {
   const rename = fs.promises.rename.bind(fs.promises);
   let publications = 0;
   const failure = t.mock.method(fs.promises, 'rename', async (from, to) => {
@@ -331,7 +310,35 @@ test('later repacking failure preserves unconverted old packs and completed repl
   });
   await assert.rejects(packCache(f.root, f.assets, { maximumBytes: 80 }), /later publication failed/);
   failure.mock.restore();
-  const entries = await loadPackedCache(f.root, { assets: f.assets }, quiet);
+  return loadPackedCache(f.root, { assets: f.assets }, quiet);
+}
+
+test('a later publication failure preserves completed batches and remaining loose inputs', async t => {
+  const f = fixture();
+  const entries = await interruptSecondPublication(t, f);
+  assert.equal(entries.size, 2);
+  for (const [name, original] of f.originals) {
+    if (entries.has(name)) {
+      await inspectPacked(entries.get(name), true);
+      assert.equal(fs.existsSync(name), false);
+    } else assert.deepEqual(fs.readFileSync(name), original);
+  }
+  assert.equal(fs.readdirSync(f.root).filter(name => name.endsWith('.pmpk')).length, 1);
+  const completed = entries.values().next().value.pack;
+  let written = 0;
+  observePackWrites(t, bytes => { written += bytes.length; });
+  assert.equal((await packCache(f.root, f.assets, { maximumBytes: 80 })).files, 3);
+  assert.equal(written, 39);
+  assert.ok(fs.existsSync(completed));
+  const retried = await loadPackedCache(f.root, { assets: f.assets }, quiet);
+  for (const entry of retried.values()) await inspectPacked(entry, true);
+});
+
+test('later repacking failure preserves unconverted old packs and completed replacements', async t => {
+  const f = await fragmentedFixture();
+  const before = await loadPackedCache(f.root, { assets: f.assets }, quiet);
+  const oldPacks = new Set([...before.values()].map(item => item.pack));
+  const entries = await interruptSecondPublication(t, f);
   assert.equal(entries.size, 3);
   assert.equal([...oldPacks].filter(file => fs.existsSync(file)).length, 1);
   assert.equal(fs.readdirSync(f.root).filter(name => name.endsWith('.pmpk')).length, 2);
@@ -393,30 +400,6 @@ test('unchanged conversion uses metadata without reading or rewriting payloads',
   });
   assert.equal((await packCache(f.root, f.assets, { maximumBytes: 80 })).files, 3);
   assert.deepEqual(fs.readFileSync(path.join(f.root, 'packed-images.json')), before);
-});
-
-test('retry retains completed packs while converting only remaining loose files', async t => {
-  const f = fixture(), rename = fs.promises.rename.bind(fs.promises);
-  let publications = 0;
-  const failure = t.mock.method(fs.promises, 'rename', async (from, to) => {
-    if (to === path.join(f.root, 'packed-images.json') && ++publications === 2) throw new Error('interrupted');
-    return rename(from, to);
-  });
-  await assert.rejects(packCache(f.root, f.assets, { maximumBytes: 80 }), /interrupted/);
-  failure.mock.restore();
-  const completed = JSON.parse(fs.readFileSync(path.join(f.root, 'packed-images.json'), 'utf8')).data.packs[0].name;
-  const open = fs.promises.open.bind(fs.promises);
-  let written = 0;
-  t.mock.method(fs.promises, 'open', async (file, ...args) => {
-    const handle = await open(file, ...args);
-    if (!String(file).endsWith('.pmpk') || args[0] !== 'wx') return handle;
-    return { close: () => handle.close(), sync: () => handle.sync(), writeFile: async bytes => {
-      written += bytes.length; await handle.writeFile(bytes);
-    } };
-  });
-  await packCache(f.root, f.assets, { maximumBytes: 80 });
-  assert.equal(written, 39);
-  assert.equal(fs.existsSync(path.join(f.root, completed)), true);
 });
 
 for (const damage of ['missing', 'modified']) test('one ' + damage + ' pack preserves healthy mappings and repairs its index', async t => {
@@ -550,15 +533,7 @@ test('cross-pack compaction consolidates entries within one pack of temporary pa
     .reduce((sum, name) => sum + fs.statSync(path.join(f.root, name)).size, 0);
   const baseline = payloadBytes();
   let peak = baseline;
-  const open = fs.promises.open.bind(fs.promises);
-  t.mock.method(fs.promises, 'open', async (file, ...args) => {
-    const handle = await open(file, ...args);
-    if (!String(file).endsWith('.pmpk') || args[0] !== 'wx') return handle;
-    return { close: () => handle.close(), sync: () => handle.sync(), writeFile: async bytes => {
-      await handle.writeFile(bytes);
-      peak = Math.max(peak, payloadBytes());
-    } };
-  });
+  observePackWrites(t, () => { peak = Math.max(peak, payloadBytes()); });
   const result = await packCache(f.root, f.assets, { maximumBytes: 60, compact: true });
   assert.equal(result.packs, 2);
   assert.equal(result.bytes, 120);

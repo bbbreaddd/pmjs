@@ -7,18 +7,13 @@ const path = require('node:path');
 const { prepareGameAssets } = require('../../runner/preparation/index.cjs');
 const { openPreparation } = require('../../runner/preparation/state.cjs');
 const { loadCatalog } = require('../../runner/preparation/catalog.cjs');
-const { fixture, PNG, hash } = require('./fixtures.cjs');
+const { fixture, catalogFixture, PNG, hash } = require('./fixtures.cjs');
 
 test('completed startup catalog restores without inventory, and invalidations force preparation', async () => {
-  const f = fixture(), assets = f.options.native.assets;
-  assets.installPrepared = (entries, capture) => {
-    for (const entry of entries) if (capture) entry.pageIdentities = entry.descriptor.pages.map(() => 'page-id');
-    return { accepted: entries.map(entry => entry.source), rejected: [] };
-  };
+  const f = catalogFixture(), assets = f.options.native.assets;
   let activated;
   assets.installPreparedCatalog = entries => { activated = entries; return { accepted: entries.map(entry => entry.source), rejected: [] }; };
-  assets.installDerivedCatalog = () => ({ accepted: [], rejected: [] });
-  const options = { ...f.options, fastStartup: true };
+  const { options } = f;
   const cold = await prepareGameAssets(options);
   assert.equal(cold.catalogSaved, true);
   cold.releaseCacheLease();
@@ -83,13 +78,7 @@ test('incomplete preparation and malformed catalogs never authorize the fast pat
 });
 
 test('catalogs retain unchanged image decode failures and retry changed, removed or repaired sources', async () => {
-  const f = fixture(), assets = f.options.native.assets, processImage = assets.processImage;
-  assets.installPrepared = (entries, capture) => {
-    for (const entry of entries) if (capture) entry.pageIdentities = entry.descriptor.pages.map(() => 'page-id');
-    return { accepted: entries.map(entry => entry.source), rejected: [] };
-  };
-  assets.installPreparedCatalog = entries => ({ accepted: entries.map(entry => entry.source), rejected: [] });
-  assets.installDerivedCatalog = () => ({ accepted: [], rejected: [] });
+  const f = catalogFixture(), assets = f.options.native.assets, processImage = assets.processImage;
   const broken = path.join(f.gameRoot, 'img/pictures/broken.png');
   const removed = path.join(f.gameRoot, 'img/pictures/removed.png');
   fs.writeFileSync(broken, 'bad image'); fs.writeFileSync(removed, 'bad image');
@@ -100,7 +89,7 @@ test('catalogs retain unchanged image decode failures and retry changed, removed
       throw Object.assign(new Error('invalid preparation PNG'), { code: 'PMJS_IMAGE_DECODE' });
     return processImage(source, ...args);
   };
-  const options = { ...f.options, fastStartup: true };
+  const { options } = f;
   const cold = await f.run({ fastStartup: true });
   assert.equal(cold.images.failedFiles, 2);
   assert.equal(cold.catalogSaved, true);
@@ -145,15 +134,9 @@ test('catalogs retain unchanged image decode failures and retry changed, removed
 });
 
 test('startup catalogs survive unrelated runner edits and explain incompatible versions and settings', async () => {
-  const f = fixture(), assets = f.options.native.assets;
-  assets.installPrepared = (entries, capture) => {
-    for (const entry of entries) if (capture) entry.pageIdentities = entry.descriptor.pages.map(() => 'page-id');
-    return { accepted: entries.map(entry => entry.source), rejected: [] };
-  };
-  assets.installPreparedCatalog = entries => ({ accepted: entries.map(entry => entry.source), rejected: [] });
-  assets.installDerivedCatalog = () => ({ accepted: [], rejected: [] });
+  const f = catalogFixture(), assets = f.options.native.assets;
   assets.preparationVersion = { processor: 'fixture-v1' };
-  const options = { ...f.options, fastStartup: true };
+  const { options } = f;
   const cold = await prepareGameAssets(options);
   cold.releaseCacheLease();
   assert.equal(cold.catalogSaved, true);
@@ -305,13 +288,7 @@ test('catalog cleanup failure preserves installed resources', async t => {
 
 test('warm startup catalog skips reading and hashing unchanged portable asset index', async t => {
   const { prepareStartupAssets } = require('../../runner/preparation/startup.cjs');
-  const f = fixture(), assets = f.options.native.assets;
-  assets.installPrepared = (entries, capture) => {
-    for (const entry of entries) if (capture) entry.pageIdentities = entry.descriptor.pages.map(() => 'page-id');
-    return { accepted: entries.map(entry => entry.source), rejected: [] };
-  };
-  assets.installPreparedCatalog = entries => ({ accepted: entries.map(entry => entry.source), rejected: [] });
-  assets.installDerivedCatalog = () => ({ accepted: [], rejected: [] });
+  const f = catalogFixture(), assets = f.options.native.assets;
   f.options.native.storage = { readText: () => null, writeText: () => {}, remove: () => {} };
   f.options.native.runtime = { memory: { snapshot: () => null } };
   f.options.native.pollEvents = () => true;
@@ -357,7 +334,7 @@ test('warm startup catalog skips reading and hashing unchanged portable asset in
 });
 
 test('catalog image eligibility follows sideview plugin metadata without invalidating unrelated scripts', async () => {
-  const f = fixture(), assets = f.options.native.assets;
+  const f = catalogFixture(), assets = f.options.native.assets;
   const { png } = require('../helpers/png.cjs');
   for (const name of ['js/plugins', 'data', 'img/sv_actors']) fs.mkdirSync(path.join(f.gameRoot, name), { recursive: true });
   fs.writeFileSync(path.join(f.gameRoot, 'data/Actors.json'), JSON.stringify([null, { note: '<Sideview Battler: hero>' }]));
@@ -373,13 +350,7 @@ test('catalog image eligibility follows sideview plugin metadata without invalid
     return { version: 1, width, height, pages: [{ path: 'page-0.png', width, height }],
       cells: [{ rect: [0,0,width,height], crop: [0,0,width,height], page: 0, atlas: [0,0,width,height], fill: [0,0,0,0] }] };
   };
-  assets.installPrepared = (entries, capture) => {
-    for (const entry of entries) if (capture) entry.pageIdentities = ['page-id'];
-    return { accepted: entries.map(entry => entry.source), rejected: [] };
-  };
-  assets.installPreparedCatalog = entries => ({ accepted: entries.map(entry => entry.source), rejected: [] });
-  assets.installDerivedCatalog = () => ({ accepted: [], rejected: [] });
-  const options = { ...f.options, fastStartup: true };
+  const { options } = f;
   const first = await prepareGameAssets(options); first.releaseCacheLease();
   assert.equal(first.catalogSaved, true);
   fs.writeFileSync(path.join(f.gameRoot, 'js/plugins/Unrelated.js'), '// unrelated');
@@ -392,14 +363,8 @@ test('catalog image eligibility follows sideview plugin metadata without invalid
 });
 
 test('warm catalogs discover newly added images in existing and newly created directories', async t => {
-  const f = fixture(), assets = f.options.native.assets;
-  assets.installPrepared = (entries, capture) => {
-    for (const entry of entries) if (capture) entry.pageIdentities = ['page-id'];
-    return { accepted: entries.map(entry => entry.source), rejected: [] };
-  };
-  assets.installPreparedCatalog = entries => ({ accepted: entries.map(entry => entry.source), rejected: [] });
-  assets.installDerivedCatalog = () => ({ accepted: [], rejected: [] });
-  const options = { ...f.options, fastStartup: true };
+  const f = catalogFixture();
+  const { options } = f;
   const first = await prepareGameAssets(options); first.releaseCacheLease();
   const pictures = path.join(f.gameRoot, 'img/pictures');
   const originalStat = fs.promises.stat;

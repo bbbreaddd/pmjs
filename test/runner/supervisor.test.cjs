@@ -50,13 +50,21 @@ test('worker V8 arguments honor configuration and explicit overrides', () => {
     assert.throws(() => resolveDefaults({ v8Arguments: value }), /array of flags/);
 });
 
+function reloadFixture() {
+  const options = fixture('');
+  // Keep the worker alive until the guest explicitly quits.
+  fs.writeFileSync(options.addon, `let alive = true;
+    const host = (${native.toString()})([]);
+    host.pollEvents = () => alive;
+    host.runtime.quit = () => { alive = false; };
+    module.exports = host;`);
+  options.assetPreparation = 'off';
+  return options;
+}
+
 test('supervisor reloads into fresh processes, rechecks scripts and preserves saved state', async () => {
   const { runSupervised } = require('../../runner/process/supervisor.cjs');
-  const options = fixture('');
-  const addon = require(options.addon);
-  // Keep the fixture alive until the guest explicitly quits.
-  fs.writeFileSync(options.addon, `let alive=true; const value=(${native.toString()})([]); value.pollEvents=()=>alive; value.runtime.quit=()=>{alive=false;}; module.exports=value;`);
-  options.assetPreparation = 'off';
+  const options = reloadFixture();
   let launches = 0;
   const result = await runSupervised(() => {
     launches++;
@@ -80,7 +88,6 @@ test('supervisor reloads into fresh processes, rechecks scripts and preserves sa
   assert.equal(launches, 3);
   assert.equal(fs.readFileSync(path.join(options.saveRoot, 'counter'), 'utf8'), '3');
   assert.equal(fs.readFileSync(path.join(options.saveRoot, 'flushed'), 'utf8'), '3');
-  assert.ok(addon);
 });
 
 test('supervisor propagates session failure without restarting', async () => {
@@ -94,9 +101,7 @@ test('supervisor propagates session failure without restarting', async () => {
 
 test('a failed reload flush leaves the current session running and permits a retry', async () => {
   const { runSupervised } = require('../../runner/process/supervisor.cjs');
-  const options = fixture('');
-  fs.writeFileSync(options.addon, `let alive=true; const value=(${native.toString()})([]); value.pollEvents=()=>alive; value.runtime.quit=()=>{alive=false;}; module.exports=value;`);
-  options.assetPreparation = 'off';
+  const options = reloadFixture();
   let launches = 0;
   const result = await runSupervised(() => {
     launches++;

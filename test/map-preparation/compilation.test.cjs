@@ -8,8 +8,6 @@ const test = require('node:test');
 const { compileRpgMap, compileTiledMap, engineTilemap } = require('../../runner/preparation/map-demand.cjs');
 const { prepareMaps } = require('../../runner/preparation/index.cjs');
 const { engineContract } = require('../../runner/preparation/maps.cjs');
-const { parse } = require('../../runner/cli.cjs');
-const { validate } = require('../../runner/config.cjs');
 const { fixture, core, readIndex, writeIndex, cachePath } = require('../helpers/map-preparation.cjs');
 
 test('map preparation retains truthy plugin status semantics without executing the manifest', async () => {
@@ -83,18 +81,19 @@ test('Tiled recursively covers chunks, flipped GIDs, objects, spacing and arbitr
   assert.equal(compileTiledMap(map).sources.length,0,'unreviewed object geometry preserves its entire source');
 });
 
-test('cache shares encoded snapshots, reuses positive entries, validates corruption and stale map inputs',async t=>{
-  const f=fixture(t),a=await prepareMaps(f);
-  assert.equal(a.selected,1);assert.equal(a.installed,1);assert.equal(f.jobs,1);
-  assert.equal(a.nativePacks,1);
-  assert.equal(a.indexedCopies,0);
-  assert.equal(fs.readdirSync(path.join(cachePath(f),'maps/sources')).length,1);
-  assert.equal(f.installed[0].descriptor.sources[1].regions.length,0,'unused sheet is a sparse logical view');
-  assert.equal((await prepareMaps(f)).hits,1);assert.equal(f.jobs,1);
-  const entry=f.installed[0];fs.appendFileSync(path.join(entry.directory,'tiles-0.png'),'corruption');
-  assert.equal((await prepareMaps(f)).generated,1);assert.equal(f.jobs,2);
-  f.map.data[1]=2;fs.writeFileSync(path.join(f.gameRoot,'data/Map001.json'),JSON.stringify(f.map));
-  assert.equal((await prepareMaps(f)).generated,1);assert.equal(f.jobs,3);
+test('map cache shares snapshots and regenerates damaged tile pages', async () => {
+  const f = fixture();
+  const cold = await prepareMaps(f);
+  assert.equal(cold.selected, 1);
+  assert.equal(cold.installed, 1);
+  assert.equal(cold.nativePacks, 1);
+  assert.equal(cold.indexedCopies, 0);
+  assert.equal(fs.readdirSync(path.join(cachePath(f), 'maps/sources')).length, 1);
+  const entry = f.installed[0];
+  assert.equal(entry.descriptor.sources[1].regions.length, 0, 'unused sheet is a sparse logical view');
+  fs.appendFileSync(path.join(entry.directory, 'tiles-0.png'), 'corruption');
+  assert.equal((await prepareMaps(f)).generated, 1);
+  assert.equal(f.jobs, 2);
 });
 
 test('enabled plugin dependencies are stream-hashed without loading plugin source into JavaScript', async t => {
@@ -191,6 +190,8 @@ test('warm compilation preserves descriptors and map contracts; changed and dama
     return read(logical);
   };
   const warm=await prepareMaps(f);
+  assert.equal(warm.hits, 1);
+  assert.equal(f.jobs, 1);
   assert.equal(warm.compilationHits,1);
   assert.deepEqual(warm.index,cold.index);
   assert.deepEqual(f.installed[0].descriptor,descriptor);
@@ -214,6 +215,7 @@ test('warm compilation preserves descriptors and map contracts; changed and dama
   f.map.data[1]=2;
   fs.writeFileSync(path.join(f.gameRoot,'data/Map001.json'),JSON.stringify(f.map));
   const changed=await prepareMaps(f);
+  assert.equal(changed.generated, 1);
   assert.equal(changed.compilationHits,0);
   assert.notDeepEqual(changed.index,cold.index);
   assert.equal((await prepareMaps(f)).compilationHits,1);
@@ -366,18 +368,6 @@ test('cached Tiled definition aliases resolve once even when overrides form a ch
   assert.equal(result.error, undefined);
   assert.equal(resolved[0], 'maps/external.json');
   assert.deepEqual(reads, ['maps/external.pack']);
-});
-
-test('runner map override validates values and the master switch disables maps',t=>{
-  const f = fixture(t);
-  const input = { addon: __filename, bootstrap: __filename, gameRoot: f.gameRoot, saveRoot: f.cacheRoot };
-
-  assert.equal(validate(input).assetPreparation.maps,true);
-  assert.equal(validate({...input,mapPreparation:'on'}).assetPreparation.maps,true);
-  assert.equal(validate({...input,mapPreparation:'off'}).assetPreparation.maps,false);
-  assert.equal(parse(['--map-preparation','off']).mapPreparation,'off');
-  assert.throws(()=>validate({mapPreparation:'maybe'}),/mapPreparation/);
-  assert.equal(validate({...input,assetPreparation:'off',mapPreparation:'on'}).assetPreparation.maps,false);
 });
 
 test('Tiled compilation tracks its companion RPG Maker map without reading it into JavaScript', async t => {

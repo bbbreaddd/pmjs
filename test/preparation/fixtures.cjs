@@ -33,4 +33,19 @@ function fixture() {
     async run(extra = {}) { const result = await prepareGameAssets({ ...options, ...extra }); result.releaseCacheLease?.(); return result; } };
 }
 
-module.exports = { fixture, PNG, hash };
+function catalogFixture() {
+  const f = fixture();
+  const assets = f.options.native.assets;
+  f.options.fastStartup = true;
+  assets.installPreparedCatalog = entries => ({ accepted: entries.map(entry => entry.source), rejected: [] });
+  assets.installPrepared = (entries, capture) => {
+    if (capture) {
+      for (const entry of entries) entry.pageIdentities = entry.descriptor.pages.map(() => 'page-id');
+    }
+    return { accepted: entries.map(entry => entry.source), rejected: [] };
+  };
+  assets.installDerivedCatalog = () => ({ accepted: [], rejected: [] });
+  return f;
+}
+
+module.exports = { fixture, catalogFixture, PNG, hash };

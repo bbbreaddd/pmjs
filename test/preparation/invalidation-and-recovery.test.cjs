@@ -6,27 +6,17 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { prepareGameAssets } = require('../../runner/preparation/index.cjs');
 const { loadCatalog } = require('../../runner/preparation/catalog.cjs');
-const { fixture, PNG, hash } = require('./fixtures.cjs');
+const { fixture, catalogFixture, PNG, hash } = require('./fixtures.cjs');
 
 test('invalidation callbacks do not retain completed preparation or catalog payloads', () => {
   const script = `
-    const fs = require('node:fs'), path = require('node:path'), assert = require('node:assert/strict');
-    const { temporaryDirectory } = require(${JSON.stringify(require.resolve('../helpers/temp.cjs'))});
-    const { preparationLocks } = require(${JSON.stringify(require.resolve('../helpers/preparation-lock.cjs'))});
+    const assert = require('node:assert/strict');
+    const { catalogFixture } = require(${JSON.stringify(require.resolve('./fixtures.cjs'))});
     const { prepareGameAssets } = require(${JSON.stringify(require.resolve('../../runner/preparation/index.cjs'))});
     const { loadCatalog } = require(${JSON.stringify(require.resolve('../../runner/preparation/catalog.cjs'))});
-    const PNG = Buffer.from(${JSON.stringify(PNG.toString('base64'))}, 'base64');
-    const fixture = ${fixture.toString()};
     async function collect() { for (let i = 0; i < 4; i++) { await new Promise(setImmediate); global.gc(); } }
     async function main() {
-      const f = fixture(), native = f.options.native;
-      native.assets.installPrepared = (entries, capture) => {
-        for (const entry of entries) if (capture) entry.pageIdentities = entry.descriptor.pages.map(() => 'page-id');
-        return { accepted: entries.map(entry => entry.source), rejected: [] };
-      };
-      native.assets.installPreparedCatalog = entries => ({ accepted: entries.map(entry => entry.source), rejected: [] });
-      native.assets.installDerivedCatalog = () => ({ accepted: [], rejected: [] });
-      const options = { ...f.options, fastStartup: true };
+      const { options } = catalogFixture();
       let prepared = await prepareGameAssets(options);
       const records = new WeakRef(prepared.records), entries = new WeakRef(prepared.images.entries);
       const invalidate = prepared.invalidate, release = prepared.releaseCacheLease;
@@ -197,14 +187,8 @@ test('lease publication failure falls back before prepared files can be used wit
 });
 
 test('malformed invalidations recover once and invalidate all configuration catalogs', async () => {
-  const f = fixture(), assets = f.options.native.assets;
-  assets.installPrepared = (entries, capture) => {
-    for (const entry of entries) if (capture) entry.pageIdentities = ['page-id'];
-    return { accepted: entries.map(entry => entry.source), rejected: [] };
-  };
-  assets.installPreparedCatalog = entries => ({ accepted: entries.map(entry => entry.source), rejected: [] });
-  assets.installDerivedCatalog = () => ({ accepted: [], rejected: [] });
-  const firstOptions = { ...f.options, preparationIdentity: hash('first'), fastStartup: true };
+  const f = catalogFixture();
+  const firstOptions = { ...f.options, preparationIdentity: hash('first') };
   const secondOptions = { ...firstOptions, preparationIdentity: hash('second') };
   const first = await prepareGameAssets(firstOptions); first.releaseCacheLease();
   const second = await prepareGameAssets(secondOptions); second.releaseCacheLease();

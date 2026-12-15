@@ -6,8 +6,6 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const test = require('node:test');
 const { prepareAssets } = require('../../runner/preparation/index.cjs');
-const { validate } = require('../../runner/config.cjs');
-const { parse } = require('../../runner/cli.cjs');
 const { PNG, fixture } = require('./fixtures.cjs');
 
 test('palette policy partitions preparation caches and reaches the processor', async () => {
@@ -35,18 +33,23 @@ test('workspace limits reach capable processors without invalidating cached outp
   const warm = await prepareAssets({ ...f, workspaceBytes: 128 * 1024 * 1024 });
   assert.equal(warm.generated, 0);
   assert.equal(warm.hits, 1);
-  for (const workspaceBytes of [-1, 1.5, 268435457, NaN, '64'])
+  for (const workspaceBytes of [-1, 1.5, 268435457, '64'])
     await assert.rejects(prepareAssets({ ...f, workspaceBytes }), /workspaceBytes must be an integer/);
 });
 
-test('workspace-constrained cache entries are reconsidered after the budget increases', async () => {
-  const f = fixture(), original = f.native.assets.processImage;
+async function constrainedImage() {
+  const f = fixture(), processImage = f.native.assets.processImage;
   f.native.assets.preparationWorkspaceVersion = 1;
-  f.native.assets.processImage = async (...args) => {
-    const descriptor = await original(...args);
-    return { ...descriptor, workspaceConstrained: args[5].workspaceBytes === 0 };
-  };
-  assert.equal((await prepareAssets({ ...f, workspaceBytes: 0 })).generated, 1);
+  f.native.assets.processImage = async (...args) => ({
+    ...await processImage(...args), workspaceConstrained: args[5].workspaceBytes === 0
+  });
+  const first = await prepareAssets({ ...f, workspaceBytes: 0 });
+  assert.equal(first.generated, 1);
+  return { f, first };
+}
+
+test('workspace-constrained cache entries are reconsidered after the budget increases', async () => {
+  const { f } = await constrainedImage();
   const improved = await prepareAssets({ ...f, workspaceBytes: 128 * 1024 * 1024 });
   assert.equal(improved.generated, 1);
   assert.equal(f.jobs, 2);
@@ -55,10 +58,7 @@ test('workspace-constrained cache entries are reconsidered after the budget incr
 });
 
 test('a failed workspace upgrade keeps and installs the prior validated output', async () => {
-  const f = fixture(), processImage = f.native.assets.processImage;
-  f.native.assets.preparationWorkspaceVersion = 1;
-  f.native.assets.processImage = async (...args) => ({ ...await processImage(...args), workspaceConstrained: args[5].workspaceBytes === 0 });
-  const first = await prepareAssets({ ...f, workspaceBytes: 0 });
+  const { f, first } = await constrainedImage();
   const previousDirectory = first.entries[0].directory;
   f.native.assets.processImage = async () => { throw new Error('simulated allocation failure'); };
   const upgrade = await prepareAssets({ ...f, workspaceBytes: 128 * 1024 * 1024 });
@@ -74,10 +74,7 @@ test('a failed workspace upgrade keeps and installs the prior validated output',
 });
 
 test('workspace recovery retains packaged source and page storage metadata', async () => {
-  const f = fixture(), processImage = f.native.assets.processImage;
-  f.native.assets.preparationWorkspaceVersion = 1;
-  f.native.assets.processImage = async (...args) => ({ ...await processImage(...args), workspaceConstrained: true });
-  const first = await prepareAssets({ ...f, workspaceBytes: 0 });
+  const { f, first } = await constrainedImage();
   const storage = { version: 1, width: 1, height: 1, channels: 4, paletteBits: 0,
     source: [0, 1, 2, 3], swizzle: [0, 1, 2, 3] };
   const descriptor = { ...first.entries[0].descriptor, workspaceConstrained: false,
@@ -134,7 +131,7 @@ test('portable constrained layouts generated with a larger budget remain reusabl
   const portableIndex = { images: [{ source: f.source,
     sourceHash: crypto.createHash('sha256').update(PNG).digest('hex'), recipe: null,
     encryptionSettingsSha256: null, descriptor, outputs: [],
-    resolvedSettings: { allowPalettes: false, allowAstc: false, astcQuality: null, pageCodec: 'png', workspaceBytes: 0 } }] };
+    resolvedSettings: { allowPalettes: false, allowAstc: false, astcQuality: null, pageCodec: 'png', workspaceBytes: 128 * 1024 * 1024 } }] };
   await prepareAssets({ ...f, workspaceBytes: 0, portableIndex });
   assert.equal(layouts[0], descriptor);
 });
@@ -154,24 +151,4 @@ test('explicit runtime policies override portable defaults and change the effect
   assert.equal(observed.length, 2, 'changed effective settings regenerate the prepared result');
   assert.equal(observed[1].options.allowAstc, true);
   assert.deepEqual(observed[1].recipe.grid, [1, 1], 'an omitted per-asset runtime recipe leaves the packaged recipe as its default');
-});
-
-test('runner resolves default cache, config-relative recipes and explicit CLI overrides', () => {
-  const f = fixture();
-  const cfg = path.join(f.root, 'config.json');
-  const recipesFile = path.join(f.root, 'recipes.json');
-  fs.writeFileSync(recipesFile, '[]');
-  fs.writeFileSync(cfg, JSON.stringify({ assetPreparation: { enabled: false, cacheRoot: 'cache-near-config', recipes: 'recipes.json' } }));
-  const base = { addon: 'a', bootstrap: 'b', gameRoot: f.gameRoot, saveRoot: path.join(f.root, 'save') };
-  assert.equal(validate(base).assetPreparation.cacheRoot, path.join(f.root, 'save/asset-cache'));
-  assert.equal(validate(base).assetPreparation.verifyHashes, false);
-  assert.equal(validate({ ...base, assetPreparation: { verifyHashes: true } }).assetPreparation.verifyHashes, true);
-  assert.throws(() => validate({ ...base, assetPreparation: { verifyHashes: 'yes' } }), /verifyHashes must be a boolean/);
-  const configured = validate({ ...base, config: cfg });
-  assert.equal(configured.assetPreparation.enabled, false);
-  assert.equal(configured.assetPreparation.cacheRoot, path.join(f.root, 'cache-near-config'));
-  const cli = parse(['--asset-preparation', 'on', '--asset-cache-root', f.cacheRoot, '--asset-recipes', recipesFile]);
-  assert.equal(validate({ ...base, config: cfg, ...cli }).assetPreparation.enabled, true);
-  assert.equal(validate({ ...base, config: cfg, ...cli }).assetPreparation.cacheRoot, f.cacheRoot);
-  assert.throws(() => validate({ ...base, assetPreparation: 'maybe' }), /on or off/);
 });

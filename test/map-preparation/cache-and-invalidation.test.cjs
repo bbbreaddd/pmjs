@@ -18,32 +18,38 @@ test('unexpected tile installer responses fail preparation instead of inferring 
   assert.equal(result.installed, 0);
 });
 
+async function prepareMapCache(t, f) {
+  const result = await prepareGameAssets({ ...f, images: false, maps: true });
+  t.after(() => result.releaseCacheLease?.());
+  return result;
+}
+
 test('map output invalidation reuses demand while demand invalidation recompiles it', async t => {
   const f = fixture(t);
-  const first = await prepareGameAssets({ ...f, images: false, maps: true });
+  const first = await prepareMapCache(t, f);
   const identity = first.maps.index[1].identity;
   assert.equal(f.jobs, 1);
   await first.invalidate(identity);
-  const outputRepair = await prepareGameAssets({ ...f, images: false, maps: true });
+  const outputRepair = await prepareMapCache(t, f);
   assert.equal(outputRepair.maps.compilationHits, 1);
   assert.equal(f.jobs, 2);
   const oldFormatIndex = readIndex(f);
   delete Object.values(oldFormatIndex.mapInputs)[0].compilationKey;
   writeIndex(f, oldFormatIndex);
   await outputRepair.invalidate({ source: identity, mapDemand: true });
-  const demandRepair = await prepareGameAssets({ ...f, images: false, maps: true });
+  const demandRepair = await prepareMapCache(t, f);
   assert.equal(demandRepair.maps.compilationHits, 0);
   assert.equal(f.jobs, 3);
-  assert.equal((await prepareGameAssets({ ...f, images: false, maps: true })).maps.compilationHits, 1);
+  assert.equal((await prepareMapCache(t, f)).maps.compilationHits, 1);
 });
 
 test('demand invalidation escalates an already failed map output record', async t => {
   const f = fixture(t);
-  const first = await prepareGameAssets({ ...f, images: false, maps: true });
+  const first = await prepareMapCache(t, f);
   const identity = first.maps.index[1].identity;
   await first.invalidate(identity);
   await first.invalidate({ source: identity, mapDemand: true });
-  const repaired = await prepareGameAssets({ ...f, images: false, maps: true });
+  const repaired = await prepareMapCache(t, f);
   assert.equal(repaired.maps.compilationHits, 0);
   assert.equal(f.jobs, 2);
 });
@@ -51,11 +57,11 @@ test('demand invalidation escalates an already failed map output record', async 
 test('demand invalidation recompiles maps that shared a compilation identity', async t => {
   const f = fixture(t);
   fs.writeFileSync(path.join(f.gameRoot, 'data/Map002.json'), JSON.stringify(f.map));
-  const first = await prepareGameAssets({ ...f, images: false, maps: true });
+  const first = await prepareMapCache(t, f);
   assert.equal(first.maps.index[1].identity, first.maps.index[2].identity);
   assert.equal(f.jobs, 1);
   await first.invalidate({ source: first.maps.index[1].identity, mapDemand: true });
-  const repaired = await prepareGameAssets({ ...f, images: false, maps: true });
+  const repaired = await prepareMapCache(t, f);
   assert.equal(repaired.maps.selected, 2);
   assert.equal(repaired.maps.compilationHits, 0);
   assert.equal(f.jobs, 2);
@@ -63,16 +69,16 @@ test('demand invalidation recompiles maps that shared a compilation identity', a
 
 test('a thrown map phase retains cached results and recovers on the next launch', async t => {
   const f = fixture(t);
-  const first = await prepareGameAssets({ ...f, images: false, maps: true });
+  const first = await prepareMapCache(t, f);
   assert.equal(first.maps.selected, 1);
   const processTiles = f.native.assets.processTiles;
   f.native.assets.processTiles = undefined;
-  const unavailable = await prepareGameAssets({ ...f, images: false, maps: true });
+  const unavailable = await prepareMapCache(t, f);
   assert.match(unavailable.maps.error, /tile preparation unavailable/);
   const state = JSON.parse(fs.readFileSync(path.join(cachePath(f), 'preparation-state.json')));
   assert.equal(Object.keys(state.data.results).filter(name => name.startsWith('maps/')).length, 1);
   f.native.assets.processTiles = processTiles;
-  const recovered = await prepareGameAssets({ ...f, images: false, maps: true });
+  const recovered = await prepareMapCache(t, f);
   assert.equal(recovered.maps.compilationHits, 1);
   assert.equal(f.jobs, 1);
 });

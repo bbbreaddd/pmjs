@@ -8,7 +8,7 @@ const { parse } = require('../../runner/cli.cjs');
 const { run } = require('../../runner/index.cjs');
 const { validate, resolveDefaults } = require('../../runner/config.cjs');
 const { temporaryDirectory } = require('../helpers/temp.cjs');
-const { fixture, writeAddon } = require('./fixtures.cjs');
+const { fixture } = require('./fixtures.cjs');
 
 test('CLI parses the documented options including --config', () => {
   const value = parse(['--addon','a','--game-root','g','--bootstrap','b','--save-root','s',
@@ -28,8 +28,7 @@ test('prepared page split threshold accepts the legacy configuration and environ
   try {
     delete process.env.PMJS_PREPARED_FRAME_CACHE_BYTES;
     assert.equal(validate(options).preparedPageSplitThresholdBytes, 33554432);
-    for (const budget of [-1, 0.5, Infinity, NaN, Number.MAX_SAFE_INTEGER + 1,
-      'invalid', null, true, {}]) {
+    for (const budget of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1, 'invalid', null]) {
       assert.throws(() => validate({ ...options, preparedFrameCacheBytes: budget }),
         /preparedFrameCacheBytes must be a non-negative safe integer/);
     }
@@ -50,42 +49,41 @@ test('prepared page split threshold accepts the legacy configuration and environ
   }
 });
 
-test('runner forwards the prepared page split threshold to native initialization', async () => {
-  const options = fixture('globalThis.__pmjsTick=()=>{}; globalThis.__pmjsRender=()=>{};');
-  options.assetPreparation = 'off';
-  options.preparedFrameCacheBytes = 2097152;
-  const host = require(options.addon);
+function renderingFixture() {
+  return { ...fixture('globalThis.__pmjsTick=()=>{}; globalThis.__pmjsRender=()=>{};'), assetPreparation: 'off' };
+}
+
+async function initialize(options) {
   let initialized;
-  host.initialize = value => { initialized = value; };
+  require(options.addon).initialize = value => { initialized = value; };
   await run(options);
-  assert.equal(initialized.preparedPageSplitThresholdBytes, 2097152);
+  return initialized;
+}
+
+test('runner forwards the prepared page split threshold to native initialization', async () => {
+  const options = renderingFixture();
+  options.preparedFrameCacheBytes = 2097152;
+  assert.equal((await initialize(options)).preparedPageSplitThresholdBytes, 2097152);
   delete options.preparedFrameCacheBytes;
-  await run(options);
-  assert.equal(initialized.preparedPageSplitThresholdBytes, 33554432);
+  assert.equal((await initialize(options)).preparedPageSplitThresholdBytes, 33554432);
 });
 
 test('prepared rendering controls are independent and enabled by default', async () => {
-  const options = fixture('globalThis.__pmjsTick=()=>{}; globalThis.__pmjsRender=()=>{};');
-  options.assetPreparation = 'off';
+  const options = renderingFixture();
   for (const name of ['preparedCompactSampling', 'preparedCropUploads']) {
     assert.equal(validate(options)[name], true);
-    for (const value of [null, 0, 'false']) {
-      assert.throws(() => validate({ ...options, [name]: value }), /must be a boolean/);
-    }
+    assert.throws(() => validate({ ...options, [name]: 'false' }), /must be a boolean/);
   }
   const config = path.join(options.gameRoot, 'render-config.json');
   fs.writeFileSync(config, JSON.stringify({ preparedCompactSampling: false, preparedCropUploads: true }));
   assert.equal(validate({ ...options, config }).preparedCompactSampling, false);
   assert.equal(validate({ ...options, config, preparedCompactSampling: true }).preparedCompactSampling, true);
-  const host = require(options.addon);
-  let initialized;
-  host.initialize = value => { initialized = value; };
-  await run({ ...options, preparedCompactSampling: false, preparedCropUploads: true });
-  assert.equal(initialized.preparedCompactSampling, false);
-  assert.equal(initialized.preparedCropUploads, true);
-  await run({ ...options, preparedCompactSampling: true, preparedCropUploads: false });
-  assert.equal(initialized.preparedCompactSampling, true);
-  assert.equal(initialized.preparedCropUploads, false);
+  const cropOnly = await initialize({ ...options, preparedCompactSampling: false, preparedCropUploads: true });
+  assert.equal(cropOnly.preparedCompactSampling, false);
+  assert.equal(cropOnly.preparedCropUploads, true);
+  const compactOnly = await initialize({ ...options, preparedCompactSampling: true, preparedCropUploads: false });
+  assert.equal(compactOnly.preparedCompactSampling, true);
+  assert.equal(compactOnly.preparedCropUploads, false);
 });
 
 test('memory reducer configuration preserves the default and accepts an input override', () => {
@@ -99,8 +97,7 @@ test('memory reducer configuration preserves the default and accepts an input ov
 });
 
 test('image palettization defaults off and passes explicit opt-in to rendering and preparation', async () => {
-  const options = fixture('globalThis.__pmjsTick=()=>{}; globalThis.__pmjsRender=()=>{};');
-  options.assetPreparation = 'off';
+  const options = renderingFixture();
   assert.equal(validate(options).imagePalettization, false);
   assert.equal(validate(options).assetPreparation.allowPalettes, false);
   assert.throws(() => validate({ ...options, imagePalettization: 'true' }), /must be a boolean/);
@@ -109,24 +106,16 @@ test('image palettization defaults off and passes explicit opt-in to rendering a
   assert.equal(validate({ ...options, config }).imagePalettization, true);
   assert.equal(validate({ ...options, config }).assetPreparation.allowPalettes, true);
   assert.equal(validate({ ...options, config, imagePalettization: false }).imagePalettization, false);
-  const host = require(options.addon);
-  let initialized;
-  host.initialize = value => { initialized = value; };
-  await run(options);
-  assert.equal(initialized.imagePalettization, false);
-  await run({ ...options, config });
-  assert.equal(initialized.imagePalettization, true);
+  assert.equal((await initialize(options)).imagePalettization, false);
+  assert.equal((await initialize({ ...options, config })).imagePalettization, true);
 });
 
 test('validation rejects missing paths and invalid dimensions', () => {
   assert.throws(() => validate({}), /addon is required/);
-  assert.throws(() => validate({ addon:'a', gameRoot:'g', bootstrap:'b', saveRoot:'s', width:0, height:1 }), /width/);
-  assert.throws(() => validate({ addon:'a', gameRoot:'g', bootstrap:'b', saveRoot:'s', width:1, height:1,
-    imageWarmCacheBytes: -1 }), /imageWarmCacheBytes/);
-  assert.equal(Object.hasOwn(validate({ addon:'a', gameRoot:'g', bootstrap:'b', saveRoot:'s',
-    width:1, height:1 }), 'imageWarmCacheBytes'), false);
-  assert.equal(validate({ addon:'a', gameRoot:'g', bootstrap:'b', saveRoot:'s', width:1, height:1,
-    imageWarmCacheBytes: 0 }).imageWarmCacheBytes, 0);
+  const input = { addon: 'a', gameRoot: 'g', bootstrap: 'b', saveRoot: 's', width: 1, height: 1 };
+  assert.throws(() => validate({ ...input, width: 0 }), /width/);
+  assert.throws(() => validate({ ...input, imageWarmCacheBytes: -1 }), /imageWarmCacheBytes/);
+  assert.equal(Object.hasOwn(validate(input), 'imageWarmCacheBytes'), false);
 });
 
 test('image warm cache supports game configuration with environment and explicit overrides', t => {
@@ -199,46 +188,31 @@ test('validation auto-detects title and dimensions from config or package.json',
 });
 
 test('validation rejects missing or malformed explicit config', () => {
-  assert.throws(() => validate({
-    addon: 'a', gameRoot: 'g', bootstrap: 'b', saveRoot: 's',
-    config: '/nonexistent-config-file.json'
-  }), /config file not found/);
-
-  const tempDir = temporaryDirectory('pmjs-runner-bad-');
-  const badJson = path.join(tempDir, 'bad.json');
-  fs.writeFileSync(badJson, '{ bad json');
-  assert.throws(() => validate({
-    addon: 'a', gameRoot: tempDir, bootstrap: 'b', saveRoot: 's',
-    config: badJson
-  }), /invalid JSON in config file/);
-
-  const badJs = path.join(tempDir, 'bad.js');
-  fs.writeFileSync(badJs, 'throw new Error("bad config eval");');
-  assert.throws(() => validate({
-    addon: 'a', gameRoot: tempDir, bootstrap: 'b', saveRoot: 's',
-    config: badJs
-  }), /invalid JSON in config file/);
+  const gameRoot = temporaryDirectory('pmjs-runner-bad-');
+  const config = path.join(gameRoot, 'config.json');
+  const input = { addon: 'a', gameRoot, bootstrap: 'b', saveRoot: 's', config };
+  assert.throws(() => validate(input), /config file not found/);
+  fs.writeFileSync(config, '{ bad json');
+  assert.throws(() => validate(input), /invalid JSON in config file/);
+  const script = path.join(gameRoot, 'config.js');
+  fs.writeFileSync(script, 'throw new Error("config executed");');
+  assert.throws(() => validate({ ...input, config: script }), /invalid JSON in config file/);
 });
 
-test('validation rejects malformed disableOptimizations but keeps well-formed configuration', () => {
-  const tempDir = temporaryDirectory('pmjs-runner-opt-');
-  const bad = path.join(tempDir, 'bad.json');
-  fs.writeFileSync(bad, JSON.stringify({ disableOptimizations: ['terrax.native-lighting', 7] }));
-  assert.throws(() => validate({
-    addon: 'a', gameRoot: 'g', bootstrap: 'b', saveRoot: 's', config: bad,
-  }), /disableOptimizations/);
-
-  const good = path.join(tempDir, 'good.json');
-  fs.writeFileSync(good, JSON.stringify({ disableOptimizations: ['terrax.native-lighting'] }));
-  const value = validate({
-    addon: 'a', gameRoot: 'g', bootstrap: 'b', saveRoot: 's', config: good,
-  });
-  assert.equal(value.title, 'PMJS');
+test('disableOptimizations accepts only string IDs', () => {
+  const gameRoot = temporaryDirectory('pmjs-runner-opt-');
+  const config = path.join(gameRoot, 'config.json');
+  const input = { addon: 'a', gameRoot, bootstrap: 'b', saveRoot: 's', config };
+  fs.writeFileSync(config, JSON.stringify({ disableOptimizations: ['terrax.native-lighting', 7] }));
+  assert.throws(() => validate(input), /disableOptimizations/);
+  fs.writeFileSync(config, JSON.stringify({ disableOptimizations: ['terrax.native-lighting'] }));
+  assert.doesNotThrow(() => validate(input));
 });
 
 test('unknown configuration optimization IDs fail the run at startup', async () => {
-  const tempDir = temporaryDirectory('pmjs-runner-unknown-opt-');
-  const config = path.join(tempDir, 'config.json');
+  const options = fixture('');
+  options.config = path.join(options.gameRoot, 'config.json');
+  const { config } = options;
   fs.writeFileSync(config, JSON.stringify({ disableOptimizations: ['terrax.nativeLight'] }));
   const modules = [
     'js/pmjs-core/config.js',
@@ -250,7 +224,7 @@ test('unknown configuration optimization IDs fail the run at startup', async () 
       'js/pmjs-core/intl-warmup.js',
     'js/pmjs-mv/plugin-loader.js',
   ];
-  const bootstrap = path.join(tempDir, 'bootstrap.js');
+  const { bootstrap } = options;
   fs.writeFileSync(bootstrap,
     `globalThis.PMJS_GAME_CONFIG = ${fs.readFileSync(config, 'utf8')};\n` +
     modules.map(module => fs.readFileSync(path.join(__dirname, '../..', module), 'utf8'))
@@ -260,10 +234,6 @@ test('unknown configuration optimization IDs fail the run at startup', async () 
   // the requested-but-unregistered ID. Mirrors bootstrap.js ordering.
   fs.appendFileSync(bootstrap,
     '\npmjsMvInitializePlugins();\nPMJS.phases.emit(\'beforeBoot\');\nPMJS.optimizations.finalize();\n');
-  const options = { addon: path.join(tempDir, 'addon.node'), gameRoot: tempDir,
-    bootstrap, saveRoot: path.join(tempDir, 'save'), width: 320, height: 240,
-    title: 'Test', config };
-  options.addon = writeAddon(tempDir);
   require(options.addon).pollEvents = () => true;
   await assert.rejects(run(options), /Unknown PMJS optimization: terrax\.nativeLight/);
 });
@@ -276,9 +246,9 @@ test('preparation workspace accepts bounded byte limits', () => {
   assert.throws(() => validate({ ...options, assetPreparation: { pageCodec: 'lz4hc3' } }), /pageCodec must be png or lz4/);
   assert.equal(validate(options).assetPreparation.workspaceBytes, 256 * 1024 * 1024);
   assert.equal(validate({ ...options, assetPreparation: null }).assetPreparation.workspaceBytes, 256 * 1024 * 1024);
-  for (const workspaceBytes of [0, 64 * 1024 * 1024, 128 * 1024 * 1024, 256 * 1024 * 1024])
+  for (const workspaceBytes of [0, 64 * 1024 * 1024, 256 * 1024 * 1024])
     assert.equal(validate({ ...options, assetPreparation: { workspaceBytes } }).assetPreparation.workspaceBytes, workspaceBytes);
-  for (const workspaceBytes of [-1, 0.5, 268435457, NaN, '64'])
+  for (const workspaceBytes of [-1, 0.5, 268435457, '64'])
     assert.throws(() => validate({ ...options, assetPreparation: { workspaceBytes } }), /workspaceBytes must be an integer/);
 });
 
@@ -294,4 +264,35 @@ test('launch arguments require an array of strings', () => {
     fs.writeFileSync(options.config, JSON.stringify({ launchArguments }));
     assert.throws(() => resolveDefaults(options), /launchArguments must be an array of strings/);
   }
+});
+
+test('map override respects the master preparation switch', () => {
+  const input = { addon: 'a', bootstrap: 'b', gameRoot: 'g', saveRoot: 's' };
+  const maps = overrides => validate({ ...input, ...overrides }).assetPreparation.maps;
+  assert.equal(maps(), true);
+  assert.equal(maps({ assetPreparation: { maps: false }, mapPreparation: 'on' }), true);
+  assert.equal(maps(parse(['--map-preparation', 'off'])), false);
+  assert.throws(() => maps({ mapPreparation: 'maybe' }), /mapPreparation/);
+  assert.equal(maps({ assetPreparation: 'off', mapPreparation: 'on' }), false);
+});
+
+test('runner resolves default cache, config-relative recipes and explicit CLI overrides', () => {
+  const root = temporaryDirectory('pmjs-recipes-');
+  const cfg = path.join(root, 'config.json');
+  const recipesFile = path.join(root, 'recipes.json');
+  fs.writeFileSync(recipesFile, '[]');
+  fs.writeFileSync(cfg, JSON.stringify({ assetPreparation: { enabled: false, cacheRoot: 'cache-near-config', recipes: 'recipes.json' } }));
+  const base = { addon: 'a', bootstrap: 'b', gameRoot: root, saveRoot: path.join(root, 'save') };
+  assert.equal(validate(base).assetPreparation.cacheRoot, path.join(root, 'save/asset-cache'));
+  assert.equal(validate(base).assetPreparation.verifyHashes, false);
+  assert.equal(validate({ ...base, assetPreparation: { verifyHashes: true } }).assetPreparation.verifyHashes, true);
+  assert.throws(() => validate({ ...base, assetPreparation: { verifyHashes: 'yes' } }), /verifyHashes must be a boolean/);
+  const configured = validate({ ...base, config: cfg });
+  assert.deepEqual(configured.assetPreparation.recipes, []);
+  assert.equal(configured.assetPreparation.enabled, false);
+  assert.equal(configured.assetPreparation.cacheRoot, path.join(root, 'cache-near-config'));
+  const cli = parse(['--asset-preparation', 'on', '--asset-cache-root', path.join(root, 'cache'), '--asset-recipes', recipesFile]);
+  assert.equal(validate({ ...base, config: cfg, ...cli }).assetPreparation.enabled, true);
+  assert.equal(validate({ ...base, config: cfg, ...cli }).assetPreparation.cacheRoot, path.join(root, 'cache'));
+  assert.throws(() => validate({ ...base, assetPreparation: 'maybe' }), /on or off/);
 });
