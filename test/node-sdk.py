@@ -36,43 +36,47 @@ class NodeSdk(unittest.TestCase):
         self.spec = {'artifact': self.archive.name, 'sha256': node.digest(self.archive), 'url': 'https://invalid.example/node'}
         self.output = self.root / 'sdk'
 
+    def prepare(self, spec=None):
+        node.prepare(self.output, self.cache, self.spec if spec is None else spec,
+                     sdk=self.root / 'toolchain', jobs=1)
+
     def test_required_files_reuse_and_corruption_repair(self):
-        node.prepare(self.output, self.cache, self.spec)
+        self.prepare()
         record = json.loads((self.output / 'pmjs-node.json').read_text())
         self.assertEqual(set(record['files']), {'bin/node', 'include/node/node_api.h', 'include/node/nested/header.h', 'LICENSE'})
         self.assertEqual(record['source']['sha256'], node.digest(self.archive))
         original = (self.output / 'bin/node').stat().st_mtime_ns
-        node.prepare(self.output, self.cache, self.spec)
+        self.prepare()
         self.assertEqual((self.output / 'bin/node').stat().st_mtime_ns, original)
         (self.output / 'include/node/node_api.h').write_text('corrupt')
         with self.assertRaisesRegex(ValueError, 'identity mismatch'):
             node.verify(self.output, self.spec)
-        node.prepare(self.output, self.cache, self.spec)
+        self.prepare()
         node.verify(self.output, self.spec)
         self.assertEqual((self.output / 'include/node/node_api.h').read_text(), 'include/node/node_api.h')
 
-        node.prepare(self.output, self.cache, self.spec)
+        self.prepare()
         header = self.output / 'include/node/node_api.h'
         stat = header.stat()
         header.write_text('X' * len(header.read_text()))
         os.utime(header, ns=(stat.st_atime_ns, stat.st_mtime_ns))
         with self.assertRaisesRegex(ValueError, 'identity mismatch'):
             node.verify(self.output, self.spec)
-        node.prepare(self.output, self.cache, self.spec)
+        self.prepare()
         self.assertEqual(header.read_text(), 'include/node/node_api.h')
 
     def test_bad_download_does_not_replace_a_working_sdk(self):
-        node.prepare(self.output, self.cache, self.spec)
+        self.prepare()
         before = (self.output / 'pmjs-node.json').read_bytes()
         changed = {**self.spec, 'sha256': '0' * 64}
         with patch.object(node.urllib.request, 'urlopen', return_value=self.archive.open('rb')):
             with self.assertRaisesRegex(ValueError, 'checksum mismatch'):
-                node.prepare(self.output, self.cache, changed)
+                self.prepare(changed)
         self.assertEqual((self.output / 'pmjs-node.json').read_bytes(), before)
         node.verify(self.output, self.spec)
 
     def test_cli_verifies_the_explicit_distribution_specification(self):
-        node.prepare(self.output, self.cache, self.spec)
+        self.prepare()
         manifest = self.root / 'local-node.json'
         manifest.write_text(json.dumps(self.spec))
         subprocess.run([sys.executable, str(ROOT / 'tools/linux-arm64/prepare-node.py'),
