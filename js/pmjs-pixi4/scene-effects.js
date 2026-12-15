@@ -14,7 +14,7 @@ function nativeFilterGroupPreservesTransparentBounds(group) {
 function nativeSceneAncestorHasMask(parentIndex) {
   while (parentIndex !== undefined && parentIndex !== 0xffffffff) {
     var offset = parentIndex * nativeSceneMetadataStride;
-    if (nativeSceneMetadata[offset + 5] & 5) return true;
+    if (nativeSceneMetadata[offset + 5] & (nativeSceneFlags.hasClipRectangle | nativeSceneFlags.hasAlphaMask)) return true;
     parentIndex = nativeSceneMetadata[offset + 1];
   }
   return false;

@@ -21,7 +21,7 @@ function makeHost(bulkClear) {
     PMJS: { optimizations: { register() {}, refuse() {}, isEnabled: id =>
       (id === 'scene.record-bulk-clear' ? bulkClear : true) } },
     NativeHost: { scene: { packetVersion: 30,
-      schema: { version: 30, metadataStride: 7,
+      schema: { nodeFlags: require('./helpers/scene-node-flags.cjs'), version: 30, metadataStride: 7,
       valueStride: 41, atlasTilingSampling: true, floatSpriteUv: true, repeatSpriteSampling: true,
           filterCompositeBlend: true, isolatedClearRect: true, transactionalSubmit: true, preparedWorldState: true, clampedTilingSampling: true } }, render: {} }
   };

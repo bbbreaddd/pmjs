@@ -15,6 +15,8 @@ native.initialize({
 });
 
 const schema = native.scene.schema;
+assert.deepEqual(schema.nodeFlags, require('./helpers/scene-node-flags.cjs'));
+assert.ok(Object.isFrozen(schema.nodeFlags));
 if (schema.version !== native.scene.packetVersion ||
     schema.metadataStride !== 7 || schema.valueStride !== 41 ||
     schema.transactionalSubmit !== true) {

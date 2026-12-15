@@ -536,6 +536,7 @@ if (!nativeSceneSchema || nativeScenePacketVersion !== 30 || nativeSceneSchema.v
       '; install the matching native add-on');
   }
 });
+var nativeSceneFlags = nativeSceneSchema.nodeFlags;
 var nativeSceneMetadataStride = nativeSceneSchema.metadataStride;
 var nativeSceneValueStride = nativeSceneSchema.valueStride;
 var nativeSceneCapacity = 512;
@@ -590,8 +591,8 @@ function nativeSceneRecord(parentIndex, kind, resource, tint, blendMode,
   nativeSceneMetadata[metadataOffset + 2] = resource;
   nativeSceneMetadata[metadataOffset + 3] = tint;
   nativeSceneMetadata[metadataOffset + 4] = blendMode;
-  nativeSceneMetadata[metadataOffset + 5] = (clip ? 1 : 0) | (blur ? 2 : 0) |
-    (mask ? 4 : 0);
+  nativeSceneMetadata[metadataOffset + 5] = (clip ? nativeSceneFlags.hasClipRectangle : 0) |
+    (blur ? nativeSceneFlags.hasBlurFilter : 0) | (mask ? nativeSceneFlags.hasAlphaMask : 0);
   nativeSceneMetadata[metadataOffset + 6] = mask ? mask.handle : 0;
   nativeSceneValues[valueOffset] = local.a;
   nativeSceneValues[valueOffset + 1] = local.b;

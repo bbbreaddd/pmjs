@@ -1,3 +1,7 @@
+if (!nativeSceneFlags) {
+  throw new Error('incompatible native scene add-on: missing node flags; install the matching native add-on');
+}
+
 var nativeSceneEmission = null;
 var nativeSceneEncodingDepth = 0;
 
@@ -23,7 +27,7 @@ function writeNativeSceneTilePart(node, parentIndex) {
     layerParent.blendMode || 0, nativeIdentityTransform, 1, null, 0, null);
   var layerValues = layerIndex * nativeSceneValueStride;
   if (PIXI.tilemap.TileRenderer.SCALE_MODE === PIXI.SCALE_MODES.NEAREST)
-    nativeSceneMetadata[layerIndex * nativeSceneMetadataStride + 5] |= 8;
+    nativeSceneMetadata[layerIndex * nativeSceneMetadataStride + 5] |= nativeSceneFlags.nearestSampling;
   var animation = tileAnimationOffset(layerParent);
   nativeSceneValues[layerValues + 15] = animation[0];
   nativeSceneValues[layerValues + 16] = animation[1];
@@ -222,7 +226,7 @@ function nativeSpriteVertices(node, nodeIndex, presentation) {
       nativeSceneValues[destination + 1] = 0;
     }
   }
-  nativeSceneMetadata[nodeIndex * nativeSceneMetadataStride + 5] |= 4096;
+  nativeSceneMetadata[nodeIndex * nativeSceneMetadataStride + 5] |= nativeSceneFlags.spriteWorldVertices;
 }
 
 function nativePackSpriteColor(node, nodeIndex, tint) {
@@ -234,7 +238,7 @@ function nativePackSpriteColor(node, nodeIndex, tint) {
   var blue = alpha < 1 ? Math.floor((tint & 255) * alpha + 0.5) : (tint & 255);
   var offset = nodeIndex * nativeSceneMetadataStride;
   nativeSceneMetadata[offset + 3] = ((alpha * 255) << 24) | (red << 16) | (green << 8) | blue;
-  nativeSceneMetadata[offset + 5] |= 2048;
+  nativeSceneMetadata[offset + 5] |= nativeSceneFlags.packedSpriteColor;
 }
 
 function nativePreparedWorldRecord(node, nodeIndex, forcedAlpha) {
@@ -255,7 +259,7 @@ function nativePreparedWorldRecord(node, nodeIndex, forcedAlpha) {
   }
   var alpha = forcedAlpha === undefined ? node.worldAlpha : forcedAlpha;
   nativeSceneValues[offset + 6] = Number.isFinite(Math.fround(alpha)) ? alpha : 1;
-  nativeSceneMetadata[nodeIndex * nativeSceneMetadataStride + 5] |= 524288;
+  nativeSceneMetadata[nodeIndex * nativeSceneMetadataStride + 5] |= nativeSceneFlags.preparedWorldState;
 }
 
 var nativeSceneEmptySpriteBinding = {};
@@ -332,22 +336,26 @@ function writeNativePlainSpriteSegment(bindings, parentIndex) {
     nativePreparedWorldRecord(node, nodeIndex);
     nativePackSpriteColor(node, nodeIndex, node.tint === undefined ? 0xffffff : node.tint);
     nativeSpriteVertices(node, nodeIndex);
-    var metadataOffset = nodeIndex * nativeSceneMetadataStride;
+    var flagsOffset = nodeIndex * nativeSceneMetadataStride + 5;
     var valueOffset = nodeIndex * nativeSceneValueStride;
     nativeSceneValues[valueOffset + 7] = localX;
     nativeSceneValues[valueOffset + 8] = localY;
-    nativeSceneMetadata[metadataOffset + 5] |= binding.rotation / 2 << 5;
-    if (nativeUsesPictureRenderer(node)) nativeSceneMetadata[metadataOffset + 5] |= 131072;
+    nativeSceneMetadata[flagsOffset] |= binding.rotation / 2 << nativeSceneFlags.textureRotationShift;
+    if (nativeUsesPictureRenderer(node))
+      nativeSceneMetadata[flagsOffset] |= nativeSceneFlags.floatSpriteUv;
     if (PIXI.SCALE_MODES && binding.base.scaleMode === PIXI.SCALE_MODES.NEAREST) {
-      nativeSceneMetadata[metadataOffset + 5] |= 8;
+      nativeSceneMetadata[flagsOffset] |= nativeSceneFlags.nearestSampling;
     }
     if (binding.base.mipmap &&
         !(PIXI.BaseRenderTexture && binding.base instanceof PIXI.BaseRenderTexture)) {
-      nativeSceneMetadata[metadataOffset + 5] |= 65536;
+      nativeSceneMetadata[flagsOffset] |= nativeSceneFlags.mipmapSampling;
     }
-    if (nativeSceneRoundPixels) nativeSceneMetadata[metadataOffset + 5] |= 256;
-    if (binding.base.__pmjsPremultiplied) nativeSceneMetadata[metadataOffset + 5] |= 1024;
-    if (binding.texture.__pmjsStandaloneBitmapRegion) nativeSceneMetadata[metadataOffset + 5] |= 8192;
+    if (nativeSceneRoundPixels)
+      nativeSceneMetadata[flagsOffset] |= nativeSceneFlags.roundPixels;
+    if (binding.base.__pmjsPremultiplied)
+      nativeSceneMetadata[flagsOffset] |= nativeSceneFlags.premultipliedSpriteTexture;
+    if (binding.texture.__pmjsStandaloneBitmapRegion)
+      nativeSceneMetadata[flagsOffset] |= nativeSceneFlags.standaloneBitmapRegion;
     var resolution = Math.max(0.000001, Number(binding.base.resolution) || 1);
     nativeSceneValues[valueOffset + 9] = frame.x * resolution;
     nativeSceneValues[valueOffset + 10] = frame.y * resolution;
@@ -579,37 +587,39 @@ function writeNativeSceneNode(node, parentIndex, forcedClip, forcedMask,
   if (!particleContext && kind !== 9 && !(forcedAlpha !== undefined && parentIndex !== 0xffffffff)) {
     nativePreparedWorldRecord(node, nodeIndex, forcedAlpha);
   }
+  var flagsOffset = nodeIndex * nativeSceneMetadataStride + 5;
   var valueOffset = nodeIndex * nativeSceneValueStride;
   nativeSceneValues[valueOffset + 7] = localX;
   nativeSceneValues[valueOffset + 8] = localY;
   if (kind === 1) {
     if (!particleContext && nativeUsesPictureRenderer(node)) {
-      nativeSceneMetadata[nodeIndex * nativeSceneMetadataStride + 5] |= 131072;
+      nativeSceneMetadata[flagsOffset] |= nativeSceneFlags.floatSpriteUv;
     }
     if (!particleContext && forcedAlpha === undefined) nativePackSpriteColor(node, nodeIndex, tint);
     if (!particleContext) nativeSpriteVertices(node, nodeIndex, nativeSceneEmission.presentation);
-    if (texture && texture.__pmjsStandaloneBitmapRegion) nativeSceneMetadata[nodeIndex * nativeSceneMetadataStride + 5] |= 8192;
+    if (texture && texture.__pmjsStandaloneBitmapRegion)
+      nativeSceneMetadata[flagsOffset] |= nativeSceneFlags.standaloneBitmapRegion;
     textureRotation = ((Number(texture && texture.rotate) || 0) % 16 + 16) % 16;
-    nativeSceneMetadata[nodeIndex * nativeSceneMetadataStride + 5] |=
-      textureRotation / 2 << 5;
+    nativeSceneMetadata[flagsOffset] |=
+      textureRotation / 2 << nativeSceneFlags.textureRotationShift;
     if (texture && texture.baseTexture && PIXI.SCALE_MODES &&
         texture.baseTexture.scaleMode === PIXI.SCALE_MODES.NEAREST) {
-      nativeSceneMetadata[nodeIndex * nativeSceneMetadataStride + 5] |= 8;
+      nativeSceneMetadata[flagsOffset] |= nativeSceneFlags.nearestSampling;
     }
 
     if (nativeSceneRoundPixels && !particleContext &&
         nativeSceneEmission.roundPixelsEligible) {
-      nativeSceneMetadata[nodeIndex * nativeSceneMetadataStride + 5] |= 256;
+      nativeSceneMetadata[flagsOffset] |= nativeSceneFlags.roundPixels;
     }
     nativeSceneValues[valueOffset + 9] = frame.x;
     nativeSceneValues[valueOffset + 10] = frame.y;
     var textureBase = texture && texture.baseTexture;
     if (textureBase && textureBase.mipmap &&
         !(PIXI.BaseRenderTexture && textureBase instanceof PIXI.BaseRenderTexture)) {
-      nativeSceneMetadata[nodeIndex * nativeSceneMetadataStride + 5] |= 65536;
+      nativeSceneMetadata[flagsOffset] |= nativeSceneFlags.mipmapSampling;
     }
     if (textureBase && textureBase.__pmjsPremultiplied) {
-      nativeSceneMetadata[nodeIndex * nativeSceneMetadataStride + 5] |= 1024;
+      nativeSceneMetadata[flagsOffset] |= nativeSceneFlags.premultipliedSpriteTexture;
     }
     var spriteResolution = Math.max(0.000001,
       Number(textureBase && textureBase.resolution) || 1);
@@ -639,7 +649,7 @@ function writeNativeSceneNode(node, parentIndex, forcedClip, forcedMask,
       if (typeof nativeMaterializationStats !== 'undefined') {
         nativeMaterializationStats.shaderToneSprites++;
       }
-      nativeSceneMetadata[nodeIndex * nativeSceneMetadataStride + 5] |= 16;
+      nativeSceneMetadata[flagsOffset] |= nativeSceneFlags.hasSpriteColor;
       for (var colorIndex = 0; colorIndex < 4; colorIndex++) {
         nativeSceneValues[valueOffset + 33 + colorIndex] =
           colorTone ? Math.max(-255, Math.min(255,
@@ -654,12 +664,13 @@ function writeNativeSceneNode(node, parentIndex, forcedClip, forcedMask,
   } else if (kind === 8) {
     if (texture && texture.baseTexture && PIXI.SCALE_MODES &&
         texture.baseTexture.scaleMode === PIXI.SCALE_MODES.NEAREST) {
-      nativeSceneMetadata[nodeIndex * nativeSceneMetadataStride + 5] |= 8;
+      nativeSceneMetadata[flagsOffset] |= nativeSceneFlags.nearestSampling;
     }
     var mvBitmapColor = PMJS.mv && PMJS.mv.bitmapMeshColor && PMJS.mv.bitmapMeshColor(node);
     var meshPostTintOverlayColor = mvBitmapColor || node._pmjsMeshPostTintOverlay;
     if (meshPostTintOverlayColor && meshPostTintOverlayColor[3] > 0) {
-      nativeSceneMetadata[nodeIndex * nativeSceneMetadataStride + 5] |= mvBitmapColor ? 16384 : 512;
+      nativeSceneMetadata[flagsOffset] |= mvBitmapColor ?
+        nativeSceneFlags.hasMvBitmapBlend : nativeSceneFlags.hasMeshPostTintOverlay;
       for (var meshColorIndex = 0; meshColorIndex < 4; meshColorIndex++) {
         nativeSceneValues[valueOffset + 37 + meshColorIndex] =
           Math.max(0, Math.min(255,
@@ -669,10 +680,10 @@ function writeNativeSceneNode(node, parentIndex, forcedClip, forcedMask,
   } else if (kind === 2) {
     if (texture && texture.baseTexture && PIXI.SCALE_MODES &&
         texture.baseTexture.scaleMode === PIXI.SCALE_MODES.NEAREST) {
-      nativeSceneMetadata[nodeIndex * nativeSceneMetadataStride + 5] |= 8;
+      nativeSceneMetadata[flagsOffset] |= nativeSceneFlags.nearestSampling;
     }
     if (!nativeSceneEmission.tilingSimple) {
-      nativeSceneMetadata[nodeIndex * nativeSceneMetadataStride + 5] |= 32768;
+      nativeSceneMetadata[flagsOffset] |= nativeSceneFlags.clampedTilingSampling;
     }
     var scaleX = node.tileTransform.localTransform.a;
     var scaleY = node.tileTransform.localTransform.d;
@@ -683,7 +694,7 @@ function writeNativeSceneNode(node, parentIndex, forcedClip, forcedMask,
     nativeSceneValues[valueOffset + 12] = tilingSource.height * tilingResolution;
     if (nativeSceneEmission.tilingAtlas) {
       // Keep the normalized quad and inverse tile matrix separate until vertex shading.
-      nativeSceneMetadata[nodeIndex * nativeSceneMetadataStride + 5] |= 1048576;
+      nativeSceneMetadata[flagsOffset] |= nativeSceneFlags.atlasTilingSampling;
       var PictureType = PIXI.extras && PIXI.extras.PictureTilingSprite;
       var anchorUvs = node.uvRespectAnchor ||
         typeof PictureType === 'function' && node instanceof PictureType;

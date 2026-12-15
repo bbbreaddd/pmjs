@@ -67,9 +67,9 @@
   if (!schema || packetVersion !== requiredPacketVersion ||
       schema.version !== packetVersion ||
       schema.metadataStride !== 7 || schema.valueStride !== 41 ||
-      !schema.transactionalSubmit) {
-    throw new Error('incompatible native scene schema: expected protocol 30 with strides 7/41 ' +
-      'and transactional submission; install the matching native add-on');
+      !schema.nodeFlags || !schema.transactionalSubmit) {
+    throw new Error('incompatible native scene schema: expected protocol 30 with strides 7/41, ' +
+      'node flags and transactional submission; install the matching native add-on');
   }
 
   ['clampedTilingSampling', 'atlasTilingSampling', 'floatSpriteUv',
@@ -80,6 +80,7 @@
     }
   });
 
+  var nodeFlags = schema.nodeFlags;
   var metadataStride = schema.metadataStride;
   var valueStride = schema.valueStride;
   var capacity = 512;
@@ -300,7 +301,7 @@
   }
   function clipRecord(parent, clip) {
     var index = addRecord(parent, 0, 0, 0xffffff, 0, identity, 1);
-    metadata[index * metadataStride + 5] |= 1;
+    metadata[index * metadataStride + 5] |= nodeFlags.hasClipRectangle;
     values.set([clip.x, clip.y, clip.x + clip.width, clip.y + clip.height]
       .map(function(value) { return value * renderResolution; }),
     index * valueStride + 17);
@@ -332,7 +333,7 @@
     var prepared = preparedSprites && preparedSprites.get(node);
     if (prepared) {
       var cached = addRecord(parent, 1, prepared.resource, 0xffffff, 0, identity, 1);
-      metadata[cached * metadataStride + 5] |= 131072 | 8;
+      metadata[cached * metadataStride + 5] |= nodeFlags.floatSpriteUv | nodeFlags.nearestSampling;
       values.set([0, 0, 0, 0, prepared.width, prepared.height,
         prepared.width, prepared.height], cached * valueStride + 7);
       return;
@@ -482,7 +483,7 @@
     var index = addRecord(parent, kind, resource, tint, blendMode(node),
       transform, alpha);
     if (encodedNode && encodedNode.nearest) {
-      metadata[index * metadataStride + 5] |= 8;
+      metadata[index * metadataStride + 5] |= nodeFlags.nearestSampling;
     }
     if (kind === 9) {
       if (!schema.effects) reject('render.effekseer', node);
@@ -508,21 +509,21 @@
           values[vertexOffset] = vertices[corner * 2] * renderResolution;
           values[vertexOffset + 1] = vertices[corner * 2 + 1] * renderResolution;
         }
-        metadata[spriteIndex * metadataStride + 5] |= 4096;
+        metadata[spriteIndex * metadataStride + 5] |= nodeFlags.spriteWorldVertices;
       }
       var valueOffset = spriteIndex * valueStride;
       var metadataOffset = spriteIndex * metadataStride;
-      metadata[metadataOffset + 5] |= 131072;
+      metadata[metadataOffset + 5] |= nodeFlags.floatSpriteUv;
       if (PIXI.WRAP_MODES && baseTexture.wrapMode !== undefined &&
           baseTexture.wrapMode !== PIXI.WRAP_MODES.CLAMP && baseTexture.wrapMode !== PIXI.WRAP_MODES.REPEAT) reject('render.texture-wrap', node);
       if (PIXI.WRAP_MODES && baseTexture.wrapMode === PIXI.WRAP_MODES.REPEAT) {
-        metadata[metadataOffset + 5] |= 262144;
+        metadata[metadataOffset + 5] |= nodeFlags.repeatSpriteSampling;
       }
       var rotation = ((Number(texture.rotate) || 0) % 16 + 16) % 16;
       if (rotation % 2) reject('render.texture-rotation', node);
-      metadata[metadataOffset + 5] |= rotation / 2 << 5;
+      metadata[metadataOffset + 5] |= rotation / 2 << nodeFlags.textureRotationShift;
       if (PIXI.SCALE_MODES && baseTexture.scaleMode === PIXI.SCALE_MODES.NEAREST) {
-        metadata[metadataOffset + 5] |= 8;
+        metadata[metadataOffset + 5] |= nodeFlags.nearestSampling;
       }
       values[valueOffset + 7] = localX;
       values[valueOffset + 8] = localY;
@@ -537,13 +538,13 @@
       var tilingMetadataOffset = index * metadataStride;
       var tilingResolution = tilingTextureInfo.resolution;
       if (!simpleTilingTexture(texture)) {
-        metadata[tilingMetadataOffset + 5] |= 32768;
+        metadata[tilingMetadataOffset + 5] |= nodeFlags.clampedTilingSampling;
       }
       var scaleX = tilingMatrix.a;
       var scaleY = tilingMatrix.d;
       if (PIXI.SCALE_MODES &&
           texture.baseTexture.scaleMode === PIXI.SCALE_MODES.NEAREST) {
-        metadata[tilingMetadataOffset + 5] |= 8;
+        metadata[tilingMetadataOffset + 5] |= nodeFlags.nearestSampling;
       }
       values[tilingValueOffset + 7] = localX;
       values[tilingValueOffset + 8] = localY;

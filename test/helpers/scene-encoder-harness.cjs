@@ -190,7 +190,7 @@ function makeHarness(options = {}) {
       compatObserved.push([kind, String(detail)]);
     },
     NativeHost: { plugins: { mpp: { createBitmapMesh() { return nextHandle++; } } }, mv: { createBitmapMesh() { return nextHandle++; } },
-      scene: { schema: { version: 30, metadataStride: 7, valueStride: 41,
+      scene: { schema: { nodeFlags: require('./scene-node-flags.cjs'), version: 30, metadataStride: 7, valueStride: 41,
           atlasTilingSampling: true, floatSpriteUv: true, repeatSpriteSampling: true,
           filterCompositeBlend: true, isolatedClearRect: true, transactionalSubmit: true, preparedWorldState: true, clampedTilingSampling: true },
         packetVersion: 30,

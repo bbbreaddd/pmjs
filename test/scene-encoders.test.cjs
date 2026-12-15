@@ -2472,6 +2472,7 @@ for (const filters of [undefined, null, []]) {
 test('incompatible scene protocols fail before any submission', () => {
   const changes = [
     host => { host.scene.packetVersion = 29; },
+    host => { delete host.scene.schema.nodeFlags; },
     host => { host.scene.schema.version = 29; },
     host => { host.scene.schema.metadataStride = 6; },
     host => { host.scene.schema.valueStride = 40; },

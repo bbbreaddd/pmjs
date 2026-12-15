@@ -537,6 +537,13 @@ test('MZ rejects later filter drawing overrides before submitting a scene', () =
   assert.equal(submissions.length, 0);
 });
 
+test('Pixi 5 requires native scene node flags before submission', () => {
+  const { context, submissions } = createContext();
+  delete context.NativeHost.scene.schema.nodeFlags;
+  assert.throws(() => runModule(context, 'js/pmjs-pixi5/scene.js'), /node flags/);
+  assert.equal(submissions.length, 0);
+});
+
 test('Pixi 5 refuses an older native packet contract', () => {
   const { context } = createContext();
   context.NativeHost.scene.packetVersion = 29;

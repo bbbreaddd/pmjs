@@ -44,7 +44,7 @@ function loadScenePrimitives({ disableOptimizations = [], env = {}, pixi4 } = {}
     PMJS_GAME_CONFIG: { disableOptimizations },
     NativeHost: {
       runtime: { env(name) { return env[name]; } },
-      scene: { packetVersion: 30, schema: { version: 30, metadataStride: 7,
+      scene: { packetVersion: 30, schema: { nodeFlags: require('./helpers/scene-node-flags.cjs'), version: 30, metadataStride: 7,
         valueStride: 41, atlasTilingSampling: true, floatSpriteUv: true, repeatSpriteSampling: true,
           filterCompositeBlend: true, isolatedClearRect: true, transactionalSubmit: true, preparedWorldState: true, clampedTilingSampling: true } },
       render: {
