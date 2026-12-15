@@ -62,6 +62,10 @@ def build_arm64(source, output, sdk, jobs):
     env = os.environ.copy()
     tools = source / 'pmjs-toolchain'
     tools.mkdir()
+    libc = sdk / 'zig/lib/libc/include'
+    probe_flags = ['--target=aarch64-linux-gnu', '-nostdlibinc']
+    for directory in ('aarch64-linux-gnu', 'generic-glibc', 'aarch64-linux-any', 'any-linux-any'):
+        probe_flags.extend(['-isystem', str(libc / directory)])
     for name, compiler in [('cc', 'clang'), ('c++', 'clang++')]:
         host = shutil.which(compiler + '-20') or shutil.which(compiler)
         if not host:
@@ -69,7 +73,7 @@ def build_arm64(source, output, sdk, jobs):
         wrapper = tools / name
         wrapper.write_text(
             '#!/bin/sh\nfor arg in "$@"; do\n'
-            f'  if [ "$arg" = -E ]; then exec {shlex.quote(host)} --target=aarch64-linux-gnu "$@"; fi\n'
+            f'  if [ "$arg" = -E ]; then exec {shlex.join([host, *probe_flags])} "$@"; fi\n'
             'done\n'
             f'exec {shlex.quote(str(sdk / "bin" / name))} "$@"\n')
         wrapper.chmod(0o755)
