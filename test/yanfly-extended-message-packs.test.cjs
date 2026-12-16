@@ -33,23 +33,29 @@ Window_Base.prototype.convertCaseText = function(text) {
   return text;
 };
 `;
-const fingerprint = crypto.createHash('sha256').update(source).digest('hex');
+const fingerprints = {
+  YEP_MessageCore: '4003fc9300924845ef968c4e39a48c228879fc730b50821094f81d1ce620db36',
+  YEP_X_ExtMesPack1: '73e34c9e4717589d61ef19a6023ca7d688dd2783647932124abad337de367948',
+  YEP_X_ExtMesPack2: '20bb275cd21d77eb5cdfe9fb5430338c4197d215528c9daf6ebf3ce66cd1c70b'
+};
 
-function load({ input = source, disabled = false } = {}) {
+function load({ name = plugin, fixture = source, input = fixture, disabled = false } = {}) {
   const ctx = loadPmjsRuntime({
     __pmjsBuiltinRequire: require,
     PMJS_GAME_CONFIG: { disableOptimizations: disabled ? [id] : [] }
   });
   vm.runInContext(`
     function Window_Base() {}
+    function Window_Message() {}
     var passes = 0, enemyPasses = 0, battleReads = 0, inBattle = true;
     var $gameParty = { inBattle() { battleReads++; return inBattle; } };
   `, ctx);
-  vm.runInContext(adapter.replace('20bb275cd21d77eb5cdfe9fb5430338c4197d215528c9daf6ebf3ce66cd1c70b', fingerprint), ctx);
+  const fingerprint = crypto.createHash('sha256').update(fixture).digest('hex');
+  vm.runInContext(adapter.replace(fingerprints[name], fingerprint), ctx);
   ctx.PMJS.phases.emit('beforePlugins');
   const c = ctx.PMJS.plugins;
-  c.snapshotEffectiveManifest([{ name: plugin, status: true }]);
-  c.execute(plugin, () => c.loadScript(plugin, plugin + '.js', transform => {
+  c.snapshotEffectiveManifest([{ name, status: true }]);
+  c.execute(name, () => c.loadScript(name, name + '.js', transform => {
     vm.runInContext(transform ? transform(input) : input, ctx);
   }));
   c.finish();
@@ -94,4 +100,37 @@ test('disabled and unrecognized packs retain the authored method', () => {
     assert.equal(ctx.passes, 1);
     assert.equal(ctx.PMJS.optimizations.isEnabled(id), false);
   }
+});
+
+test('plain name-box text skips replacements but codes still reach the name window', () => {
+  const input = String.raw`
+Window_Message.prototype.convertNameBox = function(text) {
+  passes++;
+  return text.replace(/\x1bN<(.+?)>/gi, (_, name) => { this.speaker = name; return ''; });
+};`;
+  const ctx = load({ name: 'YEP_MessageCore', fixture: input });
+  const window = new ctx.Window_Message();
+  assert.equal(window.convertNameBox('plain text'), 'plain text');
+  assert.equal(ctx.passes, 0);
+  assert.equal(window.convertNameBox('\x1bn<Speaker>Hello'), 'Hello');
+  assert.equal(window.speaker, 'Speaker');
+  assert.equal(ctx.passes, 1);
+});
+
+test('message hooks can introduce codes into plain text before later converters run', () => {
+  const fixture = ['convertPlaytime', 'convertMapName', 'convertEnemyName', 'convertDigitGrouping']
+    .map(name => `Window_Base.prototype.${name} = function(text) { return text; };`).join('\n') + String.raw`
+Window_Message.prototype.convertMessagePositions = function(text) { passes++; return text; };
+Window_Message.prototype.convertLetterSounds = function(text) { passes++; return text.replace(/\x1bLSON/i, 'on'); };
+Window_Message.prototype.convertExtraNameBoxEffects = function(text) { passes++; return text; };
+Window_Message.prototype.convertNameBox = function(text) {
+  return this.convertExtraNameBoxEffects(this.convertLetterSounds(this.convertMessagePositions(text)));
+};`;
+  const ctx = load({ name: 'YEP_X_ExtMesPack1', fixture });
+  const window = new ctx.Window_Message();
+  assert.equal(window.convertNameBox('plain'), 'plain');
+  assert.equal(ctx.passes, 0);
+  window.convertMessagePositions = text => text + '\x1bLSON';
+  assert.equal(window.convertNameBox('sound '), 'sound on');
+  assert.equal(ctx.passes, 1);
 });
