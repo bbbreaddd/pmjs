@@ -588,7 +588,15 @@
       };
 
       PMJS.phases.on('beforeBoot', id + '.qualification', function() {
-        if (!PMJS.optimizations.isEnabled(id) || !lifecycleEnabled()) return;
+        if (!PMJS.optimizations.isEnabled(id)) return;
+        // YED can install its reviewed replacement after the initial method snapshot.
+        var halfTile = PMJS.plugins.yedHalfTile;
+        if (halfTile && method(Game_Map.prototype, 'isHalfTile') === halfTile.method) {
+          var row = methods.find(function(entry) { return entry[0] === Game_Map.prototype && entry[1] === 'isHalfTile'; });
+          row[2] = halfTile.method;
+          sets.set('isHalfTile', new Set([halfTile.method]));
+        }
+        if (!lifecycleEnabled()) return;
         databaseSourcesReviewed();
         var loadTemplate = Yanfly.loadMapData;
         if (typeof loadTemplate === 'function') {
