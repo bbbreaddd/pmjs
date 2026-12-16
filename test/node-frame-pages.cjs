@@ -1,4 +1,5 @@
 'use strict';
+process.env.PMJS_GRAPHICS_DIAGNOSTICS = '1';
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const fs = require('node:fs');
@@ -77,13 +78,16 @@ function draw(image, frame, whole = false, effect = false, boundary = false, nea
   native.renderScene();
   return Buffer.from(native.canvas.captureSceneRawPremultiplied());
 }
-function drawMany(image, frames) {
+function drawMany(image, frames, { packed = false, offsetX = 0, separate = false } = {}) {
   const metadata = new Uint32Array(schema.metadataStride * frames.length);
   const values = new Float32Array(schema.valueStride * frames.length);
   frames.forEach((frame, i) => {
-    metadata.set([1, 0xffffffff, image.handle, 0xffffff, 0, 0, 0], i * schema.metadataStride);
+    const clip = separate && i % 2 === 0;
+    const flags = (packed ? 2048 : 0) | (clip ? 1 : 0);
+    metadata.set([1, 0xffffffff, image.handle, packed ? 0xffffffff : 0xffffff, 0, flags, 0], i * schema.metadataStride);
+    if (clip) values.set([0, 0, 320, 280], i * schema.valueStride + 17);
     values.set([0.15, 0, 0, 0.15, i * 50 + 0.25, 0.25, 1], i * schema.valueStride);
-    values.set([frame % 4 * cellWidth, Math.floor(frame / 4) * cellHeight, cellWidth, cellHeight], i * schema.valueStride + 9);
+    values.set([frame % 4 * cellWidth + offsetX, Math.floor(frame / 4) * cellHeight, cellWidth, cellHeight], i * schema.valueStride + 9);
     values.set([cellWidth, cellHeight], i * schema.valueStride + 13);
   });
   native.beginFrame(); native.scene.submit(schema.version, metadata, values, frames.length); native.renderScene();
@@ -260,7 +264,23 @@ async function main() {
       assert.ok(owner);
       if (extended) assert.equal(artifactOwner.paletteSparse, true);
       if (sparse16) assert.equal(artifactOwner.paletteIndexBits, 16);
-      if (planar) assert.ok(channelBlocks);
+
+      if (planar) {
+        assert.ok(channelBlocks);
+        const frames = [0, 1, 2, 4];
+        const options = { packed: true, offsetX: 12 };
+        const expected = drawMany(sparseOriginal, frames, options);
+        assert.ok(expected.some(byte => byte));
+        const before = native.render.stats().drawCalls;
+        const regions = native.images.memory().blockRegions;
+        const actual = drawMany(sparsePrepared, frames, options);
+        assert.equal(native.images.memory().blockRegions - regions, frames.length);
+        assertPixels(actual, expected, 1);
+        assert.equal(native.render.stats().drawCalls - before, 1);
+        const split = drawMany(sparsePrepared, frames, { ...options, separate: true });
+        assert.equal(native.render.stats().drawCalls - before, 1 + frames.length);
+        assert.ok(actual.equals(split), 'batched block sprites must match separate draws byte for byte');
+      }
       if (channelBlocks) {
         assert.equal(owner.sceneryFullMaterialized, false);
         for (const translation of [[0, 0], [0.25, 0], [0, 0.5], [0.25, 0.5]]) {

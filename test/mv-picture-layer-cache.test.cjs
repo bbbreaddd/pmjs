@@ -234,3 +234,23 @@ test('an appearing picture retains only the settled prefix and layer changes res
   f.frame();
   assert.equal(f.cache.diagnostics().cachedChildren,102);
 });
+
+test('only settled prefixes with two images and a full screen of cumulative area qualify',()=>{
+  const f=fixture();
+  const [first,second]=f.layer.children;
+  second.visible=false;
+  f.settle();
+  assert.equal(f.cache.diagnostics().captures,0);
+
+  first.texture._frame.width=408;
+  second.texture._frame.width=407;
+  second.visible=true;
+  f.settle();
+  assert.equal(f.cache.diagnostics().captures,0);
+
+  second.texture._frame.width++;
+  f.frame();
+  assert.equal(f.cache.diagnostics().active,false);
+  f.settle();
+  assert.equal(f.cache.diagnostics().cachedChildren,2);
+});

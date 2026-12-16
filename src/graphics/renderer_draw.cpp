@@ -1106,7 +1106,12 @@ void Renderer::renderScene() {
     const bool operationStateMatches = multiTextureStateMatches || (!operations.empty() &&
         operations.back().paletteTable == paletteTable &&
         operations.back().paletteBlocks == paletteBlocks && operations.back().paletteResidual == paletteResidual &&
-        !block && !operations.back().block &&
+        ((!block && !operations.back().block) ||
+         (block && operations.back().block && !appliesSpriteColor && !standaloneBitmapRegion &&
+          operations.back().block->table == block->table &&
+          operations.back().block->planar == block->planar &&
+          operations.back().block->blockGrid == block->blockGrid &&
+          operations.back().block->tableSize == block->tableSize)) &&
         operations.back().tileLayer == 0 &&
         operations.back().derivedImage == derivedImage &&
         operations.back().derivedUvTransform == derivedUvTransform &&

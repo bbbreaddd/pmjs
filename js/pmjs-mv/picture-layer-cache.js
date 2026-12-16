@@ -69,13 +69,15 @@ PMJS.mv.pictureLayerCache = (function() {
         layerProducer.renderWebGL || Sprite.prototype.renderWebGL !== layerProducer.renderWebGL ||
         node._renderWebGL !== layerProducer._renderWebGL) return null;
     var values = [renderer.resolution, renderer.roundPixels, node._openness];
-    values.ends = []; values.areas = []; values.images = [];
+    // Image count and covered area only grow as the prefix extends.
+    values.ends = new Array(node.children.length);
+    values.firstEligible = Infinity;
     var area = 0, images = 0;
     for (var index = 0; index < node.children.length; index++) {
       var child = node.children[index];
       values.push(child, child.visible, child.renderable, child.alpha);
       if (!child.visible || !child.renderable || child.alpha <= 0) {
-        values.ends.push(values.length); values.areas.push(area); values.images.push(images);
+        values.ends[index] = values.length;
         continue;
       }
       if (!ordinaryWorldState(child) || child.children.length || child.mask || child._filters || child.shader ||
@@ -90,7 +92,7 @@ PMJS.mv.pictureLayerCache = (function() {
       var texture = child.texture, base = texture && texture.baseTexture;
       var frame = texture && texture._frame, source = base && base.source;
       if (!source && frame && !frame.width && !frame.height) {
-        values.ends.push(values.length); values.areas.push(area); values.images.push(images);
+        values.ends[index] = values.length;
         continue;
       }
       // Canvas and video contents need a different invalidation contract.
@@ -108,8 +110,11 @@ PMJS.mv.pictureLayerCache = (function() {
         child.anchor.x, child.anchor.y);
       rectangle(values, frame); rectangle(values, texture.orig); rectangle(values, texture.trim);
       area += frame.width * frame.height; images++;
-      values.ends.push(values.length); values.areas.push(area); values.images.push(images);
+      if (values.firstEligible === Infinity && images >= 2 &&
+          area >= renderer.screen.width * renderer.screen.height) values.firstEligible = index;
+      values.ends[index] = values.length;
     }
+    values.ends.length = index;
     return values;
   }
   function prepare(stage, renderer) {
@@ -127,20 +132,21 @@ PMJS.mv.pictureLayerCache = (function() {
     }
     release(state);
     if (!next) { state.stable = []; state.failed = false; counters.fallbacks++; return; }
-    if (!equal(previous, next)) state.failed = false;
-    var matched = 0;
-    state.stable = next.ends.map(function(end, index) {
-      if (!previous || previous.ends[index] !== end) return 0;
+    if (state.failed && !equal(previous, next)) state.failed = false;
+    var matched = 0, count = 0;
+    var stable = state.stable;
+    stable.length = next.ends.length;
+    for (var index = 0; index < next.ends.length; index++) {
+      var end = next.ends[index];
+      if (!previous || previous.ends[index] !== end) {
+        stable[index] = 0;
+        continue;
+      }
       while (matched < end && previous[matched] === next[matched]) matched++;
-      return matched === end ? (state.stable[index] || 0) + 1 : 0;
-    });
-    if (state.failed) return;
-    var count = 0;
-    for (var index = 0; index < state.stable.length; index++) {
-      if (state.stable[index] >= 8 && next.images[index] >= 2 &&
-          next.areas[index] >= renderer.screen.width * renderer.screen.height) count = index + 1;
+      stable[index] = matched === end ? (stable[index] || 0) + 1 : 0;
+      if (index >= next.firstEligible && stable[index] >= 8) count = index + 1;
     }
-    if (!count) return;
+    if (state.failed || !count) return;
     var children = node.children;
     node.children = children.slice(0, count);
     var bounds;
