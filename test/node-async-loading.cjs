@@ -16,6 +16,11 @@ fs.mkdirSync(path.join(directory, 'folder'));
 const imageBytes = png(1, 1, Buffer.from([255, 0, 0, 255]));
 fs.writeFileSync(path.join(directory, 'image.png'), imageBytes);
 fs.writeFileSync(path.join(directory, 'collection.png'), imageBytes);
+fs.writeFileSync(path.join(directory, 'batch.png'), imageBytes);
+fs.writeFileSync(path.join(directory, 'frame.png'), imageBytes);
+fs.writeFileSync(path.join(directory, 'batch-before-error.png'), imageBytes);
+const burst = Array.from({ length: 17 }, (_, i) => 'burst-' + i + '.png');
+for (const name of burst) fs.writeFileSync(path.join(directory, name), imageBytes);
 const key = Buffer.from('00112233445566778899aabbccddeeff', 'hex');
 const encrypted = Buffer.from(imageBytes);
 for (let i = 0; i < 16; i++) encrypted[i] ^= key[i];
@@ -111,6 +116,79 @@ function imageFixture(t) {
   }
   return { context, starts, byteStarts, released, load };
 }
+
+test('adjacent image tasks capture before dispatch and a cancelled tail still flushes', async t => {
+  const { context, load } = imageFixture(t);
+  const file = path.join(directory, 'batch.png');
+  const before = native.images.memory(0);
+  const images = Array.from({ length: 4 }, () => new context.NativeImage());
+  const observed = [];
+  context.NativeHost.images.loadAsync = (...args) => {
+    const result = native.images.loadAsync(...args);
+    observed.push(native.images.memory(0).decodeJobs - before.decodeJobs);
+    if (observed.length === 2) {
+      fs.renameSync(file, file + '.old');
+      fs.writeFileSync(file, png(2, 1, Buffer.alloc(8, 255)));
+    }
+    return result;
+  };
+  const pending = images.slice(0, 3).map(image => load(image, 'batch.png'));
+  images[3].src = 'batch.png';
+  images[3].src = '';
+  await Promise.all(pending);
+  await context.PMJS.tasks.idle();
+  assert.deepEqual(observed, [0, 0, 0]);
+  assert.deepEqual(images.map(image => image.width), [1, 1, 2, 0]);
+  assert.equal(native.images.memory(0).decodeJobs - before.decodeJobs, 2);
+  assert.equal(native.images.pendingDecodeJobs(), 0);
+  for (const image of images) image.src = '';
+});
+
+test('a frame can await a direct request for an image captured by a suspended batch', async t => {
+  const { context } = imageFixture(t);
+  const before = native.images.memory(0);
+  const captured = native.images.loadAsync('frame.png', false, '', true);
+  assert.equal(native.images.memory(0).decodeJobs, before.decodeJobs);
+  await context.PMJS.tasks.runFrame(async () => {
+    const direct = native.images.loadAsync('frame.png', true);
+    const joined = native.images.memory(0);
+    assert.equal(joined.coalescedRequests, before.coalescedRequests + 1);
+    assert.equal(joined.decodeJobs, before.decodeJobs + 1);
+    const image = await direct;
+    native.images.release(image.handle);
+  });
+  native.images.release((await captured).handle);
+  assert.equal(native.images.pendingDecodeJobs(), 0);
+});
+
+test('a failed final capture dispatches earlier requests before the next unrelated task', async t => {
+  const { context, load } = imageFixture(t);
+  const before = native.images.memory(0).decodeJobs;
+  const first = new context.NativeImage();
+  const valid = load(first, 'batch-before-error.png');
+  const missing = assert.rejects(load(new context.NativeImage(), 'missing.png'), event => event.type === 'error');
+  const observed = await new Promise(resolve => context.PMJS.tasks.enqueue(() => {
+    resolve(native.images.memory(0).decodeJobs - before);
+  }));
+  assert.equal(observed, 1);
+  await Promise.all([valid, missing]);
+  first.src = '';
+});
+
+test('a long run of adjacent image tasks starts workers before the last request', async t => {
+  const { context, load } = imageFixture(t);
+  const before = native.images.memory(0).decodeJobs;
+  const images = burst.map(() => new context.NativeImage());
+  let started;
+  context.NativeHost.images.loadAsync = (...args) => {
+    if (args[0] === burst.at(-1)) started = native.images.memory(0).decodeJobs - before;
+    return native.images.loadAsync(...args);
+  };
+  await Promise.all(images.map((image, i) => load(image, burst[i])));
+  assert.equal(started, 16);
+  assert.equal(native.images.pendingDecodeJobs(), 0);
+  for (const image of images) image.src = '';
+});
 
 test('native cold/warm image loads publish dimensions in browser tasks', async t => {
   const { context, load } = imageFixture(t), trace = [];

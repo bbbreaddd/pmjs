@@ -108,21 +108,6 @@ napi_value fallbackImage(napi_env env, napi_callback_info) try {
 }
 
 
-struct AsyncImageLoad {
-  napi_env env = nullptr;
-  napi_async_work work = nullptr;
-  std::vector<napi_deferred> deferreds;
-  std::unique_ptr<pmjs::ImageFileSource> source;
-  std::shared_ptr<pmjs::ImageFileSource> fallbackSource;
-  std::string key, tileSet;
-  bool retainCpuPixels = false;
-  bool prepareCpuPixels = false, tileValidationFailed = false;
-  std::shared_ptr<pmjs::ImageStore::PreparedLoad> prepared;
-  // Failed tile loads may still own GPU pages; release them on completion.
-  std::shared_ptr<pmjs::ImageStore::PreparedLoad> failedPrepared;
-  std::optional<pmjs::ImagePixels> pixels;
-};
-
 napi_status queueImageWork(napi_env env, AsyncImageLoad& load);
 
 struct AsyncImageMemoryLoad {
@@ -344,9 +329,35 @@ napi_status queueImageWork(napi_env env, AsyncImageLoad& load) {
   return status;
 }
 
+// Limit the number of captured sources held before workers are dispatched.
+constexpr std::size_t imageBatchLimit = 16;
+
+void dispatchCapturedImages(napi_env env, State& owner) {
+  std::vector<std::unique_ptr<AsyncImageLoad>> batch;
+  batch.swap(owner.capturedImageLoads);
+  for (auto& load : batch) {
+    load->prepareCpuPixels = load->retainCpuPixels;
+    if (queueImageWork(env, *load) == napi_ok) {
+      std::ignore = load.release();
+      ++owner.imageDecodeJobs;
+    } else {
+      owner.pendingImageLoads.erase(load->key);
+      rejectImageLoads(env, load->deferreds, "cannot queue image work");
+    }
+  }
+}
+
+napi_value flushImageLoads(napi_env env, napi_callback_info) try {
+  dispatchCapturedImages(env, host(env));
+  return undefined(env);
+} catch (const std::exception& error) {
+  napi_throw_error(env, nullptr, error.what()); return nullptr;
+}
+
 napi_value queueImageLoad(napi_env env, const std::filesystem::path& path,
                           bool retainCpuPixels, const std::string& requestedTileSet = {},
-                          std::optional<ImageEncryptionKey> encryptionKey = std::nullopt) {
+                          std::optional<ImageEncryptionKey> encryptionKey = std::nullopt,
+                          bool batch = false) {
   auto source = pmjs::ImageStore::openFile(path, encryptionKey);
   if (!source) throw std::runtime_error("cannot open image");
   const auto tileSet = state->images.effectiveTileSet(*source, requestedTileSet);
@@ -370,6 +381,8 @@ napi_value queueImageLoad(napi_env env, const std::filesystem::path& path,
     pending->second->retainCpuPixels |= retainCpuPixels;
     pending->second->deferreds.push_back(deferred);
     ++state->imageDecodeRequestsCoalesced;
+    // A frame awaiting this request blocks the next task that would flush the batch.
+    if (!batch && !pending->second->work) dispatchCapturedImages(env, *state);
     return promise;
   }
   auto load = std::make_unique<AsyncImageLoad>();
@@ -382,7 +395,15 @@ napi_value queueImageLoad(napi_env env, const std::filesystem::path& path,
   load->prepared = state->images.capturePrepared(*load->source, tileSet);
   if (load->prepared) load->fallbackSource = state->images.capturePreparedFallback(*load->prepared);
   load->deferreds.push_back(deferred);
+  // Capture descriptors at the normal request boundary. Only delay worker
+  // dispatch, so replacement and coalescing still use the captured identity.
+  if (batch) state->capturedImageLoads.reserve(imageBatchLimit);
   state->pendingImageLoads.emplace(key, load.get());
+  if (batch) {
+    state->capturedImageLoads.push_back(std::move(load));
+    if (state->capturedImageLoads.size() == imageBatchLimit) dispatchCapturedImages(env, *state);
+    return promise;
+  }
   const auto queued = queueImageWork(env, *load);
   if (queued != napi_ok) {
     state->pendingImageLoads.erase(key);
@@ -394,24 +415,25 @@ napi_value queueImageLoad(napi_env env, const std::filesystem::path& path,
 }
 
 napi_value loadImageAsync(napi_env env, napi_callback_info info) try {
-  auto args = arguments(env, info, 3);
+  auto args = arguments(env, info, 4);
   State& value = host(env);
   auto path = value.vfs.resolve(asString(env, args.at(0)));
   if (!path) throw std::runtime_error("cannot resolve image");
   return queueImageLoad(env, *path,
-    args.size() > 1 && asBoolean(env, args.at(1)), args.size() > 2 ? asString(env, args[2]) : "");
+    args.size() > 1 && asBoolean(env, args.at(1)), args.size() > 2 ? asString(env, args[2]) : "",
+    std::nullopt, args.size() > 3 && asBoolean(env, args[3]));
 } catch (const std::exception& error) {
   napi_throw_error(env, nullptr, error.what()); return nullptr;
 }
 
 napi_value loadEncryptedImageAsync(napi_env env, napi_callback_info info) try {
-  const auto args = arguments(env, info, 4);
+  const auto args = arguments(env, info, 5);
   auto& value = host(env);
   const auto path = value.vfs.resolve(asString(env, args.at(0)));
   if (!path) throw std::runtime_error("cannot resolve encrypted image");
   return queueImageLoad(env, *path, args.size() > 2 && asBoolean(env, args[2]),
     args.size() > 3 ? asString(env, args[3]) : "",
-    imageEncryptionKey(asString(env, args.at(1))));
+    imageEncryptionKey(asString(env, args.at(1))), args.size() > 4 && asBoolean(env, args[4]));
 } catch (const std::exception& error) {
   napi_throw_error(env, nullptr, error.what()); return nullptr;
 }
@@ -764,6 +786,7 @@ void registerResourceBindings(napi_env env, napi_value exports) {
   napi_value images = moduleObject(env);
   method(env, images, "load", loadImage);
   method(env, images, "isOpaque", isOpaqueImage);
+  method(env, images, "flushLoads", flushImageLoads);
   method(env, images, "loadAsync", loadImageAsync);
   method(env, images, "loadEncryptedAsync", loadEncryptedImageAsync);
   method(env, images, "acquireCached", acquireCachedImage);

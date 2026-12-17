@@ -17,6 +17,7 @@
     "autorun-index.js",
     "event-mini-label.js",
     "map-prefetch.js",
+    "battle-images.js",
     "movement-routes.js",
     "map-windows.js",
     "message-layout.js",

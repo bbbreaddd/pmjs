@@ -22,7 +22,21 @@ namespace pmjs::addon {
 
 void trimPreparationMemory() noexcept;
 
-struct AsyncImageLoad;
+struct AsyncImageLoad {
+  napi_env env = nullptr;
+  napi_async_work work = nullptr;
+  std::vector<napi_deferred> deferreds;
+  std::unique_ptr<pmjs::ImageFileSource> source;
+  std::shared_ptr<pmjs::ImageFileSource> fallbackSource;
+  std::string key, tileSet;
+  bool retainCpuPixels = false;
+  bool prepareCpuPixels = false, tileValidationFailed = false;
+  std::shared_ptr<pmjs::ImageStore::PreparedLoad> prepared;
+  // Failed tile loads may still own GPU pages; release them on completion.
+  std::shared_ptr<pmjs::ImageStore::PreparedLoad> failedPrepared;
+  std::optional<pmjs::ImagePixels> pixels;
+};
+
 struct Video;
 struct AudioView {
   std::string source;
@@ -56,6 +70,7 @@ struct State {
   pmjs::CanvasHandle settingsSurface = 0;
   std::unordered_map<std::uint32_t, std::unique_ptr<Video>> videos;
   std::unordered_map<std::string, AsyncImageLoad*> pendingImageLoads;
+  std::vector<std::unique_ptr<AsyncImageLoad>> capturedImageLoads;
   std::size_t pendingImageMemoryLoads = 0;
   std::uint64_t imageDecodeJobs = 0;
   std::uint64_t imageDecodeRequestsCoalesced = 0;

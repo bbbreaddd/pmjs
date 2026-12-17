@@ -238,6 +238,7 @@
   }
   PMJS.tasks = {
     enqueue: enqueue,
+    nextTaskUses: function(options) { return !stopped && head < tasks.length && tasks[head].options === options; },
     nextTick: function(callback, args) {
       if (typeof callback !== 'function') throw new TypeError('nextTick callback must be a function');
       if (stopped) return false;

@@ -23,6 +23,18 @@ function NativeImage() {
 }
 
 var pendingNativeImageLoads = 0;
+// Preserve each image task and its Promise checkpoint. Only adjacent file
+// tasks can defer dispatch. Cancellation and scheduler shutdown also flush.
+var capturing = false;
+function flushCaptures() {
+  if (!capturing) return;
+  capturing = false;
+  NativeHost.images.flushLoads();
+}
+var fileTask = { errorMode: 'event', discard: flushCaptures };
+function endCaptures() {
+  if (capturing && !PMJS.tasks.nextTaskUses(fileTask)) flushCaptures();
+}
 
 NativeImage.prototype = Object.create(GenericElement.prototype);
 NativeImage.prototype.constructor = NativeImage;
@@ -57,11 +69,12 @@ function loadSource(url, encryption) {
     var image = this;
     var preparedTileSet = this._pmjsPreparedTileSet;
     image.complete = false;
+    var generated = !encryption && source.indexOf('generated-assets:/') === 0;
     PMJS.tasks.enqueue(function() {
-      if (generation !== image._loadGeneration) return;
+      if (generation !== image._loadGeneration) return endCaptures();
       pendingNativeImageLoads++;
       function current() { return generation === image._loadGeneration; }
-      var loading = Promise.resolve().then(function() {
+      function capture() {
         if (objectUrl) {
           var blob = typeof globalThis.pmjsResolveObjectURL === 'function'
             ? globalThis.pmjsResolveObjectURL(source) : null;
@@ -72,16 +85,23 @@ function loadSource(url, encryption) {
         var path = decodeResourceUrlPath(source)
           .replace(/^file:\/\/\/game\//, '')
           .replace(/^\.\//, '');
-        if (encryption) {
-          return NativeHost.images.loadEncryptedAsync(path, encryption.key,
-            PMJS.images.shouldRetainPixels(encryption.logicalPath), preparedTileSet);
+        if (path.indexOf('generated-assets:/') === 0 && !encryption) {
+          return NativeHost.assets.loadImageAsync(path.slice('generated-assets:/'.length),
+            PMJS.images.shouldRetainPixels(path));
         }
-        var prefix = 'generated-assets:/';
-        var generated = path.indexOf(prefix) === 0;
-        var loader = generated ? NativeHost.assets : NativeHost.images;
-        return (generated ? loader.loadImageAsync : loader.loadAsync).call(loader,
-          generated ? path.slice(prefix.length) : path,
-          PMJS.images.shouldRetainPixels(path), preparedTileSet);
+        if (NativeHost.images.flushLoads && PMJS.tasks.nextTaskUses && PMJS.tasks.nextTaskUses(fileTask))
+          capturing = true;
+        var retain = PMJS.images.shouldRetainPixels(encryption ? encryption.logicalPath : path);
+        if (encryption) {
+          return capturing ? NativeHost.images.loadEncryptedAsync(path, encryption.key, retain, preparedTileSet, true)
+            : NativeHost.images.loadEncryptedAsync(path, encryption.key, retain, preparedTileSet);
+        }
+        return capturing ? NativeHost.images.loadAsync(path, retain, preparedTileSet, true)
+          : NativeHost.images.loadAsync(path, retain, preparedTileSet);
+      }
+      var loading = Promise.resolve().then(function() {
+        try { return capture(); }
+        finally { endCaptures(); }
       });
       function deliver(result, error) {
         var loaded = result ? trackNativeResource(result, 'image') : null;
@@ -116,7 +136,7 @@ function loadSource(url, encryption) {
         }, { errorMode: 'event', discard: discardLoaded });
       }
       loading.then(function(result) { deliver(result, null); }, function(error) { deliver(null, error); });
-    }, { errorMode: 'event' });
+    }, objectUrl || generated ? { errorMode: 'event' } : fileTask);
 }
 Object.defineProperty(NativeImage.prototype, 'src', {
   get: function() { return this._src; },
