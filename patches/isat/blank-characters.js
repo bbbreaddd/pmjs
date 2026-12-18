@@ -11,7 +11,7 @@
       if (!PMJS.optimizations.isEnabled(id)) return;
       var qualification = PMJS.isatSourceQualification;
       if (!qualification || qualification.verified !== true) {
-        PMJS.optimizations.refuse(id, 'unqualified ISAT sources');
+        PMJS.optimizations.refuse(id, 'unqualified ISAT sources', qualification && qualification.reason);
         return;
       }
       var refusals = [];

@@ -7,7 +7,7 @@
     var original = Game_Map.prototype.setupAutorunCommonEvent;
     if (!PMJS.methods.matchesSource(original,
         'a8a74a9b784ae7ec9e5e6e68d0e005aed7292a1c6228590052921b7bbd4ad56c')) {
-      PMJS.optimizations.refuse(id, 'unrecognized autorun selector');
+      PMJS.optimizations.refuse(id, 'unrecognized autorun selector', 'Game_Map.setupAutorunCommonEvent');
       return;
     }
     var modSources;

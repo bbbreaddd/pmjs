@@ -24,12 +24,20 @@
       characterPatternX:'d8367f4faa2dd88f43d512d35c9c2af9873798f219bac91f4589c9d88f1c6b95',
       characterPatternY:'d82f8f1ef9c986740a1d6e0aed4c655f17a2847ddfe3305a5737859694d8c59d'};
     var names=Object.keys(hashes),aliases={};
-    if(!custom || !base || !emf ||
-        !PMJS.methods.matchesSource(original,'61f013f3e685102f24712e68f58e322320f9d8eeff9a2829c9f892eca7385b61') ||
-        !PMJS.methods.matchesSource(base.Sprite_Character_updateCharacterFrame,'cad75eb891c406dd62c3020730a506d6d3e18677989b51047e86162c58b102dd') ||
-        !PMJS.methods.matchesSource(emf.SpriteCharacter_patternWidth,'46d44179ca8be450446e5486f0833d96341cccf2818bc772256de52f0ab5e3f6') ||
-        !names.every(function(key){return PMJS.methods.matchesSource(p[key],hashes[key]) && PMJS.methods.matchesSource(custom['Sprite_Character_'+key],stock[key]);})){
-      PMJS.optimizations.refuse(id,'unrecognized character frame composition');return;
+    var check = PMJS.methods.sourceMismatch;
+    var mismatch = !custom && { missing: '_TDS_.CustomCharacterRectangles' } ||
+      !base && { missing: '_TDS_.OmoriBASE' } || !emf && { missing: 'ModernAlgebra.EMF' } ||
+      check('Sprite_Character.updateCharacterFrame', original, '61f013f3e685102f24712e68f58e322320f9d8eeff9a2829c9f892eca7385b61') ||
+      check('_TDS_.OmoriBASE.Sprite_Character_updateCharacterFrame', base.Sprite_Character_updateCharacterFrame, 'cad75eb891c406dd62c3020730a506d6d3e18677989b51047e86162c58b102dd') ||
+      check('ModernAlgebra.EMF.SpriteCharacter_patternWidth', emf.SpriteCharacter_patternWidth, '46d44179ca8be450446e5486f0833d96341cccf2818bc772256de52f0ab5e3f6');
+    for (var key of names) {
+      if (mismatch) break;
+      mismatch = check('Sprite_Character.' + key, p[key], hashes[key]) ||
+        check('_TDS_.CustomCharacterRectangles.Sprite_Character_' + key, custom['Sprite_Character_' + key], stock[key]);
+    }
+    if (mismatch) {
+      PMJS.optimizations.refuse(id, 'unrecognized character frame composition', mismatch);
+      return;
     }
     var methods={};names.forEach(function(key){methods[key]=p[key];aliases[key]=custom['Sprite_Character_'+key];});
     var baseFrame=base.Sprite_Character_updateCharacterFrame,emfWidth=emf.SpriteCharacter_patternWidth;

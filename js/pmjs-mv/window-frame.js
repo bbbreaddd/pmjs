@@ -16,10 +16,17 @@
       var engineBlt = ownedBlt && ownedBlt.predecessor;
       var nativeBlt = ownedBlt && baseBlt === ownedBlt.installed &&
         PMJS.methods.matchesSource(engineBlt, stockBlt);
-      if (!PMJS.methods.matchesSource(original, ['304170bef387f46d3bdf26c7955162f6ef3270d5fed52ad5b0011d02ca1f9026']) || !(PMJS.methods.matchesSource(blt, stockBlt) ||
-        rounded && PMJS.methods.matchesSource(predecessor, stockBlt) || nativeBlt) ||
-        !PMJS.methods.matchesSource(dirty, ['4e5d20a25fdb0a359460013d9ad7850ff223be1b59bb14ebc04f710902b82344'])) {
-        PMJS.optimizations.refuse(id, 'unrecognized window frame drawing'); return;
+      var check = PMJS.methods.sourceMismatch;
+      var mismatch = check('Window._refreshFrame', original, ['304170bef387f46d3bdf26c7955162f6ef3270d5fed52ad5b0011d02ca1f9026']);
+      if (!mismatch) {
+        mismatch = check('Bitmap.blt', blt, stockBlt);
+        if (mismatch && rounded) mismatch = check('Yanfly.Core.Bitmap_blt', predecessor, stockBlt);
+        if (nativeBlt) mismatch = null;
+      }
+      mismatch = mismatch || check('Bitmap._setDirty', dirty, ['4e5d20a25fdb0a359460013d9ad7850ff223be1b59bb14ebc04f710902b82344']);
+      if (mismatch) {
+        PMJS.optimizations.refuse(id, 'unrecognized window frame drawing', mismatch);
+        return;
       }
       var counters = { batches: 0, rectangles: 0, fallbacks: 0 };
       PMJS.mv = PMJS.mv || {};

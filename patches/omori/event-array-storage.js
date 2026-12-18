@@ -105,7 +105,7 @@
       return next(function(source) {
         if (!PMJS.optimizations.isEnabled(id)) return source;
         if (!PMJS.methods.matchesText(source, '389bbf704bd71ba1c26629a2ffb6611a5df8e6e3eb8b898fd7e396377d48a7eb')) {
-          PMJS.optimizations.refuse(id, 'unrecognized event spawner');
+          PMJS.optimizations.refuse(id, 'unrecognized event spawner', { plugin: 'YEP_EventSpawner' });
           return source;
         }
         instrumented = true;

@@ -40,8 +40,15 @@
       [width,'a9ca2429304c36190673d1c1e663714c4d292745ca0232bc19443176c4b61e0f','4ef7ac72fabb0caa405f72accf2fec428897732aff950816d7db9f1a3f187ba8'],
       [height,'6969c473f46a064c420e59fb6e58077b218e07caae4e588aedbf1e7dc1d3075e','1f08648f2e5a2315e2aa92cb94c766c4588c3447bc1ba4a0afe95741b05ca0fe']
     ];
-    if(!accessors.every(function(a){return a[0] && PMJS.methods.matchesSource(a[0].get,a[1]) && PMJS.methods.matchesSource(a[0].set,a[2]);})) {
-      PMJS.optimizations.refuse(id,'unrecognized window dimensions');return;
+    for (var i = 0; i < accessors.length; i++) {
+      var slot = accessors[i], name = i === 0 ? 'Window.width' : 'Window.height';
+      var mismatch = !slot && { missing: name } ||
+        PMJS.methods.sourceMismatch('get ' + name, slot[0].get, slot[1]) ||
+        PMJS.methods.sourceMismatch('set ' + name, slot[0].set, slot[2]);
+      if (mismatch) {
+        PMJS.optimizations.refuse(id, 'unrecognized window dimensions', mismatch);
+        return;
+      }
     }
     function descriptor(object,key) {
       while(object){var d=Object.getOwnPropertyDescriptor(object,key);if(d)return d;object=Object.getPrototypeOf(object);}

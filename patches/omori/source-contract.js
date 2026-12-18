@@ -126,7 +126,11 @@
     var retail = !legacy && ordered && enabled === config.enabled.length && !mismatch.length && !changedParameters.length;
     identity = { digest: graph, mods: mods, retail: retail ? version : null,
       reviewed: retail || graph === '48c9f0905ec88a61d0650a12135dfaad95b5757315362f29a381eaf7c33e7d0a' };
-    if (!identity.reviewed) {
+    if (identity.reviewed) {
+      try {
+        console.log('[pmjs] OMORI pluginGraph=' + graph + (retail ? ' retailVersion=' + version : ''));
+      } catch (_) {}
+    } else {
       identity.diagnostics = { digest: graph, manifest: fingerprint(text), retailVersion: version,
         orderMatches: config && ordered && enabled === config.enabled.length, enabled: enabled,
         parametersMatch: config && ordered && enabled === config.enabled.length ? !changedParameters.length : null,

@@ -12,7 +12,8 @@
       var qualification = PMJS.isatSourceQualification;
       var prototype = globalThis.Window_BattleStatusUpgrade && Window_BattleStatusUpgrade.prototype;
       if (!qualification || !qualification.verified || !prototype) {
-        PMJS.optimizations.refuse(id, qualification && qualification.reason || 'unqualified battle status sources');
+        PMJS.optimizations.refuse(id, qualification && qualification.reason || 'unqualified battle status sources',
+          !prototype ? 'missing Window_BattleStatusUpgrade' : null);
         return;
       }
       var status = PMJS.plugins && PMJS.plugins.srdBattleStatus;
@@ -20,7 +21,8 @@
       var drawing = status && status.reviewDrawing(prototype);
       var layout = [];
       if (!drawing || drawing.mismatch || !status.matchesLayout(config, layout)) {
-        PMJS.optimizations.refuse(id, 'unrecognized battle status pipeline or layout');
+        PMJS.optimizations.refuse(id, 'unrecognized battle status pipeline or layout',
+          !drawing ? 'missing battle status drawing contract' : drawing.mismatch || 'SRD.BattleStatusCustomizer layout');
         return;
       }
       var styles = ['fontFace', 'fontSize', 'fontBold', 'fontItalic', 'textColor',

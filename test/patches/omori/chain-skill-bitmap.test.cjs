@@ -43,8 +43,10 @@ function fixture(reviewed = true) {
     optimizations: { install: definition => definition.install(), isEnabled: () => true, refuse() {} },
     methods: { matchesSource: () => true },
     pixi4: { getStageRenderOptions: () => ({ worldState: 'pixi' }) } };
-  vm.runInNewContext(source, { PMJS, Window_ChainSkillList, Window_BattleLog, Scene_Battle,
+  const context = vm.createContext({ PMJS, Window_ChainSkillList, Window_BattleLog, Scene_Battle,
     SceneManager: { _scene: scene }, BattleManager: { _activeChainSkillWindow: target }, Graphics: { height: 480 } });
+  require('../../helpers/runtime-context.cjs').loadMethodsWithOverrides(context);
+  vm.runInContext(source, context);
   return { calls, log: new Window_BattleLog(), target, scene };
 }
 

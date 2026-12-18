@@ -17,7 +17,10 @@ async function run(input, hooks = {}) {
   const mapLimitFlag = hostProcess.execArgv.slice().reverse().find(argument => /^--max[-_]valid[-_]polymorphic[-_]map[-_]count=/.test(argument));
   if (!mapLimitFlag) v8.setFlagsFromString('--max-valid-polymorphic-map-count=128');
   const mapLimit = mapLimitFlag ? mapLimitFlag.slice(mapLimitFlag.indexOf('=') + 1) : '128';
-  console.log('[pmjs] v8 polymorphic_maps=' + mapLimit + ' cached_data_tag=' + v8.cachedDataVersionTag());
+  const flags = hostProcess.execArgv.filter(arg => /^--[a-z0-9_-]+(?:=\d+)?$/i.test(arg));
+  console.log('[pmjs] v8 version=' + hostProcess.versions.v8 +
+    ' pointer_compression=' + (hostProcess.config.variables.v8_enable_pointer_compression ?? 'unknown') +
+    ' flags=' + JSON.stringify(flags) + ' polymorphic_maps=' + mapLimit + ' cached_data_tag=' + v8.cachedDataVersionTag());
   let runtimeNative = null;
   const diagnostics = createDiagnostics({ getNative: () => runtimeNative,
     onHeartbeat: heartbeat => {

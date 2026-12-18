@@ -19,37 +19,41 @@
       Game_Map.prototype ? Game_Map.prototype : null;
     if (!mapProto || typeof mapProto.isSlippery !== 'function') {
       PMJS.optimizations.refuse('plugins.yanfly.slippery-tiles',
-        'Yanfly map methods unavailable');
+        'Yanfly map methods unavailable', { missing: 'Game_Map.isSlippery' });
       return false;
     }
     if (mapProto.__pmjsSlipperyTilesGuard) return true;
 
-    if (!PMJS.methods.matchesSource(mapProto.isSlippery, KNOWN_SLIPPERY_QUERY)) {
+    var mismatch = PMJS.methods.sourceMismatch('Game_Map.isSlippery', mapProto.isSlippery, KNOWN_SLIPPERY_QUERY);
+    if (mismatch) {
       PMJS.optimizations.refuse('plugins.yanfly.slippery-tiles',
-        'unrecognized Yanfly isSlippery method composition');
+        'unrecognized Yanfly isSlippery method composition', mismatch);
       return false;
     }
 
     var originalIsSlippery = mapProto.isSlippery;
     var stockContains = Array.prototype.contains;
     var nativeIndexOf = Array.prototype.indexOf;
-    var knownContains = typeof stockContains === 'function' &&
-      PMJS.methods.matchesSource(stockContains, KNOWN_CONTAINS) &&
-      /\[native code\]/.test(PMJS.methods.sourceOf(nativeIndexOf));
+    var membershipMismatch = typeof stockContains !== 'function' && { missing: 'Array.contains' } ||
+      PMJS.methods.sourceMismatch('Array.contains', stockContains, KNOWN_CONTAINS) ||
+      !/\[native code\]/.test(PMJS.methods.sourceOf(nativeIndexOf)) && { method: 'Array.indexOf' };
     var terrainTag = mapProto.terrainTag;
     var layeredTiles = mapProto.layeredTiles;
     var tileId = mapProto.tileId;
     var tilesetFlags = mapProto.tilesetFlags;
     var ordinaryFlags = PMJS.methods.matchesSource(tilesetFlags, KNOWN_TILESET_FLAGS);
     var nativePush = Array.prototype.push;
-    var inlineTerrain = PMJS.methods.matchesSource(terrainTag, KNOWN_TERRAIN_TAG) &&
-      PMJS.methods.matchesSource(layeredTiles, KNOWN_LAYERED_TILES) &&
-      PMJS.methods.matchesSource(tileId, KNOWN_TILE_ID) &&
-      /\[native code\]/.test(PMJS.methods.sourceOf(nativePush));
-    if (!knownContains || typeof Yanfly === 'undefined' || !Yanfly.Param ||
-        Yanfly.Param.SlipRegion !== 0 && !inlineTerrain) {
+    var terrainMismatch = PMJS.methods.sourceMismatch('Game_Map.terrainTag', terrainTag, KNOWN_TERRAIN_TAG) ||
+      PMJS.methods.sourceMismatch('Game_Map.layeredTiles', layeredTiles, KNOWN_LAYERED_TILES) ||
+      PMJS.methods.sourceMismatch('Game_Map.tileId', tileId, KNOWN_TILE_ID) ||
+      !/\[native code\]/.test(PMJS.methods.sourceOf(nativePush)) && { method: 'Array.push' };
+    var inlineTerrain = !terrainMismatch;
+    mismatch = membershipMismatch ||
+      (typeof Yanfly === 'undefined' || !Yanfly.Param) && { missing: 'Yanfly.Param' } ||
+      Yanfly.Param.SlipRegion !== 0 && terrainMismatch;
+    if (mismatch) {
       PMJS.optimizations.refuse('plugins.yanfly.slippery-tiles',
-        'slippery region or array membership composition requires guest query');
+        'slippery region or array membership composition requires guest query', mismatch);
       return false;
     }
 

@@ -9,9 +9,13 @@
     if(!identity.reviewed){
       PMJS.optimizations.refuse(id,'unreviewed map image sources',{digest:identity.digest});return;
     }
-    if(!NativeHost.assets || !NativeHost.assets.mapPreparationEnabled ||
-        typeof NativeHost.images.loadAsync!=='function' || typeof NativeHost.images.loadEncryptedAsync!=='function'){
-      PMJS.optimizations.refuse(id,'prepared map image loading unavailable');return;
+    var unavailable = !NativeHost.assets ? 'NativeHost.assets' :
+      !NativeHost.assets.mapPreparationEnabled ? 'map preparation disabled' :
+      typeof NativeHost.images.loadAsync !== 'function' ? 'images.loadAsync' :
+      typeof NativeHost.images.loadEncryptedAsync !== 'function' ? 'images.loadEncryptedAsync' : null;
+    if (unavailable) {
+      PMJS.optimizations.refuse(id, 'prepared map image loading unavailable', unavailable);
+      return;
     }
     var budget=16*1024*1024,generation=0,current,held=[],bytes=0;
     var stats={requested:0,loaded:0,released:0,failed:0,bytes:0,maps:[],readyImages:[]};

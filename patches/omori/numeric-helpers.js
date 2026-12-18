@@ -10,11 +10,12 @@
     var p=Number.prototype;
     if(!PMJS.methods.canReplace(p,'clamp')){PMJS.optimizations.refuse(id,'clamp is not a writable method');return;}
     var clamp=p.clamp,valueOf=p.valueOf,min=Math.min,max=Math.max;
-    if(!PMJS.methods.matchesSource(min,'function min() { [native code] }') ||
-        !PMJS.methods.matchesSource(max,'function max() { [native code] }') ||
-        !PMJS.methods.matchesSource(clamp,'37932524a716aec174be51aa49f975325a2c9f45db78caf233d8e0eb695c1b43') ||
-        !PMJS.methods.matchesSource(valueOf,'function valueOf() { [native code] }')){
-      PMJS.optimizations.refuse(id,'unrecognized numeric helpers');return;
+    var mismatch = PMJS.methods.sourceMismatch('Math.min', min, 'function min() { [native code] }') ||
+      PMJS.methods.sourceMismatch('Math.max', max, 'function max() { [native code] }') ||
+      PMJS.methods.sourceMismatch('Number.clamp', clamp, '37932524a716aec174be51aa49f975325a2c9f45db78caf233d8e0eb695c1b43') ||
+      PMJS.methods.sourceMismatch('Number.valueOf', valueOf, 'function valueOf() { [native code] }');
+    if (mismatch) {
+      PMJS.optimizations.refuse(id,'unrecognized numeric helpers', mismatch);return;
     }
     var stats={clamp:0};
     PMJS.omoriNumericHelpers={diagnostics:function(){return Object.assign({},stats);}};

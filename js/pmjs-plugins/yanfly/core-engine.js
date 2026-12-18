@@ -45,18 +45,22 @@ PMJS.phases.on('afterGuestPlugins', 'pmjs.plugins.yanfly.core-character-presenta
       if (!PMJS.methods.matchesSource(font, stockFontHash)) {
         var message = globalThis.Yanfly && Yanfly.Message;
         var predecessor = message && message.Bitmap_makeFontNameText;
-        if (!PMJS.methods.matchesSource(font, boldFontHash) || !PMJS.methods.matchesSource(predecessor, stockFontHash)) {
-          PMJS.optimizations.refuse(id, 'unrecognized Bitmap font method composition');
+        var mismatch = PMJS.methods.sourceMismatch('Bitmap._makeFontNameText', font, boldFontHash) ||
+          PMJS.methods.sourceMismatch('Yanfly.Message.Bitmap_makeFontNameText', predecessor, stockFontHash);
+        if (mismatch) {
+          PMJS.optimizations.refuse(id, 'unrecognized Bitmap font method composition', mismatch);
           return;
         }
         fontStillValid = function() {
           return Yanfly.Message === message && message.Bitmap_makeFontNameText === predecessor;
         };
       }
+      var detail = {};
       var draw = core && bitmap && typeof bitmap.createNativeDrawText === 'function' &&
-        bitmap.createNativeDrawText(core.Bitmap_drawText, font, fontStillValid, id);
+        bitmap.createNativeDrawText(core.Bitmap_drawText, font, fontStillValid, id, detail);
       if (typeof draw !== 'function') {
-        PMJS.optimizations.refuse(id, 'unrecognized captured Bitmap text drawing contract');
+        if (!detail.method) detail.missing = !core ? 'Yanfly.Core' : 'createNativeDrawText';
+        PMJS.optimizations.refuse(id, 'unrecognized captured Bitmap text drawing contract', detail);
         return;
       }
       // Keep plugin wrappers and their side effects above the captured MV leaf.

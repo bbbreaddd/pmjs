@@ -186,18 +186,19 @@
           var target = def.getTarget();
           var original = target && target[def.method];
           if (def.unavailableReason && typeof original !== 'function') {
-            PMJS.optimizations.refuse(def.id, def.unavailableReason);
+            PMJS.optimizations.refuse(def.id, def.unavailableReason, { method: def.method });
             return;
           }
-          if (!PMJS.methods.matchesSource(original, def.recognized)) {
-            PMJS.optimizations.refuse(def.id, def.refusalReason);
+          var mismatch = PMJS.methods.sourceMismatch(def.method, original, def.recognized);
+          if (mismatch) {
+            PMJS.optimizations.refuse(def.id, def.refusalReason, mismatch);
             return;
           }
           try {
             PMJS.methods.assign(target, def.method, def.replace(original), true);
             PMJS.optimizations.markInstalled(def.id);
           } catch (error) {
-            PMJS.optimizations.refuse(def.id, 'method installation failed');
+            PMJS.optimizations.refuse(def.id, 'method installation failed', { method: def.method });
             throw error;
           }
         }

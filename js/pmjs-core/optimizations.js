@@ -100,20 +100,26 @@ function pmjsRefusalDetail(detail) {
 }
 
 function pmjsLogOptimizationPolicy() {
-  var diagnostics = pmjsOptimizationEnv('PMJS_OPT_DIAGNOSTICS') === '1';
+  var diagnostics = PMJS.optimizations.verbose;
   var bootDiagnostics = pmjsOptimizationEnv('PMJS_BOOT_DIAGNOSTICS') === '1';
-  if (!diagnostics && !bootDiagnostics) return;
-  Object.keys(pmjsOptimizationStates).forEach(function(id) {
+  var ids = Object.keys(pmjsOptimizationStates);
+  var summary = { registered: ids.length, enabled: 0, refused: 0, disabled: 0 };
+  ids.forEach(function(id) {
     var state = pmjsOptimizationStates[id];
-    if (!diagnostics && state.enabled) return;
+    if (state.enabled) summary.enabled++;
+    else if (state.disabledBy === 'refusal') summary.refused++;
+    else summary.disabled++;
+    if (!diagnostics && (!bootDiagnostics || state.enabled)) return;
     try {
       console.log('[pmjs-opt] ' + id + ' ' + PMJS.optimizations.reason(id));
     } catch (_) {}
   });
+  try { console.log('[pmjs-opt] summary ' + JSON.stringify(summary)); } catch (_) {}
 }
 
 globalThis.PMJS = globalThis.PMJS || {};
 PMJS.optimizations = {
+  verbose: pmjsOptimizationEnv('PMJS_OPT_DIAGNOSTICS') === '1',
   register: function(definition) {
     var id = definition && definition.id;
     if (pmjsOptimizationFinalized) {

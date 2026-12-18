@@ -6,7 +6,7 @@
     if(!PMJS.optimizations.isEnabled(id))return;
     var identity;
     try{identity=PMJS.omori.sourceIdentity();}catch(error){PMJS.optimizations.refuse(id,'battle sources unavailable');return;}
-    if(!identity.reviewed){PMJS.optimizations.refuse(id,'unrecognized battle sources');return;}
+    if(!identity.reviewed){PMJS.optimizations.refuse(id,'unrecognized battle sources', { pluginGraph: identity.digest });return;}
 
     function requests(){
       var queue=[],seen=new Set();

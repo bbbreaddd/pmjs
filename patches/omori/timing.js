@@ -10,9 +10,10 @@
       if (!PMJS.optimizations.isEnabled(id)) return;
       var manager = globalThis.SceneManager;
       var sources = ['f7bd76b11be965ea38a28a82c19ff331e4c924d02c37f9c57a904b31d540ef2a'];
-      if (!manager || typeof manager.resume !== 'function' ||
-          !PMJS.methods.matchesSource(manager.determineRepeatNumber, sources)) {
-        PMJS.optimizations.refuse(id, 'unrecognized repeat timing or missing resume');
+      var mismatch = !manager || typeof manager.resume !== 'function' ? { missing: 'SceneManager.resume' } :
+        PMJS.methods.sourceMismatch('SceneManager.determineRepeatNumber', manager.determineRepeatNumber, sources);
+      if (mismatch) {
+        PMJS.optimizations.refuse(id, 'unrecognized repeat timing or missing resume', mismatch);
         return;
       }
       var debt = 0;
@@ -23,7 +24,7 @@
         getTarget: function() { return manager; }, method: 'determineRepeatNumber',
         wrap: function(original) {
           if (!PMJS.methods.matchesSource(original, sources)) {
-            PMJS.optimizations.refuse(id, 'repeat timing changed after plugin setup');
+            PMJS.optimizations.refuse(id, 'repeat timing changed after plugin setup', 'SceneManager.determineRepeatNumber');
             return original;
           }
           PMJS.omoriLogicTiming = { diagnostics: function() {

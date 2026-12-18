@@ -80,6 +80,7 @@ function fixture(withOptimization) {
         event._branch, event._frameCount, event._freezeChecker, !!event._list]);
     }
   `);
+  require('./helpers/runtime-context.cjs').loadMethodsWithOverrides(context);
   run(source);
   install();
   return run;

@@ -121,10 +121,6 @@
 
   var reviewedUpdateSources = [reviewedUpdateSource, reviewedUpdateSource.replace(/\n/g, '\r\n')];
 
-  function pmjsMvRecognizesUpdateMain(fn) {
-    return PMJS.methods.matchesSource(fn, reviewedUpdateSources);
-  }
-
   function pmjsMvRefuseTimingContract(reason) {
     try {
       var current = SceneManager.updateMain;
@@ -151,10 +147,11 @@
     }
     if (SceneManager.updateMain._pmjsTimingWrapped) return true;
     if (SceneManager.updateMain._pmjsTimingRefused) return false;
-    if (!pmjsMvRecognizesUpdateMain(SceneManager.updateMain)) {
+    var mismatch = PMJS.methods.sourceMismatch('SceneManager.updateMain', SceneManager.updateMain, reviewedUpdateSources);
+    if (mismatch) {
       pmjsMvRefuseTimingContract('unrecognized-updateMain');
       PMJS.optimizations.refuse(timingOptimizationId,
-        'unrecognized SceneManager.updateMain composition');
+        'unrecognized SceneManager.updateMain composition', mismatch);
       return false;
     }
     if (typeof SceneManager.resume !== 'function') {

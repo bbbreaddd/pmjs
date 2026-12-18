@@ -12,9 +12,11 @@
       var prototype = Sprite_Enemy.prototype;
       var initialize = prototype.initSVSprites, updateBitmap = prototype.updateSVBitmap;
       var hash = PMJS.isatMethodHash;
-      if (hash(initialize) !== 'b36405c8ac32b8f03642c5a56de546570c8043cd9b89df47316ae928a78a6a3c' ||
-          hash(updateBitmap) !== '4326d2c89c6efae2b6ec40e2d1a74da12cb91be12c6ef9a84f011a3b16b6c319') {
-        PMJS.optimizations.refuse(id, 'unrecognized enemy sprite producers'); return;
+      var mismatch;
+      if (hash(initialize) !== 'b36405c8ac32b8f03642c5a56de546570c8043cd9b89df47316ae928a78a6a3c') mismatch = 'Sprite_Enemy.initSVSprites';
+      else if (hash(updateBitmap) !== '4326d2c89c6efae2b6ec40e2d1a74da12cb91be12c6ef9a84f011a3b16b6c319') mismatch = 'Sprite_Enemy.updateSVBitmap';
+      if (mismatch) {
+        PMJS.optimizations.refuse(id, 'unrecognized enemy sprite producers', mismatch); return;
       }
       function eligible() {
         return PMJS.isatSourceQualification === qualification && globalThis.$gameTroop && $gameTroop._troopId === 26;

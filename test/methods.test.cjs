@@ -13,6 +13,25 @@ function method(ctx, key) {
   return JSON.parse(JSON.stringify(ctx.PMJS.methods.dump().find(entry => entry.key === key)));
 }
 
+test('source mismatches identify the checked method and limit hashes to verbose diagnostics', () => {
+  const ctx = context({ __pmjsBuiltinRequire: require, PMJS: { optimizations: { verbose: false } } });
+  const { sourceMismatch, fingerprint } = ctx.PMJS.methods;
+  function original() {}
+  function changed() {}
+  const name = 'Target.draw';
+  assert.equal(sourceMismatch(name, original, String(original)), null);
+  assert.equal(sourceMismatch(name, undefined, String(original)).issue, 'missing function');
+  const detail = sourceMismatch(name, changed, String(original));
+  assert.equal(detail.method, name);
+  assert.equal(detail.issue, 'source mismatch');
+  assert.equal('actual' in detail || 'expected' in detail, false);
+  ctx.PMJS.optimizations.verbose = true;
+  const verbose = sourceMismatch(name, changed, [String(original), fingerprint('other')]);
+  assert.equal(verbose.actual, fingerprint(String(changed)));
+  assert.deepEqual([...verbose.expected], [fingerprint(String(original)), fingerprint('other')]);
+  assert.equal(sourceMismatch(name, changed, String(original), { method: changed, original }), null);
+});
+
 test('wrap installs once around the final guest method', () => {
   const calls = [];
   const target = { update() { calls.push('original'); } };

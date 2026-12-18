@@ -10,18 +10,23 @@
     install: function() {
       if (!PMJS.optimizations.isEnabled(id)) return;
       var prototype = globalThis.Window_ActorCommand && Window_ActorCommand.prototype;
-      if (!PMJS.isatSourceQualification || !PMJS.isatSourceQualification.verified || !prototype ||
-          !globalThis.VictorEngine || !VictorEngine.ControlText) {
-        PMJS.optimizations.refuse(id, PMJS.isatSourceQualification && PMJS.isatSourceQualification.reason || 'unqualified command sources');
+      var qualification = PMJS.isatSourceQualification;
+      var unavailable = !qualification || !qualification.verified ? 'unverified sources' :
+        !prototype ? 'missing Window_ActorCommand' :
+        !globalThis.VictorEngine || !VictorEngine.ControlText ? 'missing VictorEngine.ControlText' : null;
+      if (unavailable) {
+        PMJS.optimizations.refuse(id, qualification && qualification.reason || 'unqualified command sources', unavailable);
         return;
       }
       var refresh = prototype.refresh, drawText = prototype.drawText;
       var selectableRefresh = Window_Selectable.prototype.refresh;
       var crypto = __pmjsBuiltinRequire('crypto');
       var digest = PMJS.isatMethodHash;
-      if (digest(refresh) !== '1d72c2c97888f2b3e29a8ab2b524e10bb9af04a3e96f42ee6e225df1953c0458' ||
-          digest(selectableRefresh) !== 'dea829bcd9590ab4b5d07ed83d7848d0f320fc0370fc6661115c864b67b1e1bd') {
-        PMJS.optimizations.refuse(id, 'unrecognized command refresh');
+      var mismatch;
+      if (digest(refresh) !== '1d72c2c97888f2b3e29a8ab2b524e10bb9af04a3e96f42ee6e225df1953c0458') mismatch = 'Window_ActorCommand.refresh';
+      else if (digest(selectableRefresh) !== 'dea829bcd9590ab4b5d07ed83d7848d0f320fc0370fc6661115c864b67b1e1bd') mismatch = 'Window_Selectable.refresh';
+      if (mismatch) {
+        PMJS.optimizations.refuse(id, 'unrecognized command refresh', mismatch);
         return;
       }
       var editorMethods = {"lineHeight": "2ee012b5bd9b9485ed3db1123b1c4f504b872eb30822ebb496d824e786d13a4b", "itemTextAlign": "5a3feec836c47adc910bd4870bc78b5c67039106e12c7cb281c355fc226f0026"};

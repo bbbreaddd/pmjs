@@ -25,7 +25,7 @@ function createGameLoop({ native, timing, settings, dispatcher, preparationLifec
     let deadline = timing.uncapped ? 0 : native.runtime.monotonicNow() + timing.renderPeriod;
     console.log(`[pmjs] timing logic_hz=${timing.logicHz} ` +
       (timing.uncapped ? 'render_hz=uncapped' : `render_hz=${timing.renderHz}`));
-    diagnostics.stage('playing');
+    diagnostics.startPlaying(timing.renderHz);
     console.log(`[pmjs] ready size=${options.width}x${options.height} startup_ms=${(performance.now() - startupStarted).toFixed(1)}`);
     fpsCounter = createFpsCounter(native);
     let diagnosticsFrameIndex = 0;
@@ -70,8 +70,10 @@ function createGameLoop({ native, timing, settings, dispatcher, preparationLifec
           const now = performance.now();
           const input = native.input.snapshot();
           const captured = settings.update(input);
-          if (setRenderLimit(settings.frameRate()))
+          if (setRenderLimit(settings.frameRate())) {
+            diagnostics.startPlaying(timing.renderHz);
             deadline = timing.uncapped ? 0 : native.runtime.monotonicNow();
+          }
           if (captured) native.input.consumePressed();
           if (typeof globalThis.__pmjsReceiveInput === 'function')
             globalThis.__pmjsReceiveInput(filterInput(input, captured));
@@ -85,6 +87,7 @@ function createGameLoop({ native, timing, settings, dispatcher, preparationLifec
               native.renderFrame();
               if (globalThis.__pmjsAfterPresent) globalThis.__pmjsAfterPresent();
               native.swapFrame();
+              diagnostics.presented();
               fpsCounter.frame(settings.fpsCounter(), native.runtime.monotonicNow());
               invalidations.flush();
             });

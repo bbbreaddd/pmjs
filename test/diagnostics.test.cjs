@@ -28,7 +28,7 @@ test('CPU logs expose sustained background load without asserting a JIT cause', 
   monitor.sample();
   sample(28800000, 8900000);
   let records = lines.map(line => JSON.parse(line.slice('[pmjs] diagnostic '.length)));
-  const cpu = records.find(row => row.reason === 'cpu-usage');
+  const cpu = records.find(row => row.reason === 'health');
   assert.equal(cpu.totalPercent, 288);
   assert.equal(cpu.mainPercent, 89);
   assert.equal(cpu.backgroundPercent, 199);
@@ -45,7 +45,57 @@ test('CPU logs expose sustained background load without asserting a JIT cause', 
   sample(28800000, null);
   records = lines.map(line => JSON.parse(line.slice('[pmjs] diagnostic '.length)));
   assert.equal(records.filter(row => row.reason === 'background-cpu-pressure').length, 1);
-  assert.equal(records.filter(row => row.reason === 'cpu-usage').at(-1).backgroundPercent, null);
+  clock += 60000;
+  monitor.sample();
+  const latest = JSON.parse(lines.at(-1).slice('[pmjs] diagnostic '.length));
+  assert.equal(latest.reason, 'health');
+  assert.equal('backgroundPercent' in latest, false);
+  assert.equal('mainPercent' in latest, false);
+});
+
+test('health uses actual presentations, backs off during stable play and responds to low rates', () => {
+  let clock = 0;
+  const health = [], heartbeats = [];
+  const monitor = createDiagnostics({ now: () => clock,
+    logger: { info(line) {
+      const record = JSON.parse(line.slice('[pmjs] diagnostic '.length));
+      if (record.reason === 'health') health.push(record);
+    } },
+    onHeartbeat: event => heartbeats.push(event),
+    readCpu: () => ({ totalUs: clock * 1000, mainUs: null }),
+    readMemory: () => ({ rssBytes: 256 * MiB, heapUsedBytes: 70 * MiB, availableBytes: 400 * MiB }) });
+  monitor.sample();
+  monitor.startPlaying(30);
+  function interval(frames) {
+    for (let i = 0; i < frames; i++) monitor.presented();
+    for (let i = 1; i <= 20; i++) monitor.observeFrame(i);
+    clock += 10000;
+    monitor.sample();
+  }
+  for (let i = 0; i < 10; i++) interval(300);
+  assert.deepEqual(health.map(row => row.uptimeMs), [10000, 40000, 100000]);
+  assert.equal(health[0].fps, 30);
+  assert.equal(health[0].renderHz, 30);
+  assert.deepEqual(health[0].sampledFrameMs, { count: 20, mean: 10.5, p95: 19, max: 20 });
+  assert.equal(health[0].rssMiB, 256);
+  assert.equal(health[0].heapUsedMiB, 70);
+  assert.equal(health[0].availableMiB, 400);
+  interval(232);
+  assert.equal(health.at(-1).fps, 23.2);
+  monitor.startPlaying(0);
+  interval(410);
+  assert.equal(health.at(-1).renderHz, 'uncapped');
+  assert.equal(health.at(-1).fps, 41);
+  assert.equal(heartbeats.length, 12);
+  monitor.stage('asset-preparation');
+  clock += 60000;
+  monitor.sample();
+  assert.equal(health.at(-1).stage, 'asset-preparation');
+  assert.equal('fps' in health.at(-1), false);
+  clock += 5000;
+  monitor.startPlaying(60);
+  interval(600);
+  assert.equal(health.at(-1).fps, 60);
 });
 
 test('memory accounting uses MemAvailable and a bounded cgroup (not free-only memory)', () => {

@@ -252,10 +252,11 @@
       var create = prototype.createCharacters, update = prototype.update;
       var model = Game_CharacterBase.prototype.updateReflection;
       var query = Game_Map.prototype.isOnReflection;
-      if (!PMJS.methods.matchesSource(create, '360be50d29482d1126b15bdb08c213765d7caac3dd5572993234b045bb59a841') ||
-          !PMJS.methods.matchesSource(model, '58b6d640f457bba7552a7af7371bddd327142b4089078210f62bb224cb9f2907') ||
-          !PMJS.methods.matchesSource(query, '48b319446b732df6e0a5cca07c43886b64e9bd0b2350cf79822312c4f78344d5')) {
-        PMJS.optimizations.refuse(reflectionId, 'unrecognized reflection composition'); return;
+      var mismatch = PMJS.methods.sourceMismatch('Spriteset_Map.createCharacters', create, '360be50d29482d1126b15bdb08c213765d7caac3dd5572993234b045bb59a841') ||
+        PMJS.methods.sourceMismatch('Game_CharacterBase.updateReflection', model, '58b6d640f457bba7552a7af7371bddd327142b4089078210f62bb224cb9f2907') ||
+        PMJS.methods.sourceMismatch('Game_Map.isOnReflection', query, '48b319446b732df6e0a5cca07c43886b64e9bd0b2350cf79822312c4f78344d5');
+      if (mismatch) {
+        PMJS.optimizations.refuse(reflectionId, 'unrecognized reflection composition', mismatch); return;
       }
       var states = new WeakMap(), creationEligible, reflectionConstructor, reflectionType;
       var requests = new WeakMap();
@@ -559,9 +560,11 @@
     method: 'loadTileset',
     wrap: function(guest) {
       var batch = tilesetBatch && PMJS.optimizations.isEnabled(tilesetBatch.id);
-      if (batch && (!PMJS.maps || typeof PMJS.maps.loadParserTilesets !== 'function' ||
-          !PMJS.methods.matchesSource(guest, tilesetBatch.source))) {
-        PMJS.optimizations.refuse(tilesetBatch.id, 'unrecognized tileset loader');
+      var mismatch = batch && (!PMJS.maps || typeof PMJS.maps.loadParserTilesets !== 'function' ?
+        { missing: 'PMJS.maps.loadParserTilesets' } :
+        PMJS.methods.sourceMismatch('Spriteset_Map.loadTileset', guest, tilesetBatch.source));
+      if (mismatch) {
+        PMJS.optimizations.refuse(tilesetBatch.id, 'unrecognized tileset loader', mismatch);
         batch = false;
       }
       return function() {

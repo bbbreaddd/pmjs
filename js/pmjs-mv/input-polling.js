@@ -32,16 +32,29 @@
     var matches = PMJS.methods.matchesSource;
     var condition = proto.command111;
     var core = globalThis.Yanfly && Yanfly.Core;
-    var delegate = matches(condition, sources.yepCondition) && core && core.Game_Interpreter_command111;
+    var wrappedCondition = matches(condition, sources.yepCondition);
+    var delegate = wrappedCondition && core && core.Game_Interpreter_command111;
     var repeat = proto.command413;
     var names = ['update', 'isRunning', 'updateChild', 'updateWait', 'updateWaitCount',
       'updateWaitMode', 'executeCommand', 'checkFreeze', 'currentCommand', 'skipBranch'];
     var methods = names.map(function(name) { return proto[name]; });
-    if (!methods.every(function(method, index) { return matches(method, sources[names[index]]); }) ||
-        !matches(repeat, sources.command413) || !matches(pressed, sources.isPressed) ||
-        !matches(escapeCompatible, sources.escapeCompatible) || !matches(sceneChanging, sources.sceneChanging) ||
-        !(matches(condition, sources.stockCondition) || matches(delegate, sources.stockCondition))) {
-      PMJS.optimizations.refuse(id, 'unrecognized input polling methods');
+    var check = PMJS.methods.sourceMismatch;
+    var mismatch;
+    for (var i = 0; i < names.length && !mismatch; i++) {
+      mismatch = check('Game_Interpreter.' + names[i], methods[i], sources[names[i]]);
+    }
+    mismatch = mismatch || check('Game_Interpreter.command413', repeat, sources.command413) ||
+      check('Input.isPressed', pressed, sources.isPressed) ||
+      check('Input._isEscapeCompatible', escapeCompatible, sources.escapeCompatible) ||
+      check('SceneManager.isSceneChanging', sceneChanging, sources.sceneChanging);
+    if (!mismatch) {
+      mismatch = check('Game_Interpreter.command111', condition, sources.stockCondition);
+      if (mismatch && wrappedCondition) {
+        mismatch = check('Yanfly.Core.Game_Interpreter_command111', delegate, sources.stockCondition);
+      }
+    }
+    if (mismatch) {
+      PMJS.optimizations.refuse(id, 'unrecognized input polling methods', mismatch);
       return;
     }
 

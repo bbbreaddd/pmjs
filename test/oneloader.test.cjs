@@ -153,9 +153,11 @@ test('mod qualification pins hooks and loader code while normalizing randomized 
     f.scope.readGameBytes = name => f.native.fs.readBytes(name);
     f.scope.resolveGameFile = name => f.native.runtime.gameFiles.resolve(name) || name;
     f.scope.$plugins = [];
-    Object.assign(f.scope, { randomPlugin, hookBody });
+    const logs = [];
+    Object.assign(f.scope, { randomPlugin, hookBody, console: { log: line => logs.push(line) } });
     if (dependency) f.write('modloader/dependency.js', dependency);
     await f.start();
+    assert.ok(logs.includes('[pmjs] OneLoader knownMods=1 ids=["helper"]'));
     if (data) {
       f.write('data/CommonEvents.json', data);
       f.scope.$modLoader.knownMods.get('helper').files = [{injectionPoint:target}];

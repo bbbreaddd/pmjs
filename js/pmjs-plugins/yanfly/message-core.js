@@ -17,11 +17,15 @@
       var measure = windowProto && windowProto.textWidthExCheck;
       // Reviewed YEP_MessageCore 1.19 measurement path.
       var expectedBody = ['804a24c50bf504ffbd22f3ace97615df230de185b62142f81724943769ced5e5', 'e3261a21d77d5bc56ec8f2f6c72ba7a7a6323aadd57cb025904111bb4aa7dda5'];
-      if (!PMJS.methods.matchesSource(measure, expectedBody) ||
-          typeof outline !== 'function' || typeof body !== 'function' ||
-          bitmapProto._drawTextOutline !== outline ||
-          bitmapProto._drawTextBody !== body) {
-        PMJS.optimizations.refuse(id, 'unrecognized YEP measurement or Bitmap drawing methods');
+      var mismatch = PMJS.methods.sourceMismatch('Window_Base.textWidthExCheck', measure, expectedBody);
+      if (!mismatch) {
+        if (typeof outline !== 'function') mismatch = { missing: 'Bitmap._drawTextOutline' };
+        else if (typeof body !== 'function') mismatch = { missing: 'Bitmap._drawTextBody' };
+        else if (bitmapProto._drawTextOutline !== outline) mismatch = { replaced: 'Bitmap._drawTextOutline' };
+        else if (bitmapProto._drawTextBody !== body) mismatch = { replaced: 'Bitmap._drawTextBody' };
+      }
+      if (mismatch) {
+        PMJS.optimizations.refuse(id, 'unrecognized YEP measurement or Bitmap drawing methods', mismatch);
         return;
       }
 

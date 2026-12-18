@@ -96,6 +96,11 @@
         started = true;
         try {
           await synchronize();
+          if (globalThis.$modLoader && $modLoader.knownMods) try {
+            var ids = Array.from($modLoader.knownMods.keys()).sort();
+            console.log('[pmjs] OneLoader knownMods=' + ids.length + ' ids=' +
+              JSON.stringify(ids.slice(0, 64).map(function(id) { return String(id).slice(0, 96); })));
+          } catch (_) {}
           pmjsMvLoadPluginManifest();
           NativeHost.runtime.loadScript('modloader/patchplugins.js');
           await pluginInjection;

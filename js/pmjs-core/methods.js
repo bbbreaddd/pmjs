@@ -151,6 +151,20 @@
       return matchesReviewedSource(record.source, expected, true, record);
     },
 
+    sourceMismatch: function(method, fn, expected, replacement) {
+      if (typeof fn === 'function' && replacement && fn === replacement.method) fn = replacement.original;
+      if (PMJS.methods.matchesSource(fn, expected)) return null;
+      var detail = { method: method, issue: typeof fn === 'function' ? 'source mismatch' : 'missing function' };
+      if (PMJS.optimizations && PMJS.optimizations.verbose) {
+        var record = typeof fn === 'function' && reviewedSources.get(fn);
+        if (record && record.digest) detail.actual = record.digest;
+        detail.expected = (Array.isArray(expected) ? expected : [expected]).map(function(value) {
+          return typeof value === 'string' && /^[0-9a-f]{64}$/.test(value) ? value : fingerprint(value);
+        }).filter(Boolean);
+      }
+      return detail;
+    },
+
     matchesText: function(source, expected) {
       return matchesReviewedSource(source, expected, false);
     },
@@ -162,19 +176,21 @@
       function activate() {
         if (!PMJS.optimizations.isEnabled(def.id)) return;
         var target = def.getTarget();
-        if (!PMJS.methods.matchesSource(original, def.recognized) || target[def.method] !== original) {
-          PMJS.optimizations.refuse(def.id, def.refusalReason);
+        var mismatch = PMJS.methods.sourceMismatch(def.method, original, def.recognized);
+        if (mismatch || target[def.method] !== original) {
+          PMJS.optimizations.refuse(def.id, def.refusalReason, mismatch ||
+            { method: def.method, issue: 'replaced after capture' });
           return;
         }
         // Optional installation preserves non-throwing rejection of a locked method.
         try {
           if (!assign(target, def.method, def.replace(original), false)) {
-            PMJS.optimizations.refuse(def.id, 'method installation rejected');
+            PMJS.optimizations.refuse(def.id, 'method installation rejected', { method: def.method });
             return;
           }
           PMJS.optimizations.markInstalled(def.id);
         } catch (error) {
-          PMJS.optimizations.refuse(def.id, 'method installation failed');
+          PMJS.optimizations.refuse(def.id, 'method installation failed', { method: def.method });
           throw error;
         }
       }

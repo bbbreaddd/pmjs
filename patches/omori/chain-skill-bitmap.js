@@ -8,16 +8,20 @@
     install: function() {
       if (!PMJS.optimizations.isEnabled(id)) return;
       var identity = PMJS.omori.sourceIdentity();
-      if (!identity.reviewed || identity.mods && !identity.mods.valid || typeof Window_ChainSkillList !== 'function') {
-        PMJS.optimizations.refuse(id, 'unreviewed chain skill composition'); return;
+      var unavailable = !identity.reviewed ? 'unreviewed plugin graph' :
+        identity.mods && !identity.mods.valid ? 'invalidated mod sources' :
+        typeof Window_ChainSkillList !== 'function' ? 'missing Window_ChainSkillList' : null;
+      if (unavailable) {
+        PMJS.optimizations.refuse(id, 'unreviewed chain skill composition', unavailable); return;
       }
       var window = Window_ChainSkillList.prototype, log = Window_BattleLog.prototype;
       var refresh = window.refresh, updateTransform = window.updateTransform;
       var show = log.showChainSkillList, input = log.updateChainkSkillInput;
-      if (!PMJS.methods.matchesSource(refresh, '1cf81058910beb4ed2166ea02080920451be738fcc34cff34669a8f6ee96d23f') ||
-          !PMJS.methods.matchesSource(show, '6696eb23190bdf660944024f17f1f3a6a949e167ccce2f53c71ffdf5e4af6131') ||
-          !PMJS.methods.matchesSource(input, 'a4779c86b3915efd9efd4e39178a7ad02e1efd587001b4479ab67a96b27353d6')) {
-        PMJS.optimizations.refuse(id, 'unrecognized chain skill refresh'); return;
+      var mismatch = PMJS.methods.sourceMismatch('Window_ChainSkillList.refresh', refresh, '1cf81058910beb4ed2166ea02080920451be738fcc34cff34669a8f6ee96d23f') ||
+        PMJS.methods.sourceMismatch('Window_BattleLog.showChainSkillList', show, '6696eb23190bdf660944024f17f1f3a6a949e167ccce2f53c71ffdf5e4af6131') ||
+        PMJS.methods.sourceMismatch('Window_BattleLog.updateChainkSkillInput', input, 'a4779c86b3915efd9efd4e39178a7ad02e1efd587001b4479ab67a96b27353d6');
+      if (mismatch) {
+        PMJS.optimizations.refuse(id, 'unrecognized chain skill refresh', mismatch); return;
       }
 
       var pending = new WeakSet(), deferring;

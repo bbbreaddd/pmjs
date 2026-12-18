@@ -16,7 +16,7 @@
     install: function() {
       if (!PMJS.mv.pathfinding) return;
       if (!PMJS.methods.matchesSource(lookupGetter, 'f1718c19187248760785acf84bfc48345223cc2d7ebdb02c1707ed7f6577ca08')) {
-        PMJS.optimizations.refuse(id, 'unrecognized property lookup'); return;
+        PMJS.optimizations.refuse(id, 'unrecognized property lookup', 'Object.__lookupGetter__'); return;
       }
       var methods = [
         [Game_CharacterBase.prototype, 'isThrough', '4ec225207f2b96c07625fce51727824234e2d059c1fd31c7401f43a851e45af5'],
@@ -96,11 +96,12 @@
       });
       var eventPosition = Game_CharacterBase.prototype.pos, eventCollision = Game_Event.prototype.isCollidedWithCharacters;
       var positionGetters = ['x', 'y'].map(function(name) { return (descriptor(Game_CharacterBase.prototype, name) || {}).get; });
-      if (!PMJS.methods.matchesSource(getters[0], 'e687609b1430802d1ccfad336b7fdfb9c13a5a0747799b335420b2b4b4534beb') ||
-          !PMJS.methods.matchesSource(getters[1], 'cd9c0d777cfc22b9405f01ae0b87db05fc8bc5d215aa81e858f0cba04439ef27') ||
-          !PMJS.methods.matchesSource(positionGetters[0], 'd1a06e1e325456ed37c44c69edf36e91d5ebda0d2cb75a40b705e6f0902911d3') ||
-          !PMJS.methods.matchesSource(positionGetters[1], '33f22310bb5dd92f04a568e0177b8f961a0db09a04472035da4d9c66c7ce4748')) {
-        PMJS.optimizations.refuse(id, 'unrecognized search data getters'); return;
+      var mismatch = PMJS.methods.sourceMismatch('Game_Map.tiledData', getters[0], 'e687609b1430802d1ccfad336b7fdfb9c13a5a0747799b335420b2b4b4534beb') ||
+        PMJS.methods.sourceMismatch('Game_Map.currentMapLevel', getters[1], 'cd9c0d777cfc22b9405f01ae0b87db05fc8bc5d215aa81e858f0cba04439ef27') ||
+        PMJS.methods.sourceMismatch('Game_CharacterBase.x', positionGetters[0], 'd1a06e1e325456ed37c44c69edf36e91d5ebda0d2cb75a40b705e6f0902911d3') ||
+        PMJS.methods.sourceMismatch('Game_CharacterBase.y', positionGetters[1], '33f22310bb5dd92f04a568e0177b8f961a0db09a04472035da4d9c66c7ce4748');
+      if (mismatch) {
+        PMJS.optimizations.refuse(id, 'unrecognized search data getters', mismatch); return;
       }
       var unsafe = {};
       var admittedEvents = new WeakSet(), terrainRecords = new WeakMap();

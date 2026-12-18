@@ -9,13 +9,12 @@
     var Constructor = PIXI.tilemap && PIXI.tilemap.RectTileLayer;
     var prototype = Constructor && Constructor.prototype;
     var retained = PMJS.yedRetainedTiles;
-    if (!prototype || !retained || !PMJS.methods.matchesSource(prototype.addRect,
-        '2e5c59a3b525c587fe540426e9440684f8d364f56be4064549958e4825196c99') ||
-        !PMJS.methods.matchesSource(prototype.clear,
-        '1860d063bad8a58e030acf6a8915935e4ad02cade3ed624f057a1553be3ee614') ||
-        !PMJS.methods.matchesSource(retained.flushAnimation,
-        'dc59a01520e2211a3b0368eb331beed16c155524927a23e060ab4e374969914a')) {
-      PMJS.optimizations.refuse(id, 'unrecognized tile writers');
+    var mismatch = !prototype && { missing: 'PIXI.tilemap.RectTileLayer' } || !retained && { missing: 'yedRetainedTiles' } ||
+      PMJS.methods.sourceMismatch('RectTileLayer.addRect', prototype.addRect, '2e5c59a3b525c587fe540426e9440684f8d364f56be4064549958e4825196c99') ||
+      PMJS.methods.sourceMismatch('RectTileLayer.clear', prototype.clear, '1860d063bad8a58e030acf6a8915935e4ad02cade3ed624f057a1553be3ee614') ||
+      PMJS.methods.sourceMismatch('yedRetainedTiles.flushAnimation', retained.flushAnimation, 'dc59a01520e2211a3b0368eb331beed16c155524927a23e060ab4e374969914a');
+    if (mismatch) {
+      PMJS.optimizations.refuse(id, 'unrecognized tile writers', mismatch);
       return;
     }
     var digest, modSources;

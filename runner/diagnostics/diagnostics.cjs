@@ -302,6 +302,47 @@ function createDiagnostics({ logger = console, getNative = () => null,
   let lastMemory = null, lastMemoryAt = -Infinity, lastContext = {}, lastLocation = null;
   let lastCompletedFrameAt = -Infinity;
   const memoryHistory = [];
+  let renderHz, frameStart, presentations = 0, lastHealthAt = -Infinity;
+  let locationSince = now();
+  const frameSamples = [];
+  function startPlaying(hz) {
+    stage = 'playing';
+    renderHz = hz;
+    frameStart = now();
+    presentations = 0;
+    frameSamples.length = 0;
+    lastHealthAt = -Infinity;
+  }
+  function reportHealth(timestamp, memory, cpu) {
+    const elapsed = stage === 'playing' ? timestamp - frameStart : 0;
+    const fps = elapsed > 0 ? presentations * 1000 / elapsed : undefined;
+    const belowTarget = renderHz > 0 && fps < renderHz * 0.9;
+    const pressure = Number.isFinite(memory.availableBytes) && memory.availableBytes < MEMORY_PRESSURE_BYTES;
+    const stable = timestamp - locationSince >= 60000;
+    const interval = belowTarget || pressure ? 10000 : stable ? 60000 : 30000;
+    if (timestamp - lastHealthAt >= interval && (fps === undefined || elapsed >= 1000)) {
+      const mib = bytes => Number.isFinite(bytes) ? Math.round(bytes / MiB) : undefined;
+      const health = { ...cpu, rssMiB: mib(memory.rssBytes), heapUsedMiB: mib(memory.heapUsedBytes),
+        availableMiB: mib(memory.availableBytes) };
+      if (fps !== undefined) {
+        health.fps = Math.round(fps * 10) / 10;
+        health.renderHz = renderHz || 'uncapped';
+        health.frameIntervalMs = Math.round(elapsed);
+        if (frameSamples.length) {
+          frameSamples.sort((a, b) => a - b);
+          const n = frameSamples.length;
+          const round = ms => Math.round(ms * 10) / 10;
+          health.sampledFrameMs = { count: n, mean: round(frameSamples.reduce((a, b) => a + b, 0) / n),
+            p95: round(frameSamples[Math.ceil(n * 0.95) - 1]), max: round(frameSamples[n - 1]) };
+        }
+      }
+      emit('health', health, null, 'info');
+      lastHealthAt = timestamp;
+    }
+    if (stage === 'playing') frameStart = timestamp;
+    presentations = 0;
+    frameSamples.length = 0;
+  }
   let lastLocationCheckAt = -Infinity, lastHeartbeatAt = now();
   let previousCpu = null, backgroundBusyMs = 0, lastCpuWarningAt = -Infinity;
   // Resource enumeration and renderer/audio summaries are reserved for rare
@@ -356,7 +397,7 @@ function createDiagnostics({ logger = console, getNative = () => null,
       const context = gameContext(getGlobals());
       lastContext = context;
       const message = { reason, stage, uptimeMs: Math.round(now() - windowOrigin),
-        context: reason === 'game-location' || reason === 'map-transition' ||
+        context: reason === 'health' || reason === 'game-location' || reason === 'map-transition' ||
           reason === 'scene-transition' ? compactLocation(context) : context, ...details };
       if (memory) {
         message.memory = memory;
@@ -398,6 +439,7 @@ function createDiagnostics({ logger = console, getNative = () => null,
     const next = compactLocation(context);
     if (!next || (next.mapId == null && next.scene == null)) return;
     if (!lastLocation) {
+      locationSince = timestamp;
       lastLocation = next;
       emit('game-location', { to: next }, null, 'info');
       return;
@@ -405,6 +447,8 @@ function createDiagnostics({ logger = console, getNative = () => null,
     const mapChanged = next.mapId != null && next.mapId !== lastLocation.mapId;
     const sceneChanged = next.scene != null && next.scene !== lastLocation.scene;
     if (mapChanged || sceneChanged) {
+      locationSince = timestamp;
+      lastHealthAt = -Infinity;
       emit(mapChanged ? 'map-transition' : 'scene-transition',
         { from: lastLocation, to: next }, null, 'info');
     }
@@ -434,6 +478,7 @@ function createDiagnostics({ logger = console, getNative = () => null,
       if (memoryHistory.length > 8) memoryHistory.shift();
       sampleLocation(lastContext, timestamp);
       const cpu = readCpu();
+      const details = {};
       if (previousCpu && timestamp - previousCpu.at >= 1000) {
         const elapsedMs = timestamp - previousCpu.at;
         const totalDelta = cpu.totalUs - previousCpu.totalUs;
@@ -443,11 +488,12 @@ function createDiagnostics({ logger = console, getNative = () => null,
           const totalPercent = totalDelta / (elapsedMs * 10);
           const mainPercent = mainDelta !== null && mainDelta >= 0 ? mainDelta / (elapsedMs * 10) : null;
           const backgroundPercent = mainPercent !== null ? Math.max(0, totalPercent - mainPercent) : null;
-          const details = { intervalMs: Math.round(elapsedMs),
-            totalPercent: Math.round(totalPercent),
-            mainPercent: mainPercent === null ? null : Math.round(mainPercent),
-            backgroundPercent: backgroundPercent === null ? null : Math.round(backgroundPercent) };
-          emit('cpu-usage', details, null, 'info');
+          details.intervalMs = Math.round(elapsedMs);
+          details.totalPercent = Math.round(totalPercent);
+          if (mainPercent !== null) {
+            details.mainPercent = Math.round(mainPercent);
+            details.backgroundPercent = Math.round(backgroundPercent);
+          }
           backgroundBusyMs = backgroundPercent >= 100 ? backgroundBusyMs + elapsedMs : 0;
           if (backgroundBusyMs >= 20000 && timestamp - lastCpuWarningAt >= 60000) {
             lastCpuWarningAt = timestamp;
@@ -456,6 +502,7 @@ function createDiagnostics({ logger = console, getNative = () => null,
           }
         } else backgroundBusyMs = 0;
       }
+      if (previousCpu) reportHealth(timestamp, memory, details);
       previousCpu = { ...cpu, at: timestamp };
       if (timestamp - windowStart >= slowRepeatMs) {
         if (slowCount > 0) {
@@ -501,6 +548,7 @@ function createDiagnostics({ logger = console, getNative = () => null,
     if (!Number.isFinite(frameMs) || frameMs < 0) return;
     const t = sampledAtMs === undefined ? now() : sampledAtMs;
     lastCompletedFrameAt = t;
+    if (frameSamples.length < 2048) frameSamples.push(frameMs);
     count++;
     sum += frameMs;
     if (frameMs >= slowFrameMs) { slowCount++; maxSlowFrame = Math.max(maxSlowFrame, frameMs); }
@@ -510,6 +558,8 @@ function createDiagnostics({ logger = console, getNative = () => null,
       if (typeof handle.unref === 'function') handle.unref(); },
     stop() { if (handle) { timers.clearInterval(handle); handle = null; } },
     stage(value) { stage = String(value); },
+    startPlaying,
+    presented() { presentations++; },
     observeFrame,
     supervisorMemorySnapshot,
     report(reason, error) {

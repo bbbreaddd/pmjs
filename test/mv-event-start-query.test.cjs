@@ -25,6 +25,7 @@ function fixture(recognized = true, beforeBoot = '') {
     var map = new Game_Map();
     map._events = [, new Game_Event(false), null, new Game_Event(true)];
   `, context);
+  require('./helpers/runtime-context.cjs').loadMethodsWithOverrides(context);
   vm.runInContext(source, context);
   vm.runInContext(beforeBoot, context);
   install();

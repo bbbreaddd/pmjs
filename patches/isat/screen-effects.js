@@ -11,7 +11,7 @@
       if (!PMJS.optimizations.isEnabled(id)) return;
       var qualification = PMJS.isatSourceQualification;
       if (!qualification || qualification.verified !== true) {
-        PMJS.optimizations.refuse(id, 'unqualified ISAT sources');
+        PMJS.optimizations.refuse(id, 'unqualified ISAT sources', qualification && qualification.reason);
         return;
       }
       var prototype = globalThis.Spriteset_Base && Spriteset_Base.prototype;
@@ -21,10 +21,13 @@
       var fields = ['_ase_blur_filter', '_ase_zblur_filter', '_ase_glow_filter',
         '_ase_wave_filter', '_ase_dist_filter'];
       var hash = PMJS.isatMethodHash;
-      if (!hash || hash(create) !== '9fe339a77b586665ba978b1148582cd9fef5c77e0a3e22769a6f7ff38e42dfcc' ||
-          hash(controller) !== 'fd2eab7e3329c22ac2b61c7af7afffccadb3600bd8d72a7c461ce40ba36eb37c' ||
-          hash(update) !== '4d0d4af66fd4dde0e62c43325992e423015ca6c64dcf08c37d9638048c3b53db') {
-        PMJS.optimizations.refuse(id, 'unrecognized screen-effect filter lifecycle');
+      var mismatch;
+      if (!hash) mismatch = 'missing isatMethodHash';
+      else if (hash(create) !== '9fe339a77b586665ba978b1148582cd9fef5c77e0a3e22769a6f7ff38e42dfcc') mismatch = 'Spriteset_Base.createScreenEffectFilters';
+      else if (hash(controller) !== 'fd2eab7e3329c22ac2b61c7af7afffccadb3600bd8d72a7c461ce40ba36eb37c') mismatch = 'Spriteset_Base.updateScreenEffects';
+      else if (hash(update) !== '4d0d4af66fd4dde0e62c43325992e423015ca6c64dcf08c37d9638048c3b53db') mismatch = 'Spriteset_Base.update';
+      if (mismatch) {
+        PMJS.optimizations.refuse(id, 'unrecognized screen-effect filter lifecycle', mismatch);
         return;
       }
       function eligible(spriteset) {

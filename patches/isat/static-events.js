@@ -11,13 +11,18 @@
       if (!PMJS.optimizations.isEnabled(id)) return;
       var qualification = PMJS.isatSourceQualification;
       if (!qualification || qualification.verified !== true) {
-        PMJS.optimizations.refuse(id, 'unqualified ISAT sources');
+        PMJS.optimizations.refuse(id, 'unqualified ISAT sources', qualification && qualification.reason);
         return;
       }
-      if (typeof Game_CharacterBase !== 'function' || typeof Game_Character !== 'function' ||
-          typeof Game_Event !== 'function' || typeof Game_Map !== 'function' ||
-          !globalThis.Galv || !Galv.CA || !globalThis.Yanfly || !Yanfly.ECP) {
-        PMJS.optimizations.refuse(id, 'missing event update lifecycle');
+      var missing;
+      if (typeof Game_CharacterBase !== 'function') missing = 'Game_CharacterBase';
+      else if (typeof Game_Character !== 'function') missing = 'Game_Character';
+      else if (typeof Game_Event !== 'function') missing = 'Game_Event';
+      else if (typeof Game_Map !== 'function') missing = 'Game_Map';
+      else if (!globalThis.Galv || !Galv.CA) missing = 'Galv.CA';
+      else if (!globalThis.Yanfly || !Yanfly.ECP) missing = 'Yanfly.ECP';
+      if (missing) {
+        PMJS.optimizations.refuse(id, 'missing event update lifecycle', missing);
         return;
       }
       // The settled path replaces this particular MV and enabled-plugin composition.
@@ -74,9 +79,12 @@
       var mapUpdate = Game_Map.prototype.updateEvents;
       var inheritedUpdate = Galv.CA.Game_Character_update;
       var originalEvent = Yanfly.ECP.Game_Event_update;
-      if (inheritedUpdate !== base.update || !PMJS.methods.matchesSource(originalEvent,
-          ['7d33fee1f625b00d52d89dc8c0bfbaa878ac997e10243572b0abb1a60fc5b629', '7670bb37a4c9ff075102e942a4bf646bb185ba99f772d3482b57659a50179933'])) {
-        PMJS.optimizations.refuse(id, 'unrecognized event update predecessors');
+      var mismatch;
+      if (inheritedUpdate !== base.update) mismatch = 'Galv.CA.Game_Character_update';
+      else if (!PMJS.methods.matchesSource(originalEvent,
+          ['7d33fee1f625b00d52d89dc8c0bfbaa878ac997e10243572b0abb1a60fc5b629', '7670bb37a4c9ff075102e942a4bf646bb185ba99f772d3482b57659a50179933'])) mismatch = 'Yanfly.ECP.Game_Event_update';
+      if (mismatch) {
+        PMJS.optimizations.refuse(id, 'unrecognized event update predecessors', mismatch);
         return;
       }
       watched.push([Galv.CA, 'Game_Character_update', inheritedUpdate],

@@ -12,10 +12,11 @@ function fixture(qualified=true){
     _getArrowBit(value){let bits=0;for(const name of value.split('&'))bits^={left:1,up:2,right:4,down:8}[name.trim().toLowerCase()]||0;return bits;}
     _initializeMapLevel(id){if(this._collisionMap[id])return;this._collisionMap[id]=Array(6).fill(0);this._arrowCollisionMap[id]=Array(6).fill(15);}
   }
+  let refusal;
   const c=loadPmjsRuntime({Game_Map:Map,PMJS:{plugins:{},omori:{modSourceIdentity:()=>mods,sourceIdentity(){throw Error('unrelated plugin');}},
-    optimizations:{register(){},isEnabled:()=>true,refuse(){}},phases:{on(_p,_id,fn){fn();}}}},['js/pmjs-core/methods.js']);
-  c.PMJS.methods.matchesSource=()=>qualified;
-  runModule(c,'patches/omori/tiled-collision.js');return {c,map:new Map(),mods,tile};
+    optimizations:{register(){},isEnabled:()=>true,refuse(_id,_reason,detail){refusal=detail;}},phases:{on(_p,_id,fn){fn();}}}},['js/pmjs-core/methods.js']);
+  c.PMJS.methods.matchesSource=fn=>qualified || fn!==Map.prototype._setupCollisionArrow;
+  runModule(c,'patches/omori/tiled-collision.js');return {c,map:new Map(),mods,tile,refusal};
 }
 function layer(collision,data,extra={}){return {data,properties:{collision,...extra}};}
 test('collision construction preserves quadrant offsets, levels, tile properties and arrow XOR overlap',()=>{
@@ -37,7 +38,9 @@ test('half-tile maps, replaced helpers, unknown geometry and source invalidation
   for(const edit of [f=>{f.map.half=true;},f=>{f.map._getTileProperties=()=>({});},f=>{f.map.width=()=>4;},f=>{f.mods.valid=false;},f=>{f.map.tiledData.layers=[layer('full',{})];}]){
     const f=fixture();edit(f);f.map._setupCollision();assert.equal(f.map.fallbacks,1);
   }
-  const f=fixture(false);f.map._setupCollision();assert.equal(f.map.fallbacks,1);
+  const f=fixture(false);
+  assert.equal(f.refusal.method,'Game_Map._setupCollisionArrow');
+  f.map._setupCollision();assert.equal(f.map.fallbacks,1);
 });
 
 

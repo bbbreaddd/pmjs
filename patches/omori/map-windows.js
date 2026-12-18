@@ -15,18 +15,24 @@
       isInputWindowActive:['560a0ae0dba07c5c2fad44db45c0debe35b7ebf0a68ebe8e7f5e0e8c82fec931',
         '3db72aded115009050e6c21f927178f651475057b9b37925d9bf331e45815d74']
     };
-    if (!Object.keys(hashes).every(function(key){return PMJS.methods.matchesSource(p[key],hashes[key]);}) ||
-        !globalThis.Olivia || !Olivia.SkipCutscene || !globalThis._TDS_ || !_TDS_.OmoriBASE ||
-        !PMJS.methods.matchesSource(_TDS_.OmoriBASE.Scene_Map_createMessageWindow,
-          'fe10ecdd9e45cbb3af38f8f90ec8d4599f4ced5e68543be0afed411f7ee5c7ec')) {
-      PMJS.optimizations.refuse(id,'unrecognized map window composition');return;
+    for (var key of Object.keys(hashes)) {
+      var mismatch = PMJS.methods.sourceMismatch('Scene_Map.' + key, p[key], hashes[key]);
+      if (mismatch) break;
+    }
+    mismatch = mismatch || (!globalThis.Olivia || !Olivia.SkipCutscene) && { missing: 'Olivia.SkipCutscene' } ||
+      (!globalThis._TDS_ || !_TDS_.OmoriBASE) && { missing: '_TDS_.OmoriBASE' } ||
+      PMJS.methods.sourceMismatch('_TDS_.OmoriBASE.Scene_Map_createMessageWindow',
+        _TDS_.OmoriBASE.Scene_Map_createMessageWindow, 'fe10ecdd9e45cbb3af38f8f90ec8d4599f4ced5e68543be0afed411f7ee5c7ec');
+    if (mismatch) {
+      PMJS.optimizations.refuse(id, 'unrecognized map window composition', mismatch);
+      return;
     }
     var sources;
     try {
       var identity=PMJS.omori.sourceIdentity();
       sources=identity.mods;
       if(!identity.reviewed) {
-        PMJS.optimizations.refuse(id,'map window writer sources changed');return;
+        PMJS.optimizations.refuse(id,'map window writer sources changed', { pluginGraph: identity.digest });return;
       }
     } catch(error){PMJS.optimizations.refuse(id,'map window writer sources unavailable');return;}
     var original={};Object.keys(hashes).forEach(function(key){original[key]=p[key];});

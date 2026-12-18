@@ -61,13 +61,13 @@ if (typeof PMJS !== 'undefined' && PMJS.optimizations &&
   });
   if (PMJS.phases && typeof PMJS.phases.on === 'function') {
     PMJS.phases.on('afterGuestPlugins', 'pmjs.mv.native-sprite-tint-proof', function() {
-      var changed = PMJS.methods.dump().some(function(record) {
+      var changed = PMJS.methods.dump().find(function(record) {
         return (record.key === 'Sprite._refresh' ||
           record.key === 'Sprite._executeTint' ||
           record.key === 'Sprite._needsTint') && record.mutations.length > 0;
       });
       if (changed) PMJS.optimizations.refuse('sprite.native-tint',
-        'guest changed Sprite tint methods');
+        'guest changed Sprite tint methods', { method: changed.key, mutations: changed.mutations });
     });
   }
 }

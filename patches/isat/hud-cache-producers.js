@@ -11,7 +11,7 @@
       if (!PMJS.optimizations.isEnabled(id)) return;
       var qualification = PMJS.isatSourceQualification;
       if (!qualification || qualification.verified !== true) {
-        PMJS.optimizations.refuse(id, 'unqualified HUD cache producers');
+        PMJS.optimizations.refuse(id, 'unqualified HUD cache producers', qualification && qualification.reason);
         return;
       }
       var crypto = __pmjsBuiltinRequire('crypto');
@@ -27,6 +27,7 @@
       var battleReady = typeof Scene_Battle === 'function' && typeof battleProducer === 'function' &&
         PMJS.isatMethodHash(battleProducer) ===
           'd47f7cbb9ced6396a05994c37693ecf2dc54b756d88ef892ea1175d45ce8e9eb';
+      var battleMethodReady = battleReady;
       if (battleReady) {
         try {
           battleReady = hash(NativeHost.fs.readText('data/BattleHUD.json')) ===
@@ -34,7 +35,10 @@
         } catch (_) { battleReady = false; }
       }
       if (!mapReady && !battleReady) {
-        PMJS.optimizations.refuse(id, 'unrecognized MapHUD cache producer');
+        PMJS.optimizations.refuse(id, 'unrecognized MapHUD cache producer', {
+          map: qualification.dormontDataVerified === true ? 'MapHUD.updateVisibility' : 'unverified map data',
+          battle: battleMethodReady ? 'BattleHUD.json' : !battleScene ? 'missing Scene_Battle' : 'BattleHUD.updateVisibility'
+        });
         return;
       }
       var policies = new WeakMap(), states = new WeakMap(), configureCalls = 0;

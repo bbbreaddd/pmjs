@@ -19,10 +19,13 @@
       _initializeMapLevel:'fa93204772ea3889dbb30e9884be2fa27b46e86e7fe55505bd60b13748a17e0d',
       isHalfTile:'d70c76e7841074447fc5ccd4295d0e2a5fb2a71d8a7bdb1860b15ab93fe5ac0b'
     };
-    if(!Object.keys(hashes).every(function(key){
-          return PMJS.methods.matchesSource(p[key],hashes[key],key==='isHalfTile' && PMJS.plugins.yedHalfTile);
-        })){
-      PMJS.optimizations.refuse(id,'unrecognized collision construction');return;
+    for (var key of Object.keys(hashes)) {
+      var mismatch = PMJS.methods.sourceMismatch('Game_Map.' + key, p[key], hashes[key],
+        key === 'isHalfTile' && PMJS.plugins.yedHalfTile);
+      if (mismatch) {
+        PMJS.optimizations.refuse(id, 'unrecognized collision construction', mismatch);
+        return;
+      }
     }
     var original=p._setupCollision,methods={};
     Object.keys(hashes).forEach(function(key){if(key!=='_setupCollision')methods[key]=p[key];});

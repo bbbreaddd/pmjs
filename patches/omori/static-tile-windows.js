@@ -6,9 +6,16 @@
   PMJS.phases.on('afterGuestPlugins',id,function(){
     if(!PMJS.optimizations.isEnabled(id))return;
     var api=PMJS.yedRetainedTiles,render=NativeHost.render,revision=PMJS.pixi4 && PMJS.pixi4.tilePointRevision;
-    if(!api || !revision || !revision.supports || !render.createTileSource || !render.createTileWindow ||
-        !render.retainTileLayer || typeof FinalizationRegistry!=='function'){
-      PMJS.optimizations.refuse(id,'static tile source services unavailable');return;
+    var missing;
+    if (!api) missing = 'yedRetainedTiles';
+    else if (!revision) missing = 'pixi4.tilePointRevision';
+    else if (!revision.supports) missing = 'tilePointRevision.supports';
+    else if (!render.createTileSource) missing = 'render.createTileSource';
+    else if (!render.createTileWindow) missing = 'render.createTileWindow';
+    else if (!render.retainTileLayer) missing = 'render.retainTileLayer';
+    else if (typeof FinalizationRegistry!=='function') missing = 'FinalizationRegistry';
+    if (missing) {
+      PMJS.optimizations.refuse(id,'static tile source services unavailable', { missing: missing });return;
     }
     var crypto=__pmjsBuiltinRequire('node:crypto'),Buffer=__pmjsBuiltinRequire('node:buffer').Buffer;
     var plans=new WeakMap(),windows=new WeakMap(),cache=new Map(),cacheBytes=0,cacheLimit=8*1024*1024;

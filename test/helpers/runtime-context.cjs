@@ -33,4 +33,10 @@ function loadPmjsRuntime(extra = {}, modules = [
   return context;
 }
 
-module.exports = { loadPmjsRuntime, runModule };
+function loadMethodsWithOverrides(context) {
+  const overrides = context.PMJS.methods;
+  runModule(context, 'js/pmjs-core/methods.js');
+  Object.assign(context.PMJS.methods, overrides);
+}
+
+module.exports = { loadPmjsRuntime, runModule, loadMethodsWithOverrides };

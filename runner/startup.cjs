@@ -24,7 +24,7 @@ async function runSession(input, diagnostics, setNative) {
   const options = validate(input);
   diagnostics.stage('startup');
   console.log(`[pmjs] startup event=start started_at=${new Date().toISOString()} ` +
-    `preparation=${options.assetPreparation.enabled ? 'on' : 'off'} maps=${options.assetPreparation.maps ? 'on' : 'off'}`);
+    `title=${JSON.stringify(options.title)} preparation=${options.assetPreparation.enabled ? 'on' : 'off'} maps=${options.assetPreparation.maps ? 'on' : 'off'}`);
   const hostProcess = process;
   // Load host addons before the bootstrap installs the guest process and require.
   const greenworks = options.greenworksModule ? require(options.greenworksModule) : null;
@@ -91,7 +91,7 @@ async function runSession(input, diagnostics, setNative) {
           await memoryReclaimer.atBoundary('startup');
         } finally {
           preparationLifecycle.refreshing = false;
-          diagnostics.stage('playing');
+          diagnostics.startPlaying(timing.renderHz);
         }
       })();
     } else {

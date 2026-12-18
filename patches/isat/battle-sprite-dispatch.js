@@ -11,7 +11,7 @@
       if (!PMJS.optimizations.isEnabled(id)) return;
       var qualification = PMJS.isatSourceQualification;
       if (!qualification || qualification.verified !== true) {
-        PMJS.optimizations.refuse(id, 'unqualified battle sources');
+        PMJS.optimizations.refuse(id, 'unqualified battle sources', qualification && qualification.reason);
         return;
       }
       var policies = new WeakMap();

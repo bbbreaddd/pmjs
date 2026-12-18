@@ -6,6 +6,7 @@ const vm = require('node:vm');
 function fixture(module, setup) {
   const c = vm.createContext({ PMJS:{ phases:{on(_phase,_id,fn){fn();}},
     optimizations:{register(){},isEnabled(){return true;}},methods:{matchesSource(){return true;}} } });
+  require('./helpers/runtime-context.cjs').loadMethodsWithOverrides(c);
   vm.runInContext(setup,c);
   vm.runInContext(fs.readFileSync(require.resolve('../patches/omori/'+module+'.js'),'utf8'),c);
   return source => vm.runInContext(source,c);

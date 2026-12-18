@@ -40,21 +40,27 @@ PMJS.isatSourcePatches.register('js/plugins/MPP_EncounterEffect.js', 'Native GPU
     if (!PMJS.optimizations.isEnabled(id)) return null;
     var map = globalThis.Scene_Map;
     var base = globalThis.Scene_Base;
-    if (!map || !base || !PMJS.pixi4 ||
-        !PMJS.plugins.mpp || typeof PMJS.plugins.mpp.setTriangleBitmap !== 'function' ||
-        typeof PMJS.pixi4.createGpuStandaloneBitmapRegion !== 'function' ||
-        typeof PMJS.pixi4.getStageRenderOptions !== 'function' ||
-        typeof PMJS.pixi4.setStageRenderOptions !== 'function' ||
-        !PMJS.pixi4.supportsGpuSpriteTextures ||
-        typeof PMJS.plugins.mpp.clearBackground !== 'function' ||
-        typeof map.prototype.launchBattle !== 'function' ||
-        typeof base.prototype.createEncEffSprites !== 'function' ||
-        !Fragment || typeof Fragment.prototype.createBitmap !== 'function' ||
-        typeof Fragment.prototype.initFrame !== 'function' ||
-        typeof Fragment.prototype.setSnap !== 'function' ||
-        typeof effect.fragments !== 'function' ||
-        typeof effect.clear !== 'function') {
-      PMJS.optimizations.refuse(id, 'MPP GPU fragment composition is unavailable');
+    var missing;
+    if (!map) missing = 'Scene_Map';
+    else if (!base) missing = 'Scene_Base';
+    else if (!PMJS.pixi4) missing = 'PMJS.pixi4';
+    else if (!PMJS.plugins.mpp) missing = 'PMJS.plugins.mpp';
+    else if (typeof PMJS.plugins.mpp.setTriangleBitmap !== 'function') missing = 'mpp.setTriangleBitmap';
+    else if (typeof PMJS.pixi4.createGpuStandaloneBitmapRegion !== 'function') missing = 'pixi4.createGpuStandaloneBitmapRegion';
+    else if (typeof PMJS.pixi4.getStageRenderOptions !== 'function') missing = 'pixi4.getStageRenderOptions';
+    else if (typeof PMJS.pixi4.setStageRenderOptions !== 'function') missing = 'pixi4.setStageRenderOptions';
+    else if (!PMJS.pixi4.supportsGpuSpriteTextures) missing = 'pixi4.supportsGpuSpriteTextures';
+    else if (typeof PMJS.plugins.mpp.clearBackground !== 'function') missing = 'mpp.clearBackground';
+    else if (typeof map.prototype.launchBattle !== 'function') missing = 'Scene_Map.launchBattle';
+    else if (typeof base.prototype.createEncEffSprites !== 'function') missing = 'Scene_Base.createEncEffSprites';
+    else if (!Fragment) missing = 'Fragment';
+    else if (typeof Fragment.prototype.createBitmap !== 'function') missing = 'Fragment.createBitmap';
+    else if (typeof Fragment.prototype.initFrame !== 'function') missing = 'Fragment.initFrame';
+    else if (typeof Fragment.prototype.setSnap !== 'function') missing = 'Fragment.setSnap';
+    else if (typeof effect.fragments !== 'function') missing = 'effect.fragments';
+    else if (typeof effect.clear !== 'function') missing = 'effect.clear';
+    if (missing) {
+      PMJS.optimizations.refuse(id, 'MPP GPU fragment composition is unavailable', { missing: missing });
       return null;
     }
     effect.gpuFragments = function() { return this._isatGpuActive === true; };

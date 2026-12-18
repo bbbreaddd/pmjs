@@ -12,7 +12,7 @@
       if (!PMJS.optimizations.isEnabled(id)) return;
       var qualification = PMJS.isatSourceQualification;
       if (!qualification || qualification.verified !== true) {
-        PMJS.optimizations.refuse(id, 'unqualified ISAT sources');
+        PMJS.optimizations.refuse(id, 'unqualified ISAT sources', qualification && qualification.reason);
         return;
       }
       var prototype = globalThis.Window_Base && Window_Base.prototype;
@@ -22,11 +22,14 @@
       var translation = globalThis.SRD && SRD.TranslationEngine;
       var translate = translation && translation.translate;
       var hash = PMJS.isatMethodHash;
-      if (!hash || ['804a24c50bf504ffbd22f3ace97615df230de185b62142f81724943769ced5e5',
-        'fc1203743462afe37933f20f43c9b2cb852c9c7f65c6b61103820297f9a86759'].indexOf(hash(original)) < 0 ||
-          hash(width) !== '635335e3101550eb65e6637734042672491e6f2d528af031ea11a82f1cf438b5' ||
-          hash(translate) !== 'c646ad77520444a09cd56800d5c701be21662de32604ccbc39979725b5046f91') {
-        PMJS.optimizations.refuse(id, 'unrecognized message-plugin measurement composition');
+      var mismatch;
+      if (!hash) mismatch = 'missing isatMethodHash';
+      else if (['804a24c50bf504ffbd22f3ace97615df230de185b62142f81724943769ced5e5',
+        'fc1203743462afe37933f20f43c9b2cb852c9c7f65c6b61103820297f9a86759'].indexOf(hash(original)) < 0) mismatch = 'Window_Base.textWidthExCheck';
+      else if (hash(width) !== '635335e3101550eb65e6637734042672491e6f2d528af031ea11a82f1cf438b5') mismatch = 'VictorEngine.ControlText.textWidth';
+      else if (hash(translate) !== 'c646ad77520444a09cd56800d5c701be21662de32604ccbc39979725b5046f91') mismatch = 'SRD.TranslationEngine.translate';
+      if (mismatch) {
+        PMJS.optimizations.refuse(id, 'unrecognized message-plugin measurement composition', mismatch);
         return;
       }
       var controlText = /[\\\x1b\r\n\f<>]/;

@@ -14,8 +14,10 @@
       // SRD_ShakingText 1.12 private-glyph creation and removal.
       var expectedCreate = ['326d0cf7893b98b6dacfe7f882cd8162245325d03d1e8ee1d9fc7e9ba848a7f5'];
       var expectedRemove = ['d11378ae6e5bd6e5094c96bd1ea1d6700c900c63c459c7ed0c9a67f64b954794'];
-      if (!PMJS.methods.matchesSource(create, expectedCreate) || !PMJS.methods.matchesSource(remove, expectedRemove)) {
-        PMJS.optimizations.refuse(id, 'unrecognized shaking glyph creation or page removal');
+      var mismatch = PMJS.methods.sourceMismatch('Window_Message.createShakingCharacter', create, expectedCreate) ||
+        PMJS.methods.sourceMismatch('Window_Message.removeShakingSprites', remove, expectedRemove);
+      if (mismatch) {
+        PMJS.optimizations.refuse(id, 'unrecognized shaking glyph creation or page removal', mismatch);
         return;
       }
 

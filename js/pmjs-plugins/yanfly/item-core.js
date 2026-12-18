@@ -11,7 +11,7 @@
       var source = NativeHost.fs.readText(context.path);
       if (!source || !PMJS.methods.matchesText(source,
           '26a6f756bad0d7f606a3ec3251b6dea986e415c19dda6677a048ac7790df340e')) {
-        PMJS.optimizations.refuse(id, 'unrecognized independent-item source');
+        PMJS.optimizations.refuse(id, 'unrecognized independent-item source', { plugin: 'YEP_ItemCore' });
         return next();
       }
       var marker = '/* pmjs: stop exhausted item search */';

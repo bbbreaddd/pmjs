@@ -98,9 +98,10 @@
       return false;
     }
     if (spriteProto.__pmjsMiniLabelCache) return true;
-    if (!PMJS.methods.matchesSource(spriteProto.setupMiniLabel, KNOWN_BODY)) {
+    var mismatch = PMJS.methods.sourceMismatch('Sprite_Character.setupMiniLabel', spriteProto.setupMiniLabel, KNOWN_BODY);
+    if (mismatch) {
       PMJS.optimizations.refuse('plugins.yanfly.event-mini-label',
-        'unrecognized Yanfly setupMiniLabel method composition');
+        'unrecognized Yanfly setupMiniLabel method composition', mismatch);
       return false;
     }
 

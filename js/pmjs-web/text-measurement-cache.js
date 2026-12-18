@@ -11,12 +11,16 @@
     id: id, owner: 'pmjs-web', fallback: 'ordinary Canvas text measurement',
     phaseKey: id, install: function() {
       if (!PMJS.optimizations.isEnabled(id)) return;
-      if (measureCanvasText !== original || measureCanvasTextWidth !== originalWidth) {
-        PMJS.optimizations.refuse(id, 'guest modified text measurement');
+      var changed = measureCanvasText !== original ? 'measureCanvasText' :
+        measureCanvasTextWidth !== originalWidth ? 'measureCanvasTextWidth' : null;
+      if (changed) {
+        PMJS.optimizations.refuse(id, 'guest modified text measurement', changed);
         return;
       }
-      if (NativeHost.canvas.measureTextMetrics !== nativeMeasure || NativeHost.canvas.measureText !== nativeWidth) {
-        PMJS.optimizations.refuse(id, 'native text measurement changed');
+      changed = NativeHost.canvas.measureTextMetrics !== nativeMeasure ? 'canvas.measureTextMetrics' :
+        NativeHost.canvas.measureText !== nativeWidth ? 'canvas.measureText' : null;
+      if (changed) {
+        PMJS.optimizations.refuse(id, 'native text measurement changed', changed);
         return;
       }
       var entries = new Map(), hits = 0, misses = 0;

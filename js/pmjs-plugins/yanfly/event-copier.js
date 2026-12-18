@@ -26,7 +26,7 @@
           'a79788cc022caf920b7de7cc7b4fd25a5c299a9f012d49f6b3ca037d219df430',
           '9e8452454a926079589ebec9e8f7647c66eacc796429e2afec2fad1208af7b48'
         ])) {
-          if (PMJS.optimizations.isEnabled(id)) PMJS.optimizations.refuse(id, 'unrecognized template map preload source');
+          if (PMJS.optimizations.isEnabled(id)) PMJS.optimizations.refuse(id, 'unrecognized template map preload source', { plugin: 'YEP_EventCopier' });
           return source;
         }
         guardedSource = true;

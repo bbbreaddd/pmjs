@@ -12,10 +12,11 @@
   }
 
   function installOliviaHorrorEffects() {
-    if (typeof Sprite !== 'function' || !globalThis.Olivia ||
-        !globalThis.Olivia.HorrorEffects) {
+    var missing = typeof Sprite !== 'function' ? 'Sprite' :
+      !globalThis.Olivia || !globalThis.Olivia.HorrorEffects ? 'Olivia.HorrorEffects' : null;
+    if (missing) {
       PMJS.optimizations.refuse('plugins.olivia.horror-effects',
-        'Olivia Sprite or HorrorEffects globals unavailable');
+        'Olivia Sprite or HorrorEffects globals unavailable', missing);
       return false;
     }
     var proto = Sprite.prototype;

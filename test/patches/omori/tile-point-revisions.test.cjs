@@ -38,6 +38,7 @@ function fixture({ retail, digest = acceptedDigest, unreadable = false, realAnim
     context.PMJS.omori.sourceIdentity = () => ({ reviewed: true, retail });
     context.PMJS.omori.tileSourceDigest = () => digest;
   }
+  require('../../helpers/runtime-context.cjs').loadMethodsWithOverrides(context);
   vm.runInNewContext(source, context);
   return { context, install, refused, RectTileLayer, retained, hashInputs };
 }

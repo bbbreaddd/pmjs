@@ -11,7 +11,7 @@
       if (!PMJS.optimizations.isEnabled(id)) return;
       var qualification = PMJS.isatSourceQualification;
       if (!qualification || qualification.verified !== true) {
-        PMJS.optimizations.refuse(id, 'unqualified map sources');
+        PMJS.optimizations.refuse(id, 'unqualified map sources', qualification && qualification.reason);
         return;
       }
       var create = Scene_Map.prototype.createDisplayObjects;

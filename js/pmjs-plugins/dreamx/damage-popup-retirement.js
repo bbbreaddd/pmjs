@@ -15,10 +15,11 @@
     install: function() {
       if (!PMJS.optimizations.isEnabled(id)) return;
       var prototype = globalThis.Sprite_Battler && Sprite_Battler.prototype;
-      if (!prototype || !victorLoaded ||
-          !PMJS.methods.matchesSource(prototype.updateDamagePopup, '190a974ff58f3028f03bdef044abe9d14ebdc9ed3c511e4d15b92cb44c308ac2') ||
-          !PMJS.methods.matchesSource(prototype.damagePopupSprite, '7ece5d64382a9a48a1f25323024af59f9e36f3286a6fca73cfb5e3d4a2d0238d')) {
-        PMJS.optimizations.refuse(id, 'unrecognized popup update or reparenting composition');
+      var mismatch = !prototype && { missing: 'Sprite_Battler' } || !victorLoaded && { missing: 'VE_DamagePopup' } ||
+        PMJS.methods.sourceMismatch('Sprite_Battler.updateDamagePopup', prototype.updateDamagePopup, '190a974ff58f3028f03bdef044abe9d14ebdc9ed3c511e4d15b92cb44c308ac2') ||
+        PMJS.methods.sourceMismatch('Sprite_Battler.damagePopupSprite', prototype.damagePopupSprite, '7ece5d64382a9a48a1f25323024af59f9e36f3286a6fca73cfb5e3d4a2d0238d');
+      if (mismatch) {
+        PMJS.optimizations.refuse(id, 'unrecognized popup update or reparenting composition', mismatch);
         return;
       }
 

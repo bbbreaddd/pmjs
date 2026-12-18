@@ -34,7 +34,7 @@
     policies.forEach(function(policy) {
       if (!PMJS.optimizations.isEnabled(policy.id)) return;
       if (!identity || !identity.reviewed) {
-        PMJS.optimizations.refuse(policy.id, 'unrecognized sprite writer sources');
+        PMJS.optimizations.refuse(policy.id, 'unrecognized sprite writer sources', identity ? { pluginGraph: identity.digest } : 'plugin graph unavailable');
         return;
       }
       var owner = policy.owner();
@@ -42,7 +42,8 @@
         return PMJS.optimizations.isEnabled(policy.id) && !(identity.mods && !identity.mods.valid);
       });
       if (diagnostics) PMJS[policy.diagnostics] = diagnostics;
-      else PMJS.optimizations.refuse(policy.id, 'sprite lifecycle unavailable');
+      else PMJS.optimizations.refuse(policy.id, 'sprite lifecycle unavailable',
+        !owner ? 'missing sprite provider' : 'deferCreation unavailable or declined');
     });
   });
 })();

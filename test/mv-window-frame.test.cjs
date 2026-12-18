@@ -19,7 +19,7 @@ function fixture({ rounded = false, batch = true, unknown = false, native = fals
   Window.prototype._refreshFrame = unknown ? function() { calls.ordinary++; } : frame;
   const phases = [];
   const realm = { Window, Bitmap, _Bitmap_blt: blt, Yanfly: { Core: { Bitmap_blt: native ? nativeBlt : blt } }, PMJS: {
-    optimizations: { register() {}, isEnabled: () => true, refuse() { calls.refused = true; } },
+    optimizations: { register() {}, isEnabled: () => true, refuse(_id, _reason, detail) { calls.refused = detail; } },
     phases: { on(_phase, _id, callback) { phases.push(callback); } },
     methods: { matchesSource(fn, hashes) {
       // Independent fixture functions stand in for already qualified engine bodies.
@@ -34,6 +34,7 @@ function fixture({ rounded = false, batch = true, unknown = false, native = fals
   } };
   realm.PMJS.mv = { bitmap: { blt: { installed: nativeBlt, predecessor: blt } } };
   vm.createContext(realm);
+  require('./helpers/runtime-context.cjs').loadMethodsWithOverrides(realm);
   const optimizationHooks = { ...realm.PMJS.optimizations };
   realm.PMJS.config ||= {};
   require('./helpers/runtime-context.cjs').runModule(realm, 'js/pmjs-core/optimizations.js');
@@ -62,7 +63,7 @@ test('unsupported Canvas state retains ordinary draws on the same frame Bitmap',
 });
 test('unknown drawing and changed rounding predecessors keep the original frame path', () => {
   const unknown = fixture({ unknown:true }); unknown.window._refreshFrame();
-  assert.equal(unknown.calls.refused, true); assert.equal(unknown.calls.bitmap, 0);
+  assert.equal(unknown.calls.refused.method, 'Window._refreshFrame'); assert.equal(unknown.calls.bitmap, 0);
   const changed = fixture({ rounded:true }); changed.realm.Yanfly.Core.Bitmap_blt = function() {};
   changed.window._refreshFrame(); assert.equal(changed.calls.ordinary, 1); assert.equal(changed.calls.bitmap, 0);
   const small = fixture(); small.window._width=20; small.window._refreshFrame();

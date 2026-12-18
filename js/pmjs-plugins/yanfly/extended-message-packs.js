@@ -12,7 +12,7 @@
         if (!PMJS.optimizations.isEnabled(id)) return next();
         return next(function(source) {
           if (!PMJS.methods.matchesText(source, fingerprints)) {
-            PMJS.optimizations.refuse(id, 'unrecognized extended message pack');
+            PMJS.optimizations.refuse(id, 'unrecognized extended message pack', { plugin: plugin });
             return source;
           }
           var newline = source.includes('\r\n') ? '\r\n' : '\n';

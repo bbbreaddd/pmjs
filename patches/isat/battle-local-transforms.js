@@ -18,13 +18,15 @@
       var windowTransform = Window.prototype.updateTransform, faceTransform = Window_BattleStatus.prototype.updateTransform;
       var faceContents = Window_BattleStatus.prototype.updateFaceContents;
       var tiling = TilingSprite.prototype.updateTransform;
-      if (!matches(container, '1a091756d85883232da57aa53141f43968c21abfc58b6b231a46c0faa9014861') ||
-          !matches(sprite, '866ba21d861bf698e1a5ef3d034a58f8453b55fe618be6596beb29cd6b473429') ||
-          !matches(windowTransform, 'cfcbeacef1f4ca9ed869519fdba23e734e6e70e75bce5b05bb75718e6fea548a') ||
-          !matches(faceTransform, 'cd4de4fc15070a40391f9d83441cad6ec0c4f0c0de750077eb7d6ee180d61e9b') ||
-          !matches(faceContents, 'a65e8bc34deb1695087b0ed37be40ab4c004e9d0130f26c55bd99ca17f70707f') ||
-          !matches(tiling, '387766129c695c855bf5a624b0dd29893b5188d97f812d310ff6a7aa41979f8a')) {
-        PMJS.optimizations.refuse(id, 'unrecognized battle transform hooks'); return;
+      var mismatch;
+      if (!matches(container, '1a091756d85883232da57aa53141f43968c21abfc58b6b231a46c0faa9014861')) mismatch = 'PIXI.Container.updateTransform';
+      else if (!matches(sprite, '866ba21d861bf698e1a5ef3d034a58f8453b55fe618be6596beb29cd6b473429')) mismatch = 'Sprite.updateTransform';
+      else if (!matches(windowTransform, 'cfcbeacef1f4ca9ed869519fdba23e734e6e70e75bce5b05bb75718e6fea548a')) mismatch = 'Window.updateTransform';
+      else if (!matches(faceTransform, 'cd4de4fc15070a40391f9d83441cad6ec0c4f0c0de750077eb7d6ee180d61e9b')) mismatch = 'Window_BattleStatus.updateTransform';
+      else if (!matches(faceContents, 'a65e8bc34deb1695087b0ed37be40ab4c004e9d0130f26c55bd99ca17f70707f')) mismatch = 'Window_BattleStatus.updateFaceContents';
+      else if (!matches(tiling, '387766129c695c855bf5a624b0dd29893b5188d97f812d310ff6a7aa41979f8a')) mismatch = 'TilingSprite.updateTransform';
+      if (mismatch) {
+        PMJS.optimizations.refuse(id, 'unrecognized battle transform hooks', mismatch); return;
       }
       var preparation = {
         _updateCursor: ['3cd215fcefb0811c8bded097aa4f94ea3e2f320f35f7db9ac385232186bf027b'],
@@ -47,7 +49,7 @@
       if (arrowPredecessor) {
         callbacks.arrowBitmapReady = Window.prototype.arrowBitmapReady;
         if (!matches(callbacks.arrowBitmapReady, '2d813330b4d954885a03f59ea7db8fea2f88002f60c45496700020c319e5d65d')) {
-          PMJS.optimizations.refuse(id, 'unrecognized arrow bitmap preparation'); return;
+          PMJS.optimizations.refuse(id, 'unrecognized arrow bitmap preparation', 'Window.arrowBitmapReady'); return;
         }
       }
       var approved = new Set([container, sprite, windowTransform, faceTransform, tiling]);

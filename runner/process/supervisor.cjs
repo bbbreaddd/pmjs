@@ -295,7 +295,7 @@ function createOutputLimiter(log, now = () => performance.now()) {
   return { write, finish };
 }
 
-async function runSupervised(prepare, { worker = path.join(__dirname, '../session.cjs'),
+async function runSupervised(prepare, { sessionHeader = [], worker = path.join(__dirname, '../session.cjs'),
   monitorIntervalMs = MONITOR_INTERVAL_MS, memoryReader = readWorkerMemory,
   mappingReader = processMappingDetails,
   cpuReader = readCpuTicks, processListReader = readLargestProcesses,
@@ -315,6 +315,7 @@ async function runSupervised(prepare, { worker = path.join(__dirname, '../sessio
       if (signal) return { code: null, signal };
       const { memoryReducer, v8SemiSpaceMiB, v8TurboInlining, v8Arguments = [] } = resolveDefaults(options);
       const log = openSessionLog(options, ++sequence);
+      if (log) for (const line of sessionHeader) log.write(new Date().toISOString() + ' INFO ' + line + '\n');
       const limiter = createOutputLimiter(log);
       let workerCgroup = null;
       let oomBefore = null;
@@ -552,6 +553,7 @@ async function runSupervised(prepare, { worker = path.join(__dirname, '../sessio
           reject(error);
           return;
         }
+        let vorbisWarnings = 0;
         for (const [name, destination] of [['stdout', process.stdout], ['stderr', process.stderr]]) {
           let blocked = false;
           const source = child[name];
@@ -567,6 +569,14 @@ async function runSupervised(prepare, { worker = path.join(__dirname, '../sessio
           outputCleanups.push(() => output.listeners.delete(unavailable));
           drainListeners.push([destination, resume]);
           child[name].on('data', chunk => {
+            // Only collapse complete decoder lines. Forward partial writes and arbitrary bytes intact.
+            if (name === 'stderr' && chunk.includes('[vorbis @ ')) {
+              const filtered = chunk.toString('latin1').replace(
+                /^\[vorbis @ 0x[0-9a-f]+\] Could not update timestamps for discarded samples\.\r?\n/gmi,
+                line => ++vorbisWarnings === 1 ? line : '');
+              if (!filtered) return;
+              chunk = Buffer.from(filtered, 'latin1');
+            }
             limiter.write(name, chunk);
             if (blocked || output.failed) return;
             try {
@@ -664,7 +674,8 @@ async function runSupervised(prepare, { worker = path.join(__dirname, '../sessio
           abnormal = Boolean(spawnError || code !== 0 || (terminated && !signal));
           limiter.finish({ abnormal });
           if (log) {
-            log.write('[pmjs] session-exit code=' + code + ' signal=' + terminated + '\n');
+            if (vorbisWarnings > 1) log.write('[pmjs] vorbis discarded-sample warnings suppressed=' + (vorbisWarnings - 1) + '\n');
+            log.write(new Date().toISOString() + ' INFO [pmjs] session-exit code=' + code + ' signal=' + terminated + '\n');
             const oomAfter = oomCounter(fs, workerCgroup);
             if (oomBefore !== null && oomAfter !== null && oomAfter > oomBefore) {
               log.write('[pmjs] cgroup-oom-kill-counter-increased delta=' +

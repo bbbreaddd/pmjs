@@ -6,9 +6,12 @@
     if (!PMJS.optimizations.isEnabled(id)) return;
     var original=Game_Character.prototype.setMoveRoute;
     var assign=globalThis.Yanfly && Yanfly.MoveRoute && Yanfly.MoveRoute.Game_Character_setMoveRoute;
-    if (!JsonEx._pmjsFastObjects || typeof assign!=='function' || !PMJS.methods.matchesSource(original,
-        'b0db516d3426d1e495996190a650d04dd8d14ba104bb7bb58975172e486d9c7f')) {
-      PMJS.optimizations.refuse(id,'unrecognized movement-route copy');return;
+    var mismatch = !JsonEx._pmjsFastObjects && { missing: 'JsonEx._pmjsFastObjects' } ||
+      typeof assign !== 'function' && { missing: 'Yanfly.MoveRoute.Game_Character_setMoveRoute' } ||
+      PMJS.methods.sourceMismatch('Game_Character.setMoveRoute', original,
+        'b0db516d3426d1e495996190a650d04dd8d14ba104bb7bb58975172e486d9c7f');
+    if (mismatch) {
+      PMJS.optimizations.refuse(id,'unrecognized movement-route copy', mismatch);return;
     }
     var isProxy=__pmjsBuiltinRequire('node:util').types.isProxy;
     var copied=0;

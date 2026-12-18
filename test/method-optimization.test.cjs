@@ -67,6 +67,9 @@ test('unrecognized source and guest replacements refuse without replacing guest 
     target.run = effective;
     activate();
     assert.equal(target.run, effective);
+    const detail = ctx.PMJS.optimizations.dump()[0].refusalDetail;
+    assert.equal(detail.method, 'run');
+    assert.equal(detail.issue, change === 'plugin' ? 'replaced after capture' : 'source mismatch');
     assert.equal(ctx.PMJS.optimizations.reason(definition.id), 'refused: modified fixture method');
   }
 });

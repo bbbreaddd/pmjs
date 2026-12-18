@@ -14,10 +14,12 @@ import { formatLauncherIdentity, formatLauncherEnvironment } from '../runner/lau
 
 const require = createRequire(import.meta.url);
 const action = process.argv[3];
+let environment;
 if (!['--build-info', '--help', 'help', 'self-test', 'bundle', 'package', 'recover-save'].includes(action)) {
   installConsoleLogging();
   startLauncherLog();
-  console.log(formatLauncherEnvironment());
+  environment = formatLauncherEnvironment();
+  console.log(environment);
 }
 const root = path.resolve(process.argv[2]);
 const share = path.join(root, 'share/pmjs');
@@ -224,7 +226,8 @@ async function main() {
     options.adapters = bundle.adapters;
   }
   const buildInfoSha256 = hash(path.join(root, 'build-info.json'));
-  console.log(formatLauncherIdentity(info, buildInfoSha256));
+  const identity = formatLauncherIdentity(info, buildInfoSha256);
+  console.log(identity);
   const game = gameDirectory(options['--game']);
   const id = crypto.createHash('sha256').update(game).digest('hex').slice(0, 24);
   const state = options['--state'] || path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'), 'pmjs', id);
@@ -284,7 +287,7 @@ async function main() {
     bootstrap: path.join(state, record.bootstrap), saveRoot, config: record.config || undefined,
     assetIndex: bundle?.assetIndex || undefined, assetCacheRoot: options['--asset-cache-root'],
     bundleRoot: bundle?.root, portDescriptors: bundle?.descriptor.portPreparation, preparationAdapters: adapters, guestArguments };
-  });
+  }, { sessionHeader: [environment, identity] });
   if (result.signal) process.kill(process.pid, result.signal);
   else process.exitCode = result.code;
 }

@@ -204,14 +204,19 @@ test('runtime queries for unregistered IDs throw instead of silently passing', (
     /Unknown PMJS optimization: nope\.missing/);
 });
 
-test('diagnostics stay silent by default and dump on finalize', () => {
+test('finalization summarizes policy once and gates per-ID diagnostics', () => {
   const silent = loadRegistry({
     config: { disableOptimizations: [terraxId] }, env: {},
   });
   registerOwnerIds(silent.PMJS, [terraxId]);
   assert.deepEqual(silent.logs, []);
+  registerOwnerIds(silent.PMJS, [...sceneIds, 'test.conditional']);
+  silent.PMJS.optimizations.markInstalled(sceneIds[0]);
+  silent.PMJS.optimizations.refuse(sceneIds[1], 'changed', { digest: 'abc' });
   silent.PMJS.optimizations.finalize();
-  assert.deepEqual(silent.logs, []);
+  silent.PMJS.optimizations.finalize();
+  assert.match(silent.warnings[0], /"digest":"abc"/);
+  assert.deepEqual(silent.logs, ['[pmjs-opt] summary {"registered":4,"enabled":2,"refused":1,"disabled":1}']);
 
   const boot = loadRegistry({
     config: { disableOptimizations: [terraxId] },
@@ -219,12 +224,12 @@ test('diagnostics stay silent by default and dump on finalize', () => {
   });
   registerOwnerIds(boot.PMJS, [terraxId]);
   boot.PMJS.optimizations.finalize();
-  assert.deepEqual(boot.logs, ['[pmjs-opt] terrax.native-lighting disabled by configuration']);
+  assert.deepEqual(boot.logs.slice(0, -1), ['[pmjs-opt] terrax.native-lighting disabled by configuration']);
 
   const full = loadRegistry({ config: {}, env: { PMJS_OPT_DIAGNOSTICS: '1' } });
   registerOwnerIds(full.PMJS, [...sceneIds, terraxId]);
   full.PMJS.optimizations.finalize();
-  assert.ok(full.logs.length === full.PMJS.optimizations.ids().length);
+  assert.ok(full.logs.length === full.PMJS.optimizations.ids().length + 1);
   assert.ok(full.logs.every(line => line.startsWith('[pmjs-opt] ')));
   assert.ok(full.logs.some(line => line.endsWith(' enabled')));
 });

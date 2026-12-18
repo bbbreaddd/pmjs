@@ -26,17 +26,19 @@
       if (!PMJS.optimizations.isEnabled(id)) return;
       var qualification = PMJS.isatSourceQualification;
       if (!qualification || qualification.verified !== true) {
-        PMJS.optimizations.refuse(id, 'unqualified ISAT sources');
+        PMJS.optimizations.refuse(id, 'unqualified ISAT sources', qualification && qualification.reason);
         return;
       }
       var prototype = Window_ChoiceList.prototype;
       var width = prototype.maxChoiceWidth, measure = prototype.textWidthEx;
       var character = prototype.processNormalCharacter;
       var glyphWidth = Bitmap.prototype.measureTextWidth;
-      if (digest(width) !== '42c171dd2639b68d99e87494939375b500fc6a5978e2c36579225cafc5f54b93' ||
-          digest(measure) !== '7adfd13d31747908de84772ca85ab95c7d5d29d7c10f15363343b9ad4037ff62' ||
-          digest(character) !== 'f30227773727b0cde96c202ceb614e0bd40548f01562c3bad8bc95fb4a57a404') {
-        PMJS.optimizations.refuse(id, 'unrecognized choice measurement composition');
+      var mismatch;
+      if (digest(width) !== '42c171dd2639b68d99e87494939375b500fc6a5978e2c36579225cafc5f54b93') mismatch = 'Window_ChoiceList.maxChoiceWidth';
+      else if (digest(measure) !== '7adfd13d31747908de84772ca85ab95c7d5d29d7c10f15363343b9ad4037ff62') mismatch = 'Window_ChoiceList.textWidthEx';
+      else if (digest(character) !== 'f30227773727b0cde96c202ceb614e0bd40548f01562c3bad8bc95fb4a57a404') mismatch = 'Window_ChoiceList.processNormalCharacter';
+      if (mismatch) {
+        PMJS.optimizations.refuse(id, 'unrecognized choice measurement composition', mismatch);
         return;
       }
       prototype.maxChoiceWidth = function() {

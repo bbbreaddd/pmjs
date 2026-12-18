@@ -23,13 +23,17 @@
       var prototype = globalThis.Sprite_Character && Sprite_Character.prototype;
       var windowPrototype = globalThis.Window_EventMiniLabel && Window_EventMiniLabel.prototype;
       var labels = PMJS.rpgmaker && PMJS.rpgmaker.eventMiniLabel;
-      if (!prototype || !labels || !windowPrototype ||
-          !Object.keys(KNOWN_LABEL).every(function(name) {
-            return PMJS.methods.matchesSource(windowPrototype[name], KNOWN_LABEL[name]);
-          }) ||
-          !PMJS.methods.matchesSource(predecessor, KNOWN_INNER) ||
-          !PMJS.methods.matchesSource(prototype.setupMiniLabel, KNOWN_SETUP)) {
-        PMJS.optimizations.refuse(id, 'unrecognized delayed mini-label setup');
+      var mismatch = !prototype && { missing: 'Sprite_Character' } ||
+        !labels && { missing: 'eventMiniLabel' } || !windowPrototype && { missing: 'Window_EventMiniLabel' };
+      for (var name of Object.keys(KNOWN_LABEL)) {
+        if (mismatch) break;
+        mismatch = PMJS.methods.sourceMismatch('Window_EventMiniLabel.' + name, windowPrototype[name], KNOWN_LABEL[name]);
+      }
+      mismatch = mismatch ||
+        PMJS.methods.sourceMismatch('Sprite_Character.setupMiniLabel before GTP_OmoriFixes', predecessor, KNOWN_INNER) ||
+        PMJS.methods.sourceMismatch('Sprite_Character.setupMiniLabel', prototype.setupMiniLabel, KNOWN_SETUP);
+      if (mismatch) {
+        PMJS.optimizations.refuse(id, 'unrecognized delayed mini-label setup', mismatch);
         return;
       }
       var original = prototype.setupMiniLabel;

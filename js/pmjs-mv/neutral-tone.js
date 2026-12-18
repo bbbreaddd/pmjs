@@ -15,11 +15,13 @@
       function hash(method) {
         return typeof method === 'function' && PMJS.methods.fingerprint(PMJS.methods.sourceOf(method));
       }
-      if (typeof globalThis.ToneFilter !== 'function' ||
-          hash(create) !== '92ec27688f58bff9c19fcc5f7183e6717d7a23712572a7bedfb3dd0e02d1e677' ||
-          hash(update) !== '706ae66cd6736f0200fd55e8d41136ea7f3f6c7ce07c6cd1f4c5e52f586f2f45' ||
-          hash(webgl) !== '385d2fd8f898fd005e3b7dd05d5e7383f98119e15e65bb25a5d807863ee7bdfc') {
-        PMJS.optimizations.refuse(id, 'unrecognized screen-tone lifecycle');
+      var mismatch;
+      if (typeof globalThis.ToneFilter !== 'function') mismatch = 'ToneFilter';
+      else if (hash(create) !== '92ec27688f58bff9c19fcc5f7183e6717d7a23712572a7bedfb3dd0e02d1e677') mismatch = 'Spriteset_Base.createWebGLToneChanger';
+      else if (hash(update) !== '706ae66cd6736f0200fd55e8d41136ea7f3f6c7ce07c6cd1f4c5e52f586f2f45') mismatch = 'Spriteset_Base.updateToneChanger';
+      else if (hash(webgl) !== '385d2fd8f898fd005e3b7dd05d5e7383f98119e15e65bb25a5d807863ee7bdfc') mismatch = 'Spriteset_Base.updateWebGLToneChanger';
+      if (mismatch) {
+        PMJS.optimizations.refuse(id, 'unrecognized screen-tone lifecycle', mismatch);
         return;
       }
       var Filter = ToneFilter;

@@ -15,15 +15,20 @@ test('supervisor keeps worker stderr/stdout and a signal-death record on disk', 
       "process.once('message', () => {",
       "  process.stdout.write('BOOT BEGAN\\n');",
       "  process.stderr.write('NATIVE DIAGNOSTIC\\n');",
+      "  process.stderr.write('[vorbis @ 0xab] Could not update timestamps for discarded samples.\\n'.repeat(3) + '[vorbis @ 0xab] invalid packet\\n');",
       "  process.kill(process.pid, 'SIGTERM');",
       "});"
     ].join('\n'));
-    const result = await runSupervised({ saveRoot: path.join(dir, 'saves') }, { worker });
+    const result = await runSupervised({ saveRoot: path.join(dir, 'saves') }, { worker, sessionHeader: ['[pmjs] launcher identity build=fixture'] });
     assert.equal(result.signal, 'SIGTERM');
     const folder = path.join(dir, 'logs');
     const entries = fs.readdirSync(folder);
     assert.equal(entries.length, 1);
     const content = fs.readFileSync(path.join(folder, entries[0]), 'utf8');
+    assert.match(content, /launcher identity build=fixture/);
+    assert.equal(content.match(/Could not update timestamps/g).length, 1);
+    assert.match(content, /warnings suppressed=2/);
+    assert.match(content, /invalid packet/);
     assert.match(content, /BOOT BEGAN/);
     assert.match(content, /NATIVE DIAGNOSTIC/);
     assert.match(content, /session-exit code=null signal=SIGTERM/);

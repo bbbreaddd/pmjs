@@ -167,11 +167,18 @@ if (typeof _Bitmap_blt === 'function') {
   var stockBody = Bitmap.prototype._drawTextBody;
   var stockFontName = Bitmap.prototype._makeFontNameText;
   // Adapters may replace a captured stock leaf while keeping outer plugin wrappers.
-  PMJS.mv.bitmap.createNativeDrawText = function(originalDrawText, expectedFont, fontStillValid, optimizationId) {
-    if (typeof stockDrawText !== 'function' || typeof stockOutline !== 'function' ||
-        typeof stockBody !== 'function' || typeof expectedFont !== 'function' ||
-        originalDrawText !== stockDrawText || Bitmap.prototype._drawTextOutline !== stockOutline ||
-        Bitmap.prototype._drawTextBody !== stockBody) return null;
+  PMJS.mv.bitmap.createNativeDrawText = function(originalDrawText, expectedFont, fontStillValid, optimizationId, detail) {
+    var mismatch = typeof stockDrawText !== 'function' ? 'Bitmap.drawText' :
+      typeof stockOutline !== 'function' ? 'Bitmap._drawTextOutline' :
+      typeof stockBody !== 'function' ? 'Bitmap._drawTextBody' :
+      typeof expectedFont !== 'function' ? 'Bitmap._makeFontNameText' :
+      originalDrawText !== stockDrawText ? 'Bitmap.drawText' :
+      Bitmap.prototype._drawTextOutline !== stockOutline ? 'Bitmap._drawTextOutline' :
+      Bitmap.prototype._drawTextBody !== stockBody ? 'Bitmap._drawTextBody' : null;
+    if (mismatch) {
+      if (detail) detail.method = mismatch;
+      return null;
+    }
 
     optimizationId = optimizationId || 'bitmap.native-draw-text';
     return function(text, x, y, maxWidth, lineHeight, align) {
@@ -216,12 +223,13 @@ if (typeof _Bitmap_blt === 'function') {
 
   function activateNativeDrawText() {
     if (!PMJS.optimizations.isEnabled('bitmap.native-draw-text')) return;
-    var draw = Bitmap.prototype.drawText === stockDrawText &&
-      Bitmap.prototype._makeFontNameText === stockFontName &&
-      PMJS.mv.bitmap.createNativeDrawText(stockDrawText, stockFontName);
+    var detail = {};
+    if (Bitmap.prototype.drawText !== stockDrawText) detail.method = 'Bitmap.drawText';
+    else if (Bitmap.prototype._makeFontNameText !== stockFontName) detail.method = 'Bitmap._makeFontNameText';
+    var draw = !detail.method && PMJS.mv.bitmap.createNativeDrawText(stockDrawText, stockFontName, null, null, detail);
     if (typeof draw !== 'function') {
       PMJS.optimizations.refuse('bitmap.native-draw-text',
-        'modified Bitmap text method composition');
+        'modified Bitmap text method composition', detail);
       return;
     }
     Bitmap.prototype.drawText = draw;

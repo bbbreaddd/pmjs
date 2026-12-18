@@ -11,28 +11,30 @@
       if (!PMJS.optimizations.isEnabled(id)) return;
       var qualification = PMJS.isatSourceQualification;
       if (!qualification || qualification.verified !== true) {
-        PMJS.optimizations.refuse(id, 'unqualified guest sources');
+        PMJS.optimizations.refuse(id, 'unqualified guest sources', qualification && qualification.reason);
         return;
       }
       var hash = PMJS.isatMethodHash;
-      function refuse(reason) { PMJS.optimizations.refuse(id, reason); }
+      function refuse(reason, detail) { PMJS.optimizations.refuse(id, reason, detail); }
 
       if (!globalThis.Olivia || !Olivia.HorrorEffects) return refuse('missing horror plugin');
       var ordinary = Sprite.prototype.update;
       var inactive = Olivia.HorrorEffects.___Sprite_update___;
-      if (typeof ordinary !== 'function' || typeof inactive !== 'function' ||
-          hash(ordinary) !== '27950ec1883504d9dc0543d220c7b3149b48aaae13c837b2f7c5a937927877ef' ||
-          hash(inactive) !== '0fd3a3e3f5fa2f6d60b4b6c805f4fe3533b02bcb1e154b7716503b626d32cfa9' ||
-          Object.getOwnPropertyDescriptor(Sprite.prototype, '_horrorFiltersSource')) {
-        return refuse('unrecognized horror presentation composition');
-      }
+      var mismatch;
+      if (typeof ordinary !== 'function') mismatch = 'missing Sprite.update';
+      else if (typeof inactive !== 'function') mismatch = 'missing Olivia.HorrorEffects.___Sprite_update___';
+      else if (hash(ordinary) !== '27950ec1883504d9dc0543d220c7b3149b48aaae13c837b2f7c5a937927877ef') mismatch = 'Sprite.update';
+      else if (hash(inactive) !== '0fd3a3e3f5fa2f6d60b4b6c805f4fe3533b02bcb1e154b7716503b626d32cfa9') mismatch = 'Olivia.HorrorEffects.___Sprite_update___';
+      else if (Object.getOwnPropertyDescriptor(Sprite.prototype, '_horrorFiltersSource')) mismatch = 'existing Sprite._horrorFiltersSource';
+      if (mismatch) return refuse('unrecognized horror presentation composition', mismatch);
       var modelMethods = ['clearHorrorEffects', 'createHorrorEffect', 'removeHorrorEffect', 'setHorrorEffectToValue'];
       var localMethods = ['createHorrorNoise', 'createHorrorGlitch', 'createHorrorTV'];
-      if (!modelMethods.every(function(name) { return typeof Game_System.prototype[name] === 'function'; }) ||
-          !localMethods.every(function(name) { return typeof Sprite.prototype[name] === 'function'; }) ||
-          typeof Game_Player.prototype.refresh !== 'function' || typeof Game_Follower.prototype.refresh !== 'function') {
-        return refuse('missing horror producer');
-      }
+      var missing = modelMethods.find(function(name) { return typeof Game_System.prototype[name] !== 'function'; });
+      if (missing) return refuse('missing horror producer', 'Game_System.' + missing);
+      missing = localMethods.find(function(name) { return typeof Sprite.prototype[name] !== 'function'; });
+      if (missing) return refuse('missing horror producer', 'Sprite.' + missing);
+      if (typeof Game_Player.prototype.refresh !== 'function') return refuse('missing horror producer', 'Game_Player.refresh');
+      if (typeof Game_Follower.prototype.refresh !== 'function') return refuse('missing horror producer', 'Game_Follower.refresh');
       var stockUpdate = inactive;
       inactive = function inactiveHorrorUpdate() {
         if (!bypass) return ordinary.apply(this, arguments);

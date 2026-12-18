@@ -19,9 +19,10 @@
       var prototype = status && status.prototype;
       var update = prototype && prototype.updateRefreshes;
       var drawIcons = prototype && prototype.drawActorIconsScale;
-      if (!PMJS.methods.matchesSource(update, 'ffd96184669de4d75cdbcd5ba90ccca6f0c5fa033941f1d020eead313f466154') ||
-          !PMJS.methods.matchesSource(drawIcons, '5079c41aea8d86f452570edc42bfd1d5463dca629bf0e68eb3dafc34578ee1d1')) {
-        PMJS.optimizations.refuse(id, 'unrecognized battle status icon refresh');
+      var mismatch = PMJS.methods.sourceMismatch('Window_BattleStatusUpgrade.updateRefreshes', update, 'ffd96184669de4d75cdbcd5ba90ccca6f0c5fa033941f1d020eead313f466154') ||
+        PMJS.methods.sourceMismatch('Window_BattleStatusUpgrade.drawActorIconsScale', drawIcons, '5079c41aea8d86f452570edc42bfd1d5463dca629bf0e68eb3dafc34578ee1d1');
+      if (mismatch) {
+        PMJS.optimizations.refuse(id, 'unrecognized battle status icon refresh', mismatch);
         return;
       }
 
