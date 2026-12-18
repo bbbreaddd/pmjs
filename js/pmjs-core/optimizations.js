@@ -88,6 +88,17 @@ function pmjsOptimizationState(id) {
   return state;
 }
 
+function pmjsRefusalDetail(detail) {
+  if (!detail) return '';
+  try {
+    var value = detail.message || detail;
+    var text = typeof value === 'object' ? JSON.stringify(value) : String(value);
+    return text ? ' (' + text + ')' : '';
+  } catch (_) {
+    return '';
+  }
+}
+
 function pmjsLogOptimizationPolicy() {
   var diagnostics = pmjsOptimizationEnv('PMJS_OPT_DIAGNOSTICS') === '1';
   var bootDiagnostics = pmjsOptimizationEnv('PMJS_BOOT_DIAGNOSTICS') === '1';
@@ -163,7 +174,7 @@ PMJS.optimizations = {
     state.refusalReason = reason;
     state.refusalDetail = detail || null;
     try {
-      console.warn('[pmjs-opt] ' + id + ' refused: ' + reason + (detail ? ' (' + detail + ')' : '') +
+      console.warn('[pmjs-opt] ' + id + ' refused: ' + reason + pmjsRefusalDetail(detail) +
         '; fallback: ' + state.fallback);
     } catch (_) {}
     return state.disabledBy;
@@ -180,9 +191,7 @@ PMJS.optimizations = {
     if (count) return;
     try {
       var message = '[pmjs-opt] ' + id + ' refused for this use: ' + reason;
-      if (detail) {
-        try { message += ' (' + String(detail.message || detail) + ')'; } catch (_) {}
-      }
+      message += pmjsRefusalDetail(detail);
       console.warn(message + '; fallback: ' + state.fallback);
     } catch (_) {}
   },

@@ -348,3 +348,12 @@ test('refusal detail identifies a method without changing reason categories or d
   assert.match(warnings[0], /unrecognized pipeline \(Target.draw\)/);
   assert.equal(PMJS.optimizations.isEnabled(sceneIds[1]), true);
 });
+
+test('source digest details survive refusal and fallback logging', () => {
+  const { PMJS, warnings } = loadRegistry();
+  registerOwnerIds(PMJS, sceneIds);
+  PMJS.optimizations.refuse(sceneIds[0], 'source changed', { digest: 'abcd' });
+  PMJS.optimizations.reportFallback(sceneIds[1], 'source changed', { digest: 'ef01' });
+  assert.match(warnings[0], /source changed \({"digest":"abcd"}\)/);
+  assert.match(warnings[1], /source changed \({"digest":"ef01"}\)/);
+});

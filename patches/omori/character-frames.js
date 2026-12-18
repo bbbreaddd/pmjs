@@ -4,9 +4,11 @@
   PMJS.optimizations.register({id:id,owner:'pmjs-omori',fallback:'composed character frame helpers'});
   PMJS.phases.on('beforeBoot',id,function(){
     if(!PMJS.optimizations.isEnabled(id))return;
-    var identity;
-    try{identity=PMJS.omori.sourceIdentity();}catch(error){PMJS.optimizations.refuse(id,'frame sources unavailable');return;}
-    var p=Sprite_Character.prototype,original=p.updateCharacterFrame;
+    var mods;
+    try{mods=PMJS.omori.modSourceIdentity && PMJS.omori.modSourceIdentity();}catch(error){PMJS.optimizations.refuse(id,'frame sources unavailable');return;}
+    var p=Sprite_Character.prototype;
+    if(!PMJS.methods.canReplace(p,'updateCharacterFrame')){PMJS.optimizations.refuse(id,'updateCharacterFrame is not a writable method');return;}
+    var original=p.updateCharacterFrame;
     var custom=globalThis._TDS_ && _TDS_.CustomCharacterRectangles,base=globalThis._TDS_ && _TDS_.OmoriBASE;
     var emf=globalThis.ModernAlgebra && ModernAlgebra.EMF;
     var hashes={patternWidth:'b1bfbf3b8cf68f9a0affbdebd062f1a2e0678aedc2928a33bbe05ed2d5fcda20',
@@ -22,7 +24,7 @@
       characterPatternX:'d8367f4faa2dd88f43d512d35c9c2af9873798f219bac91f4589c9d88f1c6b95',
       characterPatternY:'d82f8f1ef9c986740a1d6e0aed4c655f17a2847ddfe3305a5737859694d8c59d'};
     var names=Object.keys(hashes),aliases={};
-    if(!identity.reviewed || !custom || !base || !emf ||
+    if(!custom || !base || !emf ||
         !PMJS.methods.matchesSource(original,'61f013f3e685102f24712e68f58e322320f9d8eeff9a2829c9f892eca7385b61') ||
         !PMJS.methods.matchesSource(base.Sprite_Character_updateCharacterFrame,'cad75eb891c406dd62c3020730a506d6d3e18677989b51047e86162c58b102dd') ||
         !PMJS.methods.matchesSource(emf.SpriteCharacter_patternWidth,'46d44179ca8be450446e5486f0833d96341cccf2818bc772256de52f0ab5e3f6') ||
@@ -35,7 +37,8 @@
     PMJS.omoriCharacterFrames={diagnostics:function(){return Object.assign({},stats);}};
     p.updateCharacterFrame=function(){
       var valid=this.constructor===Sprite_Character && this._character && this.bitmap &&
-        !(identity.mods && !identity.mods.valid) && _TDS_.CustomCharacterRectangles===custom && _TDS_.OmoriBASE===base && ModernAlgebra.EMF===emf;
+        !(mods && !mods.valid) && globalThis._TDS_ && _TDS_.CustomCharacterRectangles===custom &&
+        _TDS_.OmoriBASE===base && globalThis.ModernAlgebra && ModernAlgebra.EMF===emf;
       valid=valid &&
         this.patternWidth===methods.patternWidth &&
         this.patternHeight===methods.patternHeight &&

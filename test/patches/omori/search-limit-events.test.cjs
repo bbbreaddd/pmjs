@@ -256,7 +256,9 @@ test('boot admits the late YED half-tile method for both the prototype and map i
   const boot = source.slice(start, source.indexOf('if (!lifecycleEnabled()) return;', start));
   const lookup = source.slice(source.indexOf('function method('), source.indexOf('function array('));
   const original = () => false, replacement = () => true, other = () => true;
-  for (const installed of [original, replacement, other]) {
+  for (const [installed, captured] of [
+    [original, original], [replacement, original], [other, original], [replacement, other]
+  ]) {
     function Game_Map() {}
     Game_Map.prototype.isHalfTile = installed;
     const methods = [[Game_Map.prototype, 'isHalfTile', original]];
@@ -265,13 +267,14 @@ test('boot admits the late YED half-tile method for both the prototype and map i
       Game_Map, methods, sets, id: 'search-limit',
       isProxy: require('node:util').types.isProxy, hasOwn: Object.hasOwn,
       lookupGetter: Object.prototype.__lookupGetter__, unsafe: {},
-      PMJS: { plugins: { yedHalfTile: { method: replacement } },
+      PMJS: { plugins: { yedHalfTile: { method: replacement, original: captured } },
         optimizations: { isEnabled: () => true }, phases: { on: (_, __, callback) => callback() } }
     });
     vm.runInContext(lookup + boot + '});', context);
     const map = new Game_Map();
-    assert.equal(methods[0][2], installed === replacement ? replacement : original);
-    assert.equal(context.known(map, ['isHalfTile']), installed !== other);
+    const accepted = installed === replacement && captured === original;
+    assert.equal(methods[0][2], accepted ? replacement : original);
+    assert.equal(context.known(map, ['isHalfTile']), installed === original || accepted);
     map.isHalfTile = other;
     assert.equal(context.known(map, ['isHalfTile']), false);
   }

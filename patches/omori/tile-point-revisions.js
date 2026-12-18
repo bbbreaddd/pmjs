@@ -20,34 +20,24 @@
     }
     var digest, modSources;
     try {
-      var hash = __pmjsBuiltinRequire('node:crypto').createHash('sha256');
-      var Buffer = __pmjsBuiltinRequire('node:buffer').Buffer;
-      modSources = PMJS.omori && PMJS.omori.modSourceIdentity ? PMJS.omori.modSourceIdentity() : null;
-      function readSource(file) {
-        return Buffer.from(readGameBytes(file)).toString('utf8').replace(/\r\n/g, '\n');
-      }
-      hash.update(readSource('js/plugins.js'));
-      $plugins.forEach(function(plugin) {
-        if (!plugin.status) return;
-        hash.update((modSources && modSources.pluginNames[plugin.name] || plugin.name) + '\0');
-        hash.update(readSource('js/plugins/' + plugin.name + '.js'));
-      });
-      hash.update(readSource('js/libs/pixi-tilemap.js'));
-      if (modSources) hash.update('\0modloader\0' + modSources.digest);
-      digest = hash.digest('hex');
+      var identity = PMJS.omori.sourceIdentity();
+      modSources = identity.mods;
+      digest = PMJS.omori.tileSourceDigest();
     } catch (_) {
       PMJS.optimizations.refuse(id, 'tile source identity unavailable');
       return;
     }
-    if (![
-      '4eff9ae0718375f9c16b15ad75bab21d275ab592ea438351c44ccd2b6e041686',
+    var tileLibraries = {
+      v1: '1228449734581dd68791dc0618e353edaa2f324c123fe812ccaf88583beb5c25',
+      latest: '74f87d2af9b905189bf23e965b5f7428af39bc6be631241222bec16b8a90a140'
+    };
+    if (identity.retail ? digest !== tileLibraries[identity.retail] : ![
       'c9e842cac582436cffadf0cd11983ab5ec37c9dae619ac0473f6f86dc1036832',
       'ebc98404226f51c05b0345fbcbaa0074ca5199fda1912aa0d022708b005e0317',
-      'b2d4ded21ef340df9c7f4ccc802134bab0dd297c1be392957a6a4f24ef53b300',
       '2bc535afc6a46e94647d822258fbefa0ad83171805bb1742f6405f49b236f7ff',
       'fa139f3943f5857b7e194c4bba3081cd2c9a3ecb46da60be96d501cc3a170f2f'
     ].includes(digest)) {
-      PMJS.optimizations.refuse(id, 'tile source identity changed', { digest: digest });
+      PMJS.optimizations.refuse(id, 'tile source identity changed', { digest: digest, pluginGraph: identity.digest });
       return;
     }
     var animationWriter = retained.flushAnimation;

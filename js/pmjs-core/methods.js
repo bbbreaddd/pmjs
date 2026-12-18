@@ -17,12 +17,11 @@
     return record.getTarget() || null;
   }
 
-  function methodSnapshot(record) {
+  function propertySnapshot(target, key) {
     try {
-      var target = targetOf(record);
       var owner = target;
       while (owner) {
-        var descriptor = Object.getOwnPropertyDescriptor(owner, record.method);
+        var descriptor = Object.getOwnPropertyDescriptor(owner, key);
         if (descriptor) return { target: target, owner: owner, descriptor: descriptor };
         owner = Object.getPrototypeOf(owner);
       }
@@ -31,6 +30,11 @@
       // Missing diagnostic evidence must not change guest plugin execution.
       return null;
     }
+  }
+
+  function methodSnapshot(record) {
+    try { return propertySnapshot(targetOf(record), record.method); }
+    catch (_) { return null; }
   }
 
   function sameSnapshot(before, after) {
@@ -129,9 +133,15 @@
   PMJS.methods = {
     sourceOf: sourceOf,
     assign: assign,
+    canReplace: function(target, key) {
+      var slot = propertySnapshot(target, key);
+      return !!slot && typeof slot.descriptor.value === 'function' && slot.descriptor.writable &&
+        (slot.owner === target || Object.isExtensible(target));
+    },
     fingerprint: fingerprint,
 
-    matchesSource: function(fn, expected) {
+    matchesSource: function(fn, expected, replacement) {
+      if (typeof fn === 'function' && replacement && fn === replacement.method) fn = replacement.original;
       if (typeof fn !== 'function') return false;
       var record = reviewedSources.get(fn);
       if (!record) {

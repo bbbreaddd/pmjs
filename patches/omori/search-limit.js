@@ -79,9 +79,7 @@
       ];
       var refused = methods.filter(function(row) {
         var fn = row[0][row[1]];
-        if (row[1] === 'isHalfTile' && PMJS.plugins && PMJS.plugins.yedHalfTile &&
-            fn === PMJS.plugins.yedHalfTile.method) return false;
-        return !PMJS.methods.matchesSource(fn, row[2]);
+        return !PMJS.methods.matchesSource(fn, row[2], row[1] === 'isHalfTile' && PMJS.plugins.yedHalfTile);
       });
       if (refused.length) {
         PMJS.optimizations.refuse(id, 'unrecognized search queries: ' + refused.map(function(row) { return row[1]; }).join(', ')); return;
@@ -590,11 +588,12 @@
       PMJS.phases.on('beforeBoot', id + '.qualification', function() {
         if (!PMJS.optimizations.isEnabled(id)) return;
         // YED can install its reviewed replacement after the initial method snapshot.
-        var halfTile = PMJS.plugins.yedHalfTile;
-        if (halfTile && method(Game_Map.prototype, 'isHalfTile') === halfTile.method) {
-          var row = methods.find(function(entry) { return entry[0] === Game_Map.prototype && entry[1] === 'isHalfTile'; });
-          row[2] = halfTile.method;
-          sets.set('isHalfTile', new Set([halfTile.method]));
+        var row = methods.find(function(entry) { return entry[0] === Game_Map.prototype && entry[1] === 'isHalfTile'; });
+        var current = method(Game_Map.prototype, 'isHalfTile');
+        var replacement = PMJS.plugins.yedHalfTile;
+        if (replacement && current === replacement.method && row[2] === replacement.original) {
+          row[2] = current;
+          sets.set('isHalfTile', new Set([current]));
         }
         if (!lifecycleEnabled()) return;
         databaseSourcesReviewed();

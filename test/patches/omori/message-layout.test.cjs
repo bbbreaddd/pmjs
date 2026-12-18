@@ -2,11 +2,13 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const vm=require('node:vm');
+const {runModule}=require('../../helpers/runtime-context.cjs');
 const fs=require('node:fs');
 const source=fs.readFileSync(require.resolve('../../../patches/omori/message-layout.js'),'utf8');
 function fixture(){
  const c=vm.createContext({});
  vm.runInContext(`
+ var Yanfly={Core:{Window_refreshAllParts(){}}};
  var refreshes=0,contents=0;
  var Graphics={boxWidth:640,boxHeight:480};
  function Window(){};
@@ -20,9 +22,12 @@ function fixture(){
  adjustWindowSettings(){this.width=this.windowWidth();this.height=Math.min(this.windowHeight(),Graphics.boxHeight);if(Math.abs(Graphics.boxHeight-this.height)<this.lineHeight())this.height=Graphics.boxHeight;this.createContents();this.x=(Graphics.boxWidth-this.width)/2;}
  });
  var reference=Window_Message.prototype.adjustWindowSettings;
- var PMJS={omori:{sourceIdentity(){return {reviewed:true};}},optimizations:{register(){},isEnabled(){return true;},refuse(){}},methods:{matchesSource(){return true;}},phases:{on(p,id,f){f();}}};
+ var PMJS={omori:{sourceIdentity(){throw Error('unrelated plugin');}},optimizations:{register(){},isEnabled(){return true;},refuse(){}},phases:{on(p,id,f){f();}}};
  var w=new Window_Message();
- `,c);vm.runInContext(source,c);return s=>vm.runInContext(s,c);
+ `,c);
+ runModule(c,'js/pmjs-core/methods.js');
+ c.PMJS.methods.matchesSource=()=>true;
+ vm.runInContext(source,c);return s=>vm.runInContext(s,c);
 }
 test('unchanged dimensions avoid rebuilds while replacing contents each time',()=>{
  const run=fixture();run('w.adjustWindowSettings();w.adjustWindowSettings()');
@@ -41,4 +46,11 @@ test('changed helpers and per-instance accessors retain ordinary traversal',()=>
 test('contents exceptions propagate after final geometry is applied',()=>{
  const run=fixture();assert.throws(()=>run('w._width=1;w.createContents=function(){throw Error("contents");};w.adjustWindowSettings()'),/contents/);
  assert.equal(run('w.width'),608);assert.equal(run('refreshes'),1);
+});
+
+test('changed nested refresh helpers preserve both authored size writes',()=>{
+ const run=fixture();run('w._refreshFrame=function(){};w.adjustWindowSettings()');
+ assert.equal(run('refreshes'),2);
+ const other=fixture();other('Yanfly.Core.Window_refreshAllParts=function(){};w.adjustWindowSettings()');
+ assert.equal(other('refreshes'),2);
 });

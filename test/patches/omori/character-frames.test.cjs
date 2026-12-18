@@ -16,7 +16,8 @@ function fixture(qualified=true){
   const custom={};for(const key of ['patternWidth','patternHeight','characterBlockX','characterBlockY','characterPatternX','characterPatternY']){Sprite.prototype[key]=function(){throw new Error('composed helper called');};custom['Sprite_Character_'+key]=function(){};}
   const base={Sprite_Character_updateCharacterFrame(){}},emf={SpriteCharacter_patternWidth(){}};
   const c=loadPmjsRuntime({Sprite_Character:Sprite,_TDS_:{CustomCharacterRectangles:custom,OmoriBASE:base},ModernAlgebra:{EMF:emf},$gameMap:{tileWidth:()=>32,tileHeight:()=>48},
-    PMJS:{omori:{sourceIdentity:()=>({reviewed:qualified,digest:qualified?'48c9f0905ec88a61d0650a12135dfaad95b5757315362f29a381eaf7c33e7d0a':'unknown',mods})},methods:{matchesSource:()=>true},optimizations:{register(){},isEnabled:()=>true,refuse(){}},phases:{on(_p,_id,fn){fn();}}}},[]);
+    PMJS:{omori:{modSourceIdentity:()=>mods,sourceIdentity(){throw Error('unrelated plugin');}},optimizations:{register(){},isEnabled:()=>true,refuse(){}},phases:{on(_p,_id,fn){fn();}}}},['js/pmjs-core/methods.js']);
+  c.PMJS.methods.matchesSource=()=>qualified;
   runModule(c,'patches/omori/character-frames.js');return {c,mods,calls,custom,base,emf,Sprite,sprite:new Sprite()};
 }
 test('compiled character frames retain ordinary, big, extra-frame, custom and single-frame coordinates',()=>{
@@ -56,5 +57,14 @@ test('every replaced frame helper and alias returns to ordinary dispatch',()=>{
   }
   for(const edit of [f=>{f.base.Sprite_Character_updateCharacterFrame=()=>0;},f=>{f.emf.SpriteCharacter_patternWidth=()=>0;}]){
     const f=fixture();edit(f);f.sprite.updateCharacterFrame();assert.equal(f.sprite.fallback,1);
+  }
+});
+
+test('removing a character alias owner at runtime delegates to the authored method',()=>{
+  for(const key of ['_TDS_', 'ModernAlgebra']){
+    const f=fixture();
+    f.c[key]=null;
+    f.sprite.updateCharacterFrame();
+    assert.equal(f.sprite.fallback,1);
   }
 });

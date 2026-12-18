@@ -377,3 +377,17 @@ test('reviewed function fingerprints are reused while replacements and changed a
   assert.equal(ctx.PMJS.methods.matchesSource(replacement, digest), false);
   assert.equal(hashes, 2);
 });
+
+test('optional replacements require a writable data method and room to shadow inherited methods', () => {
+  const { canReplace } = context().PMJS.methods;
+  const owner = { update() {} };
+  const child = Object.create(owner);
+  assert.equal(canReplace(child, 'update'), true);
+  Object.preventExtensions(child);
+  assert.equal(canReplace(child, 'update'), false);
+  Object.preventExtensions(owner);
+  assert.equal(canReplace(owner, 'update'), true);
+  Object.freeze(owner);
+  assert.equal(canReplace(Object.create(owner), 'update'), false);
+  assert.equal(canReplace({ get update() { throw Error('unexpected read'); } }, 'update'), false);
+});

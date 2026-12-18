@@ -20,9 +20,9 @@
     method: 'isHalfTile', unavailableReason: 'missing half-tile query',
     recognized: ['d70c76e7841074447fc5ccd4295d0e2a5fb2a71d8a7bdb1860b15ab93fe5ac0b'],
     refusalReason: 'unrecognized half-tile query',
-    replace: function() {
+    replace: function(original) {
       var previous, parsed, hits = 0;
-      PMJS.plugins.yedHalfTile = Object.freeze({ method: isHalfTile, get hits() { return hits; } });
+      PMJS.plugins.yedHalfTile = Object.freeze({ method: isHalfTile, original: original, get hits() { return hits; } });
       function isHalfTile() {
         // Read the live parameter once, including when supplied by an accessor.
         var value = YED_TiledParameters['Half-tile movement'];

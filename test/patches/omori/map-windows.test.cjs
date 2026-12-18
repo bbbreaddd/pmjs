@@ -43,7 +43,7 @@ function fixture(installed=true,qualified=true,qte=false,virtualKeyboard=false){
   class Skip extends Window{constructor(){super('skip');calls.skip++;}}
   const c=loadPmjsRuntime({ImageManager:{reserveSystem(name,hue,id){reservations.push({name,hue,id});}},Scene_Map,Scene_Base,Window_SkipCutscene:Skip,Window_OmoriMapQTESmash:Qte,Window_OmoriStopTheArrow:Qte,Window_OmoriHitTheMark:Qte,PIXI:{Container},$gameSystem:system,$gameMessage:message,$gameTemp:temp,
     Yanfly:yf,Olivia:{SkipCutscene:{___Scene_Map_createAllWindows___:baseAll}},_TDS_:{OmoriBASE:{Scene_Map_createMessageWindow:Scene_Map.prototype.createMessageWindow}},
-    $plugins:[],readGameBytes:()=>Buffer.from(''),__pmjsBuiltinRequire(name){return name==='node:crypto'?{createHash:()=>({update(){return this;},digest:()=> '48c9f0905ec88a61d0650a12135dfaad95b5757315362f29a381eaf7c33e7d0a'})}:require(name);},
+    $plugins:[],readGameBytes:()=>Buffer.from(''),__pmjsBuiltinRequire(name){return name==='node:crypto'?{createHash:()=>({copy(){return this;},update(){return this;},digest:()=> '48c9f0905ec88a61d0650a12135dfaad95b5757315362f29a381eaf7c33e7d0a'})}:require(name);},
     PMJS:{omori:{modSourceIdentity:()=>mods},methods:{matchesSource:(_fn,hash)=>qualified && (hash!=='db9de84330ed31a88de3d013ed8a9109897e9cceb619defad5f7541403186ddd' || virtualKeyboard)},optimizations:{register(){},isEnabled:()=>true,refuse(){}},phases:{on(_phase,_id,fn){fn();}}}},[]);
   if(installed){runModule(c,'patches/omori/source-contract.js');runModule(c,'patches/omori/map-windows.js');}
   if(installed && qualified){const initial=new Scene_Map();initial.createMessageWindow();if(qte)initial.createQTEWindows();calls.message=0;qteCalls.length=0;}

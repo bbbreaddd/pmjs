@@ -4,9 +4,13 @@
   PMJS.optimizations.register({id:id,owner:'pmjs-omori',fallback:'authored collision-map construction'});
   PMJS.phases.on('beforeBoot',id,function(){
     if(!PMJS.optimizations.isEnabled(id))return;
-    var identity;
-    try{identity=PMJS.omori.sourceIdentity();}catch(error){PMJS.optimizations.refuse(id,'collision sources unavailable');return;}
-    var p=Game_Map.prototype,hashes={
+    var mods;
+    try{mods=PMJS.omori.modSourceIdentity && PMJS.omori.modSourceIdentity();}catch(error){PMJS.optimizations.refuse(id,'collision sources unavailable');return;}
+    var p=Game_Map.prototype;
+    if(!PMJS.methods.canReplace(p,'_setupCollision')){PMJS.optimizations.refuse(id,'_setupCollision is not a writable method');return;}
+    var hashes={
+      width:'534c56c5ec894a95f7b3f04087821e890f7ce5942c767b710ccbeffbf5e881b0',
+      height:'e73277cb4abb04863468ebe53d5a74c11abee87eb73f1c69141807c0be572955',
       _setupCollision:'44e5d554be06945d0780830c64d55ba0ba3845bd3688467566875baa1b7d524d',
       _setupCollisionFull:'bafc21447f1b633e0493738f3299f7e2811805cb33eea22b0988832082bff2e3',
       _setupCollisionArrow:'e15c016e357622b1f781d5968e7b19eef3673c6fe0dd3a49ebabbe11abd41c88',
@@ -15,21 +19,18 @@
       _initializeMapLevel:'fa93204772ea3889dbb30e9884be2fa27b46e86e7fe55505bd60b13748a17e0d',
       isHalfTile:'d70c76e7841074447fc5ccd4295d0e2a5fb2a71d8a7bdb1860b15ab93fe5ac0b'
     };
-    if(!identity.reviewed ||
-        !Object.keys(hashes).every(function(key){
-          if(key==='isHalfTile' && PMJS.plugins && PMJS.plugins.yedHalfTile &&
-              p[key]===PMJS.plugins.yedHalfTile.method)return true;
-          return PMJS.methods.matchesSource(p[key],hashes[key]);
+    if(!Object.keys(hashes).every(function(key){
+          return PMJS.methods.matchesSource(p[key],hashes[key],key==='isHalfTile' && PMJS.plugins.yedHalfTile);
         })){
       PMJS.optimizations.refuse(id,'unrecognized collision construction');return;
     }
-    var original=p._setupCollision,methods={width:p.width,height:p.height};
+    var original=p._setupCollision,methods={};
     Object.keys(hashes).forEach(function(key){if(key!=='_setupCollision')methods[key]=p[key];});
     var stats={maps:0,propertyLookups:0};
     PMJS.omoriTiledCollision={diagnostics:function(){return Object.assign({},stats);}};
     p._setupCollision=function(){
       if(PMJS.omoriSearchQualification)PMJS.omoriSearchQualification.invalidateMap(this);
-      if(identity.mods && !identity.mods.valid ||
+      if(mods && !mods.valid ||
           !Object.keys(methods).every(function(key){return this[key]===methods[key];},this) || this.isHalfTile())return original.apply(this,arguments);
       var layers=this.tiledData && this.tiledData.layers;
       if(!Array.isArray(layers) || !layers.every(function(layer){return layer && (!layer.properties || !layer.properties.collision || Array.isArray(layer.data));}))return original.apply(this,arguments);

@@ -6,8 +6,10 @@
     if(!PMJS.optimizations.isEnabled(id))return;
     var identity;
     try{identity=PMJS.omori.sourceIdentity();}catch(error){PMJS.optimizations.refuse(id,'map sources unavailable');return;}
-    if(!identity.reviewed ||
-        !NativeHost.assets || !NativeHost.assets.mapPreparationEnabled ||
+    if(!identity.reviewed){
+      PMJS.optimizations.refuse(id,'unreviewed map image sources',{digest:identity.digest});return;
+    }
+    if(!NativeHost.assets || !NativeHost.assets.mapPreparationEnabled ||
         typeof NativeHost.images.loadAsync!=='function' || typeof NativeHost.images.loadEncryptedAsync!=='function'){
       PMJS.optimizations.refuse(id,'prepared map image loading unavailable');return;
     }

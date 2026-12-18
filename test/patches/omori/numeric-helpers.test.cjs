@@ -1,15 +1,16 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs');
 const {loadPmjsRuntime}=require('../../helpers/runtime-context.cjs');
-function fixture(qualified=true){
+function fixture(qualified=true, beforeInstall=""){
   const mods={valid:true};
-  const c=loadPmjsRuntime({PMJS:{omori:{sourceIdentity:()=>({reviewed:qualified,digest:qualified?'48c9f0905ec88a61d0650a12135dfaad95b5757315362f29a381eaf7c33e7d0a':'unknown',mods})},
-    methods:{matchesSource:()=>true},optimizations:{register(){},isEnabled:()=>true,refuse(){}},phases:{on(_p,_id,fn){fn();}}}},[]);
+  const c=loadPmjsRuntime({PMJS:{omori:{modSourceIdentity:()=>mods,sourceIdentity(){throw Error('unrelated plugin');}},
+    optimizations:{register(){},isEnabled:()=>true,refuse(){}},phases:{on(_p,_id,fn){fn();}}}},['js/pmjs-core/methods.js']);
+  c.PMJS.methods.matchesSource=()=>qualified;
   vm.runInContext(`
     Number.prototype.clamp=function(min,max){return Math.min(Math.max(this,min),max);};
     Number.prototype.mod=function(n){return ((this%n)+n)%n;};
     var originalClamp=Number.prototype.clamp,originalMod=Number.prototype.mod;
-  `,c);vm.runInContext('void 0;\n'+fs.readFileSync(require.resolve('../../../patches/omori/numeric-helpers.js'),'utf8'),c);return {c,mods};
+  `,c);vm.runInContext(beforeInstall,c);vm.runInContext('void 0;\n'+fs.readFileSync(require.resolve('../../../patches/omori/numeric-helpers.js'),'utf8'),c);return {c,mods};
 }
 test('strict clamp matches authored primitives including signed zero, nonfinite values and coercing operands',()=>{
   const {c}=fixture();
@@ -46,4 +47,14 @@ test('non-number receivers and changed numeric coercion or Math functions retain
 test('clamp specialization preserves modulo identity used by pathfinding eligibility',()=>{
   const {c}=fixture();
   assert.equal(vm.runInContext('Number.prototype.mod===originalMod',c),true);
+});
+
+test('a locked clamp or guest accessor cannot be overwritten during boot',()=>{
+  for (const setup of [
+    "Object.defineProperty(Number.prototype,'clamp',{writable:false})",
+    "Object.defineProperty(Number.prototype,'clamp',{get(){throw Error('unexpected read')}})"
+  ]) {
+    const {c}=fixture(true,setup);
+    assert.equal(c.PMJS.omoriNumericHelpers,undefined);
+  }
 });

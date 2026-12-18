@@ -3,7 +3,7 @@ const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../../../patches/omori/autorun-index.js'), 'utf8');
 const sourceContract = fs.readFileSync(path.join(__dirname, '../../../patches/omori/source-contract.js'), 'utf8');
-function fixture({ enabled = true, recognized = true, unreadable = false, primed = false, modSources = null, plugins = [],
+function fixture({ retail, enabled = true, recognized = true, unreadable = false, primed = false, modSources = null, plugins = [],
   digest = '84d5cde4540aa73b02d9e60fbaf636d229cc8957f9b9b28c0f00ece295591369' } = {}) {
   function Game_Map() {}
   const original = Game_Map.prototype.setupAutorunCommonEvent = () => 'fallback';
@@ -11,7 +11,7 @@ function fixture({ enabled = true, recognized = true, unreadable = false, primed
   let install;
   const context = { Game_Map, $dataCommonEvents: [null], $plugins: plugins,
     $gameSwitches: { value: id => switches.has(id) },
-    __pmjsBuiltinRequire: name => name === 'node:buffer' ? { Buffer } : { createHash: () => ({ update(value) { hashInputs.push(value); return this; }, digest: () => digest }) },
+    __pmjsBuiltinRequire: name => name === 'node:buffer' ? { Buffer } : { createHash: () => ({ copy() { return this; }, update(value) { hashInputs.push(value); return this; }, digest: () => digest }) },
     readGameBytes() { if (unreadable) throw new Error('missing source'); return Buffer.alloc(0); },
     NativeHost: { fs: { readBytes() { throw new Error('raw encrypted reads are unavailable'); } } },
     PMJS: { omori: { modSourceIdentity: () => modSources }, methods: { matchesSource: () => recognized },
@@ -19,6 +19,7 @@ function fixture({ enabled = true, recognized = true, unreadable = false, primed
       phases: { on(_phase, _id, callback) { install = callback; } } } };
   vm.createContext(context);
   vm.runInContext(sourceContract, context);
+  if (retail) context.PMJS.omori.sourceIdentity = () => ({ reviewed: true, retail });
   if (primed) context.PMJS.omori.sourceIdentity();
   vm.runInContext(source, context); install();
   const map = new Game_Map(); map._interpreter = { setup(list) { selected.push(list); } };
@@ -47,9 +48,8 @@ test('changed execution hooks return to the original selector before using cache
   assert.equal(map.setupAutorunCommonEvent(), 'fallback');
 });
 test('qualified V1 and multilingual source graphs use decoded game files and preserve autorun selection', () => {
-  for(const digest of ['3fa40da1c03a6bc5ec8b5406c20e81de2235bd3700329d98815eda1bf8a4b6bd',
-    '4ba742bff415f762939fc1aa61d93ed3a95de7fe2764de19e6a93cbf82fed489']){
-    const { context, switches, selected, map, refused } = fixture({digest});
+  for (const retail of ['v1', 'latest']) {
+    const { context, switches, selected, map, refused } = fixture({ retail });
     const definition = event(5);
     context.$dataCommonEvents = [null, definition]; switches.add(5);
     assert.deepEqual(refused, []);

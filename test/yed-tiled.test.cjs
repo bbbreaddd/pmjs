@@ -440,8 +440,12 @@ test('deferred priority sprites join ordinary painting and restore before unsupp
 });
 
 test('half-tile query reuses only unchanged strings and follows live parameter changes', () => {
-  const { context: c } = fixture({ halfTile() { return false; }, reviewHalfTile: true });
+  function halfTile() { return false; }
+  const { context: c } = fixture({ halfTile, reviewHalfTile: true });
   const map = new c.Game_Map(), cache = c.PMJS.plugins.yedHalfTile;
+  assert.equal(c.PMJS.methods.matchesSource(map.isHalfTile, halfTile.toString(), cache), true);
+  assert.equal(c.PMJS.methods.matchesSource(() => map.isHalfTile(), halfTile.toString(), cache), false);
+  assert.equal(c.PMJS.methods.matchesSource(map.isHalfTile, halfTile.toString()), false);
   let reads = 0;
   c.YED_TiledParameters = { get 'Half-tile movement'() { reads++; return 'False'; } };
   assert.equal(map.isHalfTile(), false);

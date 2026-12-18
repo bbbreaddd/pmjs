@@ -6,7 +6,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.resolve(__dirname, '../../../patches/omori/tile-point-revisions.js'), 'utf8');
 const acceptedDigest = 'ebc98404226f51c05b0345fbcbaa0074ca5199fda1912aa0d022708b005e0317';
-function fixture({ digest = acceptedDigest, unreadable = false, realAnimation = false, modSources = null,
+function fixture({ retail, digest = acceptedDigest, unreadable = false, realAnimation = false, modSources = null,
   plugins = [{name:'YED_Tiled',status:true}] } = {}) {
   function RectTileLayer() { this.pointsBuf = []; }
   RectTileLayer.prototype.addRect = function(value) { this.pointsBuf.push(value); };
@@ -30,9 +30,14 @@ function fixture({ digest = acceptedDigest, unreadable = false, realAnimation = 
         actualMethods.matchesSource(fn, expected) : accepted.has(fn), fingerprint: () => digest },
       optimizations: { register() {}, isEnabled: () => true, refuse(_id, reason) { refused.push(reason); }, reportFallback() {} },
       phases: { on(_phase, _id, callback) { install = callback; } } },
-    __pmjsBuiltinRequire: name => name === 'node:buffer' ? { Buffer } : ({ createHash() { return { update(value) { hashInputs.push(value); return this; }, digest: () => digest }; } }),
+    __pmjsBuiltinRequire: name => name === 'node:buffer' ? { Buffer } : ({ createHash() { return { copy() { return this; }, update(value) { hashInputs.push(value); return this; }, digest: () => digest }; } }),
     readGameBytes() { if (unreadable) throw new Error('missing'); return Buffer.alloc(0); },
     NativeHost: { fs: { readBytes() { throw new Error('raw encrypted reads are unavailable'); } } } };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../../../patches/omori/source-contract.js'), 'utf8'), context);
+  if (retail) {
+    context.PMJS.omori.sourceIdentity = () => ({ reviewed: true, retail });
+    context.PMJS.omori.tileSourceDigest = () => digest;
+  }
   vm.runInNewContext(source, context);
   return { context, install, refused, RectTileLayer, retained, hashInputs };
 }
@@ -67,9 +72,14 @@ test('recognized writers advance revisions without replacing guest arrays', () =
 });
 
 test('qualified V1 and multilingual source graphs support decoded files and revision invalidation', () => {
-  for(const digest of ['b2d4ded21ef340df9c7f4ccc802134bab0dd297c1be392957a6a4f24ef53b300',
-    '4eff9ae0718375f9c16b15ad75bab21d275ab592ea438351c44ccd2b6e041686']){
-    const { context, install, RectTileLayer, refused } = fixture({digest});
+  for (const [retail, digest] of [
+    ['v1', '1228449734581dd68791dc0618e353edaa2f324c123fe812ccaf88583beb5c25'],
+    ['latest', '74f87d2af9b905189bf23e965b5f7428af39bc6be631241222bec16b8a90a140']
+  ]) {
+    const mismatch = fixture({ retail: retail === 'v1' ? 'latest' : 'v1', digest });
+    mismatch.install();
+    assert.deepEqual(mismatch.refused, ['tile source identity changed']);
+    const { context, install, RectTileLayer, refused } = fixture({ retail, digest });
     install();
     assert.deepEqual(refused, []);
     const layer = new RectTileLayer(); layer.addRect(1);
