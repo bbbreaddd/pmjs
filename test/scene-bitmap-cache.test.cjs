@@ -91,6 +91,21 @@ test('picture-prefix snapshots draw the live tail afterward in painter order', (
   assert.equal(packet.values[41 + 4], 12);
   assert.equal(packet.values[3 * 41 + 4], 90);
   assert.equal(packet.metadata[3 * 7 + 1], 1, 'the marker uses the picture container transform');
+  sandbox.PMJS.mv.pictureLayerCache.validate = () => ({start:6,end:27});
+  sandbox.nativeSceneRenderer = {bindTexture(){}};
+  snapshot.texture.baseTexture.source._renderImage={handle:22,width:32,height:32};
+  snapshot.vertexData=[0,-3,32,-3,32,29,0,29];
+  assert.equal(sandbox.submitNativeScene(root), true);
+  const split=submitted[1];
+  assert.deepEqual(split.metadata.filter((_, index) => index % 7 === 0), [0, 0, 1, 1, 1]);
+  for(const [index,y,start,height] of [[2,-3,0,6],[3,24,27,5]]){
+    const v=split.values.slice(index*41,(index+1)*41);
+    assert.deepEqual(v.slice(0,6),[0,y,32,y,32,y+height]);
+    assert.deepEqual(v.slice(15,17),[0,y+height]);
+    assert.deepEqual(v.slice(9,15),[0,start,32,height,32,height]);
+    assert.equal(split.metadata[index*7+2],22);
+  }
+  assert.equal(split.values[4 * 41 + 4], 90, 'the live marker follows both strips');
 });
 
 test('offscreen preparation skips the cache being captured but still builds its children', () => {

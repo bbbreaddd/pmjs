@@ -2,6 +2,7 @@
 #include <tuple>
 #include "node_addon_internal.hpp"
 #include "assets/asset_processor.hpp"
+#include <algorithm>
 #include <cmath>
 #include <chrono>
 #include <span>
@@ -713,6 +714,33 @@ napi_value imageMemory(napi_env env, napi_callback_info info) try {
 }
 
 
+napi_value longestEmptyRows(napi_env env, napi_callback_info info) try {
+  const auto handle = asUint32(env, arguments(env, info, 1).at(0));
+  auto& images = host(env).images;
+  const auto image = images.inspect(handle);
+  if (!image || !images.isRenderTarget(handle)) return undefined(env);
+  const auto pixels = images.readPixelsRegion(handle, 0, 0, image->width, image->height);
+  if (!pixels) return undefined(env);
+
+  const auto stride = image->width * 4;
+  int start = 0, end = 0, run = 0;
+  for (int y = 0; y < image->height; ++y) {
+    const auto row = pixels->rgba.begin() + y * stride;
+    // Premultiplied RGB can contribute even when alpha is zero.
+    if (std::any_of(row, row + stride, [](std::uint8_t channel) { return channel != 0; })) {
+      run = y + 1;
+    } else if (y + 1 - run > end - start) {
+      start = run;
+      end = y + 1;
+    }
+  }
+  if (start == end) return undefined(env);
+  const auto result = moduleObject(env);
+  check(env, napi_set_named_property(env, result, "start", number(env, start)), "cannot set first empty row");
+  check(env, napi_set_named_property(env, result, "end", number(env, end)), "cannot set empty row limit");
+  return result;
+} catch (const std::exception& error) { return throwException(env, error); }
+
 napi_value isOpaqueImage(napi_env env, napi_callback_info info) try {
   const auto args = arguments(env, info, 1);
   const auto opaque = host(env).images.isOpaque(asUint32(env, args.at(0)));
@@ -786,6 +814,7 @@ void registerResourceBindings(napi_env env, napi_value exports) {
   napi_value images = moduleObject(env);
   method(env, images, "load", loadImage);
   method(env, images, "isOpaque", isOpaqueImage);
+  method(env, images, "longestEmptyRows", longestEmptyRows);
   method(env, images, "flushLoads", flushImageLoads);
   method(env, images, "loadAsync", loadImageAsync);
   method(env, images, "loadEncryptedAsync", loadEncryptedImageAsync);

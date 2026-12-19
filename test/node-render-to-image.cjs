@@ -56,6 +56,7 @@ const frame = native.canvas.captureScene();
 const topPixel = native.canvas.pixel(frame.handle, 8, 2);
 const bottomPixel = native.canvas.pixel(frame.handle, 8, 13);
 native.canvas.release(frame.handle);
+assert.equal(native.images.longestEmptyRows(rendered.handle), undefined);
 native.images.release(rendered.handle);
 const topRed = (topPixel >>> 24) & 0xff;
 if (topRed < 112 || topRed > 144 || ((topPixel >>> 16) & 0xff) > 15 ||
@@ -69,6 +70,19 @@ if (((bottomPixel >>> 8) & 0xff) < 240 ||
   throw new Error('GPU render image orientation is inverted: ' +
     bottomPixel.toString(16));
 }
+
+native.beginFrame();
+native.render.quad(0, 0, 16, 2, 0, 0, 0, 1);
+native.render.quad(0, 13, 16, 3, 0, 0, 0, 1);
+const bands = native.render.renderToImage(16, 16, { alphaMode: 'premultiplied' });
+assert.deepEqual(native.images.longestEmptyRows(bands.handle), { start: 2, end: 13 });
+native.images.release(bands.handle);
+assert.equal(native.images.longestEmptyRows(bands.handle), undefined);
+native.beginFrame();
+native.render.quad(15, 6, 1, 1, 1, 1, 1, 0.25);
+const sparse = native.render.renderToImage(16, 16, { alphaMode: 'premultiplied' });
+assert.deepEqual(native.images.longestEmptyRows(sparse.handle), { start: 7, end: 16 });
+native.images.release(sparse.handle);
 
 native.beginFrame();
 native.render.setRenderTargetSize(32, 8);

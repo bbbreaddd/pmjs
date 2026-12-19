@@ -69,7 +69,14 @@ try {
   cached.x=4;cached.y=3;
   const drawing=cached.addChild(block(0xff0000,0.5));
   const live=frame(stage);
+  cached.y++;
+  const shifted=frame(stage);
+  assert.notDeepEqual(shifted,live);
+  cached.y--;
   cached.cacheAsBitmap=true;assert.deepEqual(frame(stage),live,'cache pixels match live rendering');
+  cached.y++;
+  assert.deepEqual(frame(stage),shifted,'cached vertices follow a one-pixel translation');
+  cached.y--;
   drawing.clear();drawing.beginFill(0x00ff00,0.5);drawing.drawRect(0,0,8,6);drawing.endFill();
   assert.deepEqual(frame(stage),live,'cache retains its snapshot after source changes');
   cached.cacheAsBitmap=false;const changed=frame(stage);assert.notDeepEqual(changed,live);

@@ -53,8 +53,51 @@ function fixture() {
     screen:{width:816,height:624},bindTexture(){}};
   const frame=()=>cache.prepare(stage,renderer);
   const settle=()=>{for(let i=0;i<9;i++)frame();};
-  return {cache,layer,stage,renderer,frame,settle,NativeImage};
+  return {cache,layer,stage,renderer,frame,settle,NativeImage,realm};
 }
+
+test('a large transparent span belongs to one picture snapshot across translations',()=>{
+  const {cache,layer,renderer,realm,settle}=fixture();
+  const checks=[];
+  const gap={start:96,end:624};
+  realm.NativeHost={images:{longestEmptyRows(handle){checks.push(handle);return handle===7?gap:undefined;}}};
+  realm.nativePlainSpriteBinding=s=>!s._filters;
+  realm.PIXI.Sprite=layer.constructor;
+  realm.PIXI.SCALE_MODES={NEAREST:1};
+  renderer.width=816; renderer.height=624;
+  settle();
+  const image={handle:7,width:816,height:720};
+  const source={_renderImage:image};
+  realm.nativeTextureSource=s=>s._renderImage||s._nativeImage;
+  const sprite=layer._cacheData.sprite=new realm.PIXI.Sprite();
+  const base={source,resolution:1,scaleMode:1,__pmjsPremultiplied:true};
+  sprite.texture={baseTexture:base,_frame:{x:0,y:0,width:816,height:720}};
+  let top=-48;
+  sprite.calculateVertices=()=>{sprite.vertexData=[0,top,816,top,816,720+top,0,720+top];};
+  const rows=()=>cache.validate(layer,renderer,true);
+  assert.ok(!cache.validate(layer,renderer,false));
+  assert.equal(rows(),gap);
+  top++;
+  assert.equal(rows(),gap);
+  top+=0.5;
+  assert.ok(!rows());
+  top=-48;
+  base.scaleMode=0;
+  assert.ok(!rows());
+  base.scaleMode=1;
+  sprite._filters=[{}];
+  assert.ok(!rows());
+  sprite._filters=null;
+  assert.equal(rows(),gap);
+  assert.deepEqual(checks,[7]);
+  source._renderImage={...image,handle:8};
+  assert.ok(!rows());
+  assert.ok(!rows());
+  assert.deepEqual(checks,[7,8]);
+  layer.children[0].transform.localTransform.ty++;
+  assert.ok(!rows());
+  assert.equal(cache.diagnostics().active,false);
+});
 
 test('late producer mutations invalidate a snapshot at its render turn',()=>{
   const f=fixture(); f.settle();

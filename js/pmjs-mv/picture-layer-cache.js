@@ -2,7 +2,8 @@ PMJS.mv = PMJS.mv || {};
 PMJS.mv.pictureLayerCache = (function() {
   var current = null;
   var capturing = false;
-  var counters = { captures: 0, hits: 0, invalidations: 0, fallbacks: 0, failures: 0 };
+  var counters = { captures: 0, hits: 0, invalidations: 0, fallbacks: 0, failures: 0,
+    rowScans: 0, splitFrames: 0 };
   function release(state) {
     if (state && state.owned) {
       var transform = Object.getOwnPropertyDescriptor(state.node, 'updateTransform');
@@ -24,6 +25,7 @@ PMJS.mv.pictureLayerCache = (function() {
         } else if (!method.own || !descriptor) delete state.node[method.name];
       });
       state.owned = false;
+      state.rows = null;
       counters.invalidations++;
     }
   }
@@ -168,6 +170,7 @@ PMJS.mv.pictureLayerCache = (function() {
     try {
       node.children = children.slice(0, count);
       node._initCachedDisplayObject(renderer);
+      state.rows = null;
       // Keep guest transform callbacks running even while the pixels are reused.
       node.updateTransform = node._cacheData.originalUpdateTransform;
       if (!state.transformOwn) delete node.updateTransform;
@@ -191,12 +194,40 @@ PMJS.mv.pictureLayerCache = (function() {
       node.__pmjsBuildingBitmapCache = false;
     }
   }
-  function validate(node, renderer) {
-    // Earlier render producers can change a later layer after transform preparation.
-    if (!capturing && current && current.node === node && current.owned &&
-        !equalPrefix(current.captured, signature(node, renderer, current), current.count)) {
-      release(current); current.signature = null; current.stable = [];
+  function snapshotGap(state, renderer) {
+    var sprite = state.node._cacheData.sprite;
+    if (!sprite || sprite.constructor !== PIXI.Sprite || sprite.blendMode || sprite.pluginName !== 'sprite' ||
+        !nativePlainSpriteBinding(sprite)) return;
+    var texture = sprite.texture, base = texture.baseTexture, frame = texture._frame;
+    var image = base.source && base.source._renderImage;
+    if (!image || !frame || image.width !== renderer.width || image.height <= renderer.height ||
+        base.resolution !== 1 || base.scaleMode !== PIXI.SCALE_MODES.NEAREST ||
+        !base.__pmjsPremultiplied || texture.rotate || texture.trim || texture.__pmjsStandaloneBitmapRegion ||
+        frame.x || frame.y || frame.width !== image.width || frame.height !== image.height ||
+        nativeTextureSource(base.source) !== image) return;
+
+    sprite.calculateVertices();
+    var v = sprite.vertexData, top = v[1], bottom = top + image.height;
+    if (!Number.isInteger(top) || v[0] !== 0 || v[2] !== image.width || v[3] !== top ||
+        v[4] !== image.width || v[5] !== bottom || v[6] !== 0 || v[7] !== bottom) return;
+    // A new render replaces the native image. Cache negative scans as well.
+    if (!state.rows || state.rows.image !== image) {
+      counters.rowScans++;
+      state.rows = { image: image, gap: NativeHost.images.longestEmptyRows(image.handle) };
     }
+    var gap = state.rows.gap;
+    if (!gap || gap.end - gap.start < renderer.height / 2) return;
+    counters.splitFrames++;
+    return gap;
+  }
+  function validate(node, renderer, screen) {
+    // Earlier render producers can change a later layer after transform preparation.
+    if (capturing || !current || current.node !== node || !current.owned) return false;
+    if (!equalPrefix(current.captured, signature(node, renderer, current), current.count)) {
+      release(current); current.signature = null; current.stable = [];
+      return false;
+    }
+    if (screen && renderer.renderingToScreen && renderer.resolution === 1) return snapshotGap(current, renderer);
   }
   return { prepare: prepare, validate: validate, release: function() { release(current); current = null; },
     tail: function(node) {
