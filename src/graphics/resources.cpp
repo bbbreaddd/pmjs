@@ -1385,7 +1385,7 @@ std::optional<ImageInfo> ImageStore::createImage(int width, int height,
   const auto texture = palette ? 0U : uploadTexture(width, height, pixels, storage, 0, false, bgra);
   if (!texture && !palette) return std::nullopt;
   if (!palette) ++textureCreates_;
-  ++textureEpoch_;
+  ++imageLifetimeEpoch_;
   if (pixels && !palette) {
     textureUploadBytes_ += static_cast<std::uint64_t>(width) *
         static_cast<std::uint64_t>(height) * channels;
@@ -2200,7 +2200,8 @@ void ImageStore::destroySlot(std::size_t index) {
   slot.sceneryFirstMaterializationCaller.clear();
   clearPremultipliedTexture(slot);
   if (!slot.cacheKey.empty()) pathCache_.erase(slot.cacheKey);
-  ++textureEpoch_;
+  // Tile layers retain their sources. Recycling this slot only affects GL name reuse.
+  ++imageLifetimeEpoch_;
   if (!slot.sharedTexture) glDeleteTextures(1, &slot.texture);
   gpuBytes_ -= slot.mipmapBytes;
   slot.mipmapBytes = 0;

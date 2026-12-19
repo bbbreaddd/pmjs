@@ -6,10 +6,11 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
-test('disabled OMORI screen effects stay disabled across creation and option changes', () => {
+function screenEffects(globals = {}) {
   const loaded = new Map();
   const phases = new Map();
   const context = {
+    ...globals,
     ConfigManager: { screenEffectsEnabled: false },
     Spriteset_Base: function Spriteset_Base() {},
     PMJS: {
@@ -25,7 +26,7 @@ test('disabled OMORI screen effects stay disabled across creation and option cha
     this._ase_zblur_filter = { enabled: true };
     this._ase_glow_filter = { enabled: true };
     this._ase_wave_filter = { enabled: true };
-    this._ase_dist_filter = { enabled: true };
+    this._ase_dist_filter = context.distortion || { enabled: true };
     this.otherFilter = { enabled: true };
   };
   context.Spriteset_Base.prototype.update = function() {
@@ -37,7 +38,11 @@ test('disabled OMORI screen effects stay disabled across creation and option cha
     context);
   loaded.get('Aries001_AnimationScreenEffects')();
   phases.get('afterGuestPlugins')();
+  return context;
+}
 
+test('disabled OMORI screen effects stay disabled across creation and option changes', () => {
+  const context = screenEffects();
   const spriteset = new context.Spriteset_Base();
   spriteset.createScreenEffectFilters();
   const names = ['_ase_blur_filter', '_ase_zblur_filter', '_ase_glow_filter',
@@ -54,6 +59,42 @@ test('disabled OMORI screen effects stay disabled across creation and option cha
   assert.equal(spriteset.otherFilter.enabled, true);
 });
 
+test('a collected distortion filter retires only its own generated canvas cache entry', () => {
+  const cache = Object.create(null);
+  const registrations = [];
+  let finalize;
+  const context = screenEffects({
+    FinalizationRegistry: class {
+      constructor(callback) { finalize = callback; }
+      register(owner, entry) { registrations.push({ owner, entry }); }
+    },
+    PIXI: {
+      utils: { BaseTextureCache: cache },
+      BaseTexture: { removeFromCache(id) { delete cache[id]; } }
+    }
+  });
+  function create(id, ids = [id]) {
+    const canvas = { _pixiId: id };
+    const base = cache[id] = { source: canvas, textureCacheIds: ids };
+    context.distortion = { _canvas: canvas, texture: { baseTexture: base } };
+    new context.Spriteset_Base().createScreenEffectFilters();
+    return base;
+  }
+  const first = create('canvas_1');
+  assert.equal(registrations[0].owner, context.distortion);
+  assert.equal(cache.canvas_1, first);
+  context.ConfigManager.screenEffectsEnabled = true;
+  create('canvas_2');
+  const replacement = cache.canvas_2 = {};
+  create('named');
+  create('canvas_3', ['canvas_3', 'shared']);
+  assert.equal(registrations.length, 2);
+  for (const { entry } of registrations) finalize(entry);
+  assert.equal(cache.canvas_1, undefined);
+  assert.equal(first.source._pixiId, 'canvas_1');
+  assert.equal(cache.canvas_2, replacement);
+  assert.ok(cache.named && cache.canvas_3);
+});
 
 test('adapter can follow a plugin manifest without a trailing semicolon', () => {
   const registrations = [];

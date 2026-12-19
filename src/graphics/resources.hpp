@@ -347,6 +347,7 @@ class ImageStore {
   bool isRenderTarget(ImageHandle handle) const;
   std::optional<std::uint64_t> contentRevision(ImageHandle handle) const;
   std::uint64_t textureEpoch() const { return textureEpoch_; }
+  std::uint64_t samplingEpoch() const { return textureEpoch_ + imageLifetimeEpoch_; }
   bool ensureMipmaps(ImageHandle handle, bool premultiplied);
   const ImagePixels* readPixels(ImageHandle handle) const;
   using ResidentImageVisitor = std::function<void(const std::string&, const ImagePixels*, const std::string&)>;
@@ -592,6 +593,7 @@ class ImageStore {
   void markUsed(Slot& slot);
   std::size_t residentBytes(const Slot& slot) const;
   std::uint64_t textureEpoch_ = 0;
+  std::uint64_t imageLifetimeEpoch_ = 0;
   void destroySlot(std::size_t index);
   void clearPremultipliedTexture(Slot& slot);
   std::optional<ImageInfo> createDecoded(const ImagePixels& pixels,

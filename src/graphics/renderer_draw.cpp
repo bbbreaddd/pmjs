@@ -1252,10 +1252,11 @@ void Renderer::renderScene() {
   std::array<std::array<float, 4>, scene_packet::maxFilterDepth> rasterFrames{};
   // Deleted image textures can return under the same GL name with default sampling.
   const auto synchronizeImageTextureEpoch = [&] {
-    if (imageTextureEpoch_ != images_.textureEpoch()) {
+    const auto samplingEpoch = images_.samplingEpoch();
+    if (imageTextureEpoch_ != samplingEpoch) {
       textureNearestState_.clear();
       textureRepeatState_.clear();
-      imageTextureEpoch_ = images_.textureEpoch();
+      imageTextureEpoch_ = samplingEpoch;
     }
   };
   synchronizeImageTextureEpoch();

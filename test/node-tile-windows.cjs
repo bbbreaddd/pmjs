@@ -82,6 +82,19 @@ if(!process.argv.includes('--worker')){
         }finally{native.render.releaseTileLayer(ordinary);}
       }
       const a=views[1],b=views[2],combined=draw([a,b],true);
+      if(prepared){
+        const before=native.images.memory();
+        assert.ok(before.tileRegions>0);
+        const unrelated=native.images.loadBytes(fs.readFileSync(path.join(root,'tile0.png')));
+        try{
+          assert.ok(native.images.memory().textureCreates>before.textureCreates);
+          assert.equal(draw([a,b],true),combined);
+          assert.equal(native.images.memory().tileRegions,before.tileRegions,'new images preserve existing tile mappings');
+        }finally{native.images.release(unrelated.handle);}
+        assert.equal(native.images.memory().liveCount,before.liveCount);
+        assert.equal(draw([a,b],true),combined);
+        assert.equal(native.images.memory().tileRegions,before.tileRegions,'released images preserve existing tile mappings');
+      }
       native.render.releaseTileLayer(source);
       images.splice(0).forEach(i=>prepared?native.images.release(i.handle):native.canvas.release(i.handle));
       assert.equal(draw([a,b],true),combined,'view ownership retains released source');comparisons++;

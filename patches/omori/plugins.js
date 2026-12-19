@@ -50,6 +50,25 @@
             '_ase_blur_filter', '_ase_zblur_filter', '_ase_glow_filter',
             '_ase_wave_filter', '_ase_dist_filter'
           ];
+          // Aries creates a private displacement canvas for every spriteset.
+          // Pixi's generated cache key otherwise roots it after the filter dies.
+          var distortionCanvases = new FinalizationRegistry(function(entry) {
+            var base = entry.base.deref();
+            if (base && base.source && base.source._pixiId === entry.id &&
+                PIXI.utils.BaseTextureCache[entry.id] === base) {
+              PIXI.BaseTexture.removeFromCache(entry.id);
+            }
+          });
+          function trackDistortionCanvas(filter) {
+            var canvas = filter && filter._canvas;
+            var base = filter && filter.texture && filter.texture.baseTexture;
+            var id = canvas && canvas._pixiId;
+            if (!base || base.source !== canvas || typeof id !== 'string' ||
+                !/^canvas_[0-9]+$/.test(id) || !base.textureCacheIds ||
+                base.textureCacheIds.length !== 1 || base.textureCacheIds[0] !== id ||
+                PIXI.utils.BaseTextureCache[id] !== base) return;
+            distortionCanvases.register(filter, { id: id, base: new WeakRef(base) });
+          }
           function disableScreenEffects(target) {
             for (var index = 0; index < filterNames.length; index++) {
               var filter = target[filterNames[index]];
@@ -58,6 +77,7 @@
           }
           spriteset.createScreenEffectFilters = function() {
             var result = createFilters.apply(this, arguments);
+            trackDistortionCanvas(this._ase_dist_filter);
             if (!ConfigManager.screenEffectsEnabled) disableScreenEffects(this);
             return result;
           };

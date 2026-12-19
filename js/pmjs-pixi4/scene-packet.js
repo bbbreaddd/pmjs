@@ -823,7 +823,8 @@ function writeNativeSceneNode(node, parentIndex, forcedClip, forcedMask,
 }
 
 function prepareNativeBitmapCache(node, renderer, root) {
-  if (!node._cacheAsBitmap) return;
+  // A picture layer can start its own capture before the offscreen traversal.
+  if (!node._cacheAsBitmap || node.__pmjsBuildingBitmapCache) return;
   if (typeof node._initCachedDisplayObject !== 'function') {
     throw new Error('Pixi bitmap cache initializer is unavailable');
   }

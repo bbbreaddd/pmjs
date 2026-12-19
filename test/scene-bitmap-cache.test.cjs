@@ -93,6 +93,22 @@ test('picture-prefix snapshots draw the live tail afterward in painter order', (
   assert.equal(packet.metadata[3 * 7 + 1], 1, 'the marker uses the picture container transform');
 });
 
+test('offscreen preparation skips the cache being captured but still builds its children', () => {
+  const { sandbox, sprite } = makeHarness();
+  const layer = new sandbox.PIXI.Container();
+  const child = layer.addChild(new sandbox.PIXI.Container());
+  layer._cacheAsBitmap = child._cacheAsBitmap = true;
+  layer._cacheData = { sprite: null };
+  layer.__pmjsBuildingBitmapCache = true;
+  layer._initCachedDisplayObject = () => assert.fail('reentered the picture capture');
+  const snapshot = sprite();
+  child._initCachedDisplayObject = () => { child._cacheData = { sprite: snapshot }; };
+  sandbox.prepareNativeBitmapCaches(layer, {}, null, false);
+  assert.equal(child._cacheData.sprite, snapshot);
+  assert.equal(layer.__pmjsBuildingBitmapCache, true);
+  assert.equal(layer._cacheData.sprite, null);
+});
+
 test('nested bitmap caches build inside out and draw the parent snapshot', () => {
   const harness = makeHarness();
   const { sandbox, sprite } = harness;

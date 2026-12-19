@@ -23,6 +23,7 @@
     "message-layout.js",
     "tiled-sprites.js",
     "character-frames.js",
+    "character-glitch.js",
     "battle-pixi-transforms.js",
     "chain-skill-bitmap.js",
     "empty-character-sprites.js",
