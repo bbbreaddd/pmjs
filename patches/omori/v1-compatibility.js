@@ -24,6 +24,47 @@
         '$1if (ev && ev._fuku_trembleinfo) {');
     });
   });
+  var slotCount = 6;
+  PMJS.plugins.onLoaded('Omori Save & Load', 'port.omori.v1.save-slots', function() {
+    var scene = globalThis.Scene_OmoriFile?.prototype;
+    if (!String(scene?.onCommandWindowOk).includes('% 3') || !String(scene.createfileWindows).includes('i < 3')) return;
+    var create = scene.createfileWindows, input = scene.updateSelectInput;
+    scene.createfileWindows = function() {
+      create.call(this);
+      var rows = this._fileWindows;
+      var spacing = rows[1].y - rows[0].y;
+      while (rows.length < slotCount) {
+        var row = new Window_OmoriFileInformation(rows.length);
+        row.x = rows[0].x;
+        row.y = rows[0].y + spacing * rows.length;
+        rows.push(row);
+        this.addChild(row);
+      }
+    };
+    scene.onCommandWindowOk = function() {
+      var slot = this._canSave ? DataManager.lastAccessedSavefileId() : DataManager.latestSavefileId();
+      this._canSelect = true;
+      this._saveIndex = slot >= 1 && slot <= slotCount ? slot - 1 : 0;
+      this.updateSaveIndexCursor();
+    };
+    scene.updateSelectInput = function() {
+      var before = this._saveIndex;
+      input.call(this);
+      var row = this._fileWindows[before];
+      if (!row || before !== this._saveIndex || !this._canSelect || Input.isTriggered('ok')) return;
+      var step = row.y + row.height > Graphics.boxHeight ? -28 : row.y < (before ? 0 : 28) ? 28 : 0;
+      if (step) for (var entry of this._fileWindows) entry.y += step;
+    };
+    var reserve = scene.loadReservedBitmaps;
+    scene.loadReservedBitmaps = function() {
+      reserve.call(this);
+      for (var id = 5; id <= slotCount; id++) {
+        var actor = DataManager.loadSavefileInfo(id)?.actorData;
+        if (actor) ImageManager.reserveFace(actor.faceName, actor.faceIndex, this._imageReservationId);
+      }
+    };
+    applied('sixSaveSlots');
+  });
   var textHandler, configHandler, beforeText;
   function textSkipReady() { if (textHandler && configHandler) applied('textSkip'); }
   PMJS.plugins.onLoading('TDDP_NoFastForward', 'port.omori.v1.text-skip', function() {
@@ -115,6 +156,11 @@
         String(initialize).includes('TITLEDATA')) return;
     prototype.initialize = function() {
       var result = initialize.apply(this, arguments);
+      if (PMJS.omori.backports.sixSaveSlots && !this._canContinue) {
+        for (var id = 4; id <= slotCount; id++) {
+          if (StorageManager.exists(id)) this._canContinue = true;
+        }
+      }
       var titleData = DataManager.readFromFile('TITLEDATA');
       if (titleData) this._worldType = parseInt(titleData);
       if (![0, 444, 445, 446, 447, 448, 449].includes(this._worldType)) this._worldType = 0;
@@ -152,6 +198,37 @@
       if (typeof this.maxRows !== 'function') return 0;
       return maxTopRow.apply(this, arguments);
     };
+  });
+  PMJS.plugins.onLoaded('GTP_OmoriFixes', 'port.omori.v1.follow-up', function() {
+    var prototype = globalThis.Window_BattleLog?.prototype;
+    var update = prototype?.updateWaitCount;
+    if (typeof update !== 'function' || String(update).includes('ACS_SKILLS')) return;
+    var checks = new Set([46, 49, 52, 86, 89, 92, 126, 129, 132, 168, 171, 174]);
+    prototype.updateWaitCount = function() {
+      if (this._waitCount > 0 && BattleManager._phase !== 'battleEnd') {
+        var item = BattleManager._action?._item?.object();
+        if (item && DataManager.isSkill(item) && checks.has(item.id)) this._waitCount = 0;
+      }
+      return update.apply(this, arguments);
+    };
+    applied('followUpTiming');
+  });
+  PMJS.plugins.onLoaded('GTP_OmoriFixes', 'port.omori.v1.humphrey-retry', function() {
+    var manager = globalThis.BattleManager;
+    var setup = manager?.setup, retry = manager?.processRetry;
+    if (typeof setup !== 'function' || typeof retry !== 'function' || String(setup).includes('_bb1Name')) return;
+    manager.setup = function() {
+      var result = setup.apply(this, arguments);
+      $gameTemp._bb1Name = $gameTroop.isHumphreyBattle() ? $gameMap.battleback1Name() : undefined;
+      return result;
+    };
+    manager.processRetry = function() {
+      if ($gameTroop.isHumphreyBattle() && $gameTemp._bb1Name) {
+        $gameMap.changeBattleback($gameTemp._bb1Name, $gameMap.battleback2Name());
+      }
+      return retry.apply(this, arguments);
+    };
+    applied('humphreyRetry');
   });
   var retryOwner = 'port.omori.v1.battle-retry';
   PMJS.plugins.interceptLoad('Omori Battle System', retryOwner, function(next) {
@@ -205,11 +282,24 @@
     applied('menuGameOverFade');
   });
 
+  PMJS.plugins.onLoaded('GTP_OmoriFixes', 'port.omori.v1.follower-offset', function() {
+    var system = globalThis.Game_System?.prototype;
+    var after = system?.onAfterLoad;
+    if (typeof after !== 'function' || String(after).includes('_spriteOffsetX')) return;
+    system.onAfterLoad = function() {
+      var result = after.apply(this, arguments);
+      var first = $gamePlayer._followers?.follower(0);
+      if (first?._spriteOffsetX === 32 && first._spriteOffsetY === -18) {
+        first._spriteOffsetX = first._spriteOffsetY = 0;
+      }
+      return result;
+    };
+  });
   PMJS.plugins.onLoaded('GTP_OmoriFixes', 'port.omori.v1.save-index', function() {
     if (!globalThis.DataManager || !globalThis.Scene_OmoriTitleScreen || !NativeHost.storage ||
         typeof DataManager._restoreGlobalInfo === 'function') return;
 
-    var slotCount = 3;
+
     function hasSaveInfo(info) {
       return typeof info?.actorData?.faceName === 'string' && Number.isInteger(info.actorData.faceIndex);
     }

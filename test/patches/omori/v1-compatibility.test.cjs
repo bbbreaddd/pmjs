@@ -31,7 +31,7 @@ test('Continue rebuilds missing save metadata from readable player slots without
     selfSwitches: {}, selfVariables: {}, actors: {}, party: {}, map: { mapId: () => 87 }, player: {}
   };
   f.scope.NativeHost.storage = { stat(name) {
-    assert.equal(name, 'file1.rpgsave');
+    assert.ok(['file1.rpgsave', 'file6.rpgsave'].includes(name));
     return { mtimeMs: 12345 };
   } };
   f.scope.StorageManager = {
@@ -84,10 +84,12 @@ test('Continue rebuilds missing save metadata from readable player slots without
   f.scope.Scene_OmoriTitleScreen.prototype.commandContinue.call(title);
   assert.equal(writes.length, 1);
   assert.equal(reads.filter(slot => slot === 1).length, 1);
+  slots.set(6, 'healthy contents');
   slots.delete(0);
   f.scope.Scene_OmoriTitleScreen.prototype.commandContinue.call(title);
   assert.equal(writes.length, 2);
   assert.deepEqual(writes[1][1], writes[0][1]);
+  assert.deepEqual(writes[1][6], writes[0][1]);
 });
 
 test('party command scrolling tolerates missing row methods and preserves normal calculations', () => {
@@ -277,6 +279,11 @@ test('v1 title metadata falls back to the normal title for an unsupported world'
   `, context);
   loaded.get('Omori Title Screen')();
   const title = new scope.Scene_OmoriTitleScreen();
+  scope.NativeHost.runtime.omoriBackports.sixSaveSlots = true;
+  scope.PMJS.omori.syncBackports();
+  scope.StorageManager = { exists: id => id === 6 };
+  title.initialize();
+  assert.equal(title._canContinue, true);
   for (const [input, expected] of [
     [{}, 0], [{ File: '444' }, 444], [{ File: 'garbage' }, 0],
     [{ File: '100' }, 0], [{ File: '444', TITLEDATA: '448' }, 448],
@@ -325,4 +332,77 @@ test('the menu fades to black only before Game Over and keeps its original stop 
   nextScene = scope.Scene_Gameover;
   assert.equal(menu.stop(), 'stopped');
   assert.deepEqual(calls, ['stop', 30, 'stop']);
+});
+
+test('follow-up checks skip battle log waits only during active skill actions', () => {
+  const { scope, loaded } = fixture();
+  scope.Scene_Battle = function() {};
+  scope.Window_BattleLog = class {
+    updateWaitCount() {
+      if (!this._waitCount) return false;
+      this._waitCount--;
+      return true;
+    }
+  };
+  const item = { id: 46, skill: true };
+  scope.DataManager = { isSkill: value => value.skill };
+  scope.BattleManager = { _phase: 'action', _action: { _item: { object: () => item } } };
+  loaded.get('GTP_OmoriFixes')();
+  const log = new scope.Window_BattleLog();
+  function wait(id, skill = true) {
+    Object.assign(item, { id, skill });
+    log._waitCount = 8;
+    return [log.updateWaitCount(), log._waitCount];
+  }
+  for (const id of [46, 49, 52, 86, 89, 92, 126, 129, 132, 168, 171, 174]) {
+    assert.deepEqual(wait(id), [false, 0]);
+  }
+  assert.deepEqual(wait(47), [true, 7]);
+  assert.deepEqual(wait(46, false), [true, 7]);
+  scope.BattleManager._phase = 'battleEnd';
+  assert.deepEqual(wait(46), [true, 7]);
+  scope.BattleManager._phase = 'action';
+  scope.BattleManager._action = null;
+  assert.deepEqual(wait(46), [true, 7]);
+});
+
+test('Humphrey retry restores only the original first layer before setup and clears it on other encounters', () => {
+  const { scope, loaded } = fixture();
+  let layers = ['original', 'sky'];
+  scope.Scene_Battle = function() {};
+  scope.$gameTemp = {};
+  scope.$gameTroop = { isHumphreyBattle() { return this.id === 436; } };
+  scope.$gameMap = {
+    battleback1Name: () => layers[0], battleback2Name: () => layers[1],
+    changeBattleback(first, second) { layers = [first, second]; }
+  };
+  const manager = scope.BattleManager = {
+    setup(id) { scope.$gameTroop.id = id; return layers; },
+    processRetry() { return this.setup(scope.$gameTroop.id); }
+  };
+  loaded.get('GTP_OmoriFixes')();
+  manager.setup(436);
+  layers = ['changed', 'water'];
+  assert.deepEqual(manager.processRetry(), ['original', 'water']);
+  manager.setup(441);
+  assert.equal(scope.$gameTemp._bb1Name, undefined);
+  layers = ['other', 'sky'];
+  assert.deepEqual(manager.processRetry(), ['other', 'sky']);
+});
+
+test('loading corrects only the displaced first follower and preserves the existing load hook', () => {
+  const { scope, loaded } = fixture();
+  let first;
+  scope.Scene_Battle = function() {};
+  scope.Game_System = class { onAfterLoad() { return 'loaded'; } };
+  scope.$gamePlayer = { _followers: { follower: index => index === 0 && first } };
+  loaded.get('GTP_OmoriFixes')();
+  const system = new scope.Game_System();
+  assert.equal(system.onAfterLoad(), 'loaded');
+  first = { _spriteOffsetX: 32, _spriteOffsetY: 6 };
+  system.onAfterLoad();
+  assert.equal(first._spriteOffsetX, 32);
+  first._spriteOffsetY = -18;
+  system.onAfterLoad();
+  assert.deepEqual(first, { _spriteOffsetX: 0, _spriteOffsetY: 0 });
 });
