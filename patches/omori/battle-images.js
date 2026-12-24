@@ -6,8 +6,16 @@
     if(!PMJS.optimizations.isEnabled(id))return;
     var identity;
     try{identity=PMJS.omori.sourceIdentity();}catch(error){PMJS.optimizations.refuse(id,'battle sources unavailable');return;}
-    if(!identity.reviewed){PMJS.optimizations.refuse(id,'unrecognized battle sources', { pluginGraph: identity.digest });return;}
+    if(!identity.reviewed && !identity.dependencies?.battle){PMJS.optimizations.refuse(id,'unrecognized battle sources', { pluginGraph: identity.digest });return;}
 
+    var manager=ImageManager, releaseReservation=manager.releaseReservation;
+    var loaders=['loadSystem','loadPicture','loadBattleback1','loadBattleback2','loadSvEnemy','loadEnemy',
+      'loadSvActor','loadBitmap','loadNormalBitmap'].map(function(key){return [key,manager[key]];});
+    function eligible(){
+      return !(identity.mods && !identity.mods.valid) && ImageManager===manager &&
+        manager.releaseReservation===releaseReservation &&
+        loaders.every(function(entry){return manager[entry[0]]===entry[1];});
+    }
     function requests(){
       var queue=[],seen=new Set();
       function add(method,name,hue){
@@ -49,17 +57,17 @@
     var start=Scene_Battle.prototype.start, reservation=Symbol(id), battle, queue, sheets;
     function release(){
       if(!battle)return;
-      ImageManager.releaseReservation(reservation);
+      releaseReservation.call(manager,reservation);
       battle=queue=sheets=null;
     }
     function cancelled(){
-      return SceneManager._nextScene!==battle || (identity.mods && !identity.mods.valid);
+      return SceneManager._nextScene!==battle || !eligible();
     }
     Scene_Map.prototype.update=function(){
       var result=update.apply(this,arguments);
       if(battle && cancelled())release();
       if(this._encounterEffectDuration>0 && SceneManager.isNextScene(Scene_Battle) &&
-          !(identity.mods && !identity.mods.valid)){
+          eligible()){
         if(!battle){
           battle=SceneManager._nextScene;
           queue=requests();

@@ -79,7 +79,7 @@ test('qualified V1 and multilingual source graphs support decoded files and revi
   ]) {
     const mismatch = fixture({ retail: retail === 'v1' ? 'latest' : 'v1', digest });
     mismatch.install();
-    assert.deepEqual(mismatch.refused, ['tile source identity changed']);
+    assert.deepEqual(mismatch.refused, ['tile library mismatch']);
     const { context, install, RectTileLayer, refused } = fixture({ retail, digest });
     install();
     assert.deepEqual(refused, []);

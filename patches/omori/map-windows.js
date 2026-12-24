@@ -31,8 +31,8 @@
     try {
       var identity=PMJS.omori.sourceIdentity();
       sources=identity.mods;
-      if(!identity.reviewed) {
-        PMJS.optimizations.refuse(id,'map window writer sources changed', { pluginGraph: identity.digest });return;
+      if(!identity.reviewed && !identity.dependencies?.windows) {
+        PMJS.optimizations.refuse(id,'unverified map window writers', { pluginGraph: identity.digest });return;
       }
     } catch(error){PMJS.optimizations.refuse(id,'map window writer sources unavailable');return;}
     var original={};Object.keys(hashes).forEach(function(key){original[key]=p[key];});

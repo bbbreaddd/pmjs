@@ -6,7 +6,7 @@
     if(!PMJS.optimizations.isEnabled(id))return;
     var identity;
     try{identity=PMJS.omori.sourceIdentity();}catch(error){PMJS.optimizations.refuse(id,'map sources unavailable');return;}
-    if(!identity.reviewed){
+    if(!identity.reviewed && !identity.dependencies?.prefetch){
       PMJS.optimizations.refuse(id,'unreviewed map image sources',{digest:identity.digest});return;
     }
     var unavailable = !NativeHost.assets ? 'NativeHost.assets' :
@@ -20,10 +20,17 @@
     var budget=16*1024*1024,generation=0,current,held=[],bytes=0;
     var stats={requested:0,loaded:0,released:0,failed:0,bytes:0,maps:[],readyImages:[]};
     PMJS.omoriMapPrefetch={diagnostics:function(){return Object.assign({},stats,{maps:stats.maps.slice(),readyImages:stats.readyImages.slice()});}};
-    function release(image){NativeHost.images.release(image.handle);stats.released++;}
+    var images=NativeHost.images,loadPlain=images.loadAsync,loadEncrypted=images.loadEncryptedAsync;
+    var releaseHandle=images.release,extension=globalThis.Decrypter?.extToEncryptExt;
+    function release(image){releaseHandle.call(images,image.handle);stats.released++;}
+    function eligible(){
+      return !(identity.mods && !identity.mods.valid) && !(PMJS.tasks && PMJS.tasks.stopped) &&
+        NativeHost.images===images && images.loadAsync===loadPlain && images.loadEncryptedAsync===loadEncrypted &&
+        images.release===releaseHandle && globalThis.Decrypter?.extToEncryptExt===extension;
+    }
     function clear(){generation++;held.forEach(release);held=[];bytes=stats.bytes=0;stats.readyImages=[];stats.maps=[];current=undefined;}
     function relevant(token,owner){return token===generation && current===owner && owner===globalThis.$dataMap &&
-      !(identity.mods && !identity.mods.valid) && !(PMJS.tasks && PMJS.tasks.stopped);}
+      eligible();}
     if(PMJS.tasks && PMJS.tasks.onStop)PMJS.tasks.onStop(clear);
     function neighbors(){
       var ids=new Set();
@@ -43,7 +50,7 @@
       return Array.from(ids).filter(function(mapId){return Number.isInteger(mapId) && mapId>0 && mapId!==$gameMap.mapId();}).slice(0,2);
     }
     function prepare(){
-      if(identity.mods && !identity.mods.valid || PMJS.tasks && PMJS.tasks.stopped){clear();return;}
+      if(!eligible()){clear();return;}
       if(current===$dataMap)return;
       clear();current=$dataMap;
       var token=generation,owner=current,queue=[],seen=new Set();stats.maps=neighbors();

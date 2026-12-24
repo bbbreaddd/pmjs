@@ -63,3 +63,14 @@ test('an invalidated rejected load releases earlier completed ownership',async()
  await new Promise(setImmediate);assert.deepEqual(f.released,[1]);
  assert.equal(f.c.PMJS.omoriMapPrefetch.diagnostics().readyImages.length,0);
 });
+
+test('a replaced image provider cannot inherit a pending load or its release',async()=>{
+  let resolve;
+  const f=fixture({loader:()=>new Promise(r=>resolve=r)});
+  new f.Scene().start();
+  f.c.NativeHost.images={release(){assert.fail('wrong provider');}};
+  resolve({handle:48,width:32,height:32});
+  await new Promise(setImmediate);
+  assert.deepEqual(f.released,[48]);
+  assert.equal(f.loads.length,1);
+});

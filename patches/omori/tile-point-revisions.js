@@ -30,13 +30,14 @@
       v1: '1228449734581dd68791dc0618e353edaa2f324c123fe812ccaf88583beb5c25',
       latest: '74f87d2af9b905189bf23e965b5f7428af39bc6be631241222bec16b8a90a140'
     };
-    if (identity.retail ? digest !== tileLibraries[identity.retail] : ![
+    var edition = identity.retail || identity.dependencies?.tiles;
+    if (edition ? digest !== tileLibraries[edition] : ![
       'c9e842cac582436cffadf0cd11983ab5ec37c9dae619ac0473f6f86dc1036832',
       'ebc98404226f51c05b0345fbcbaa0074ca5199fda1912aa0d022708b005e0317',
       '2bc535afc6a46e94647d822258fbefa0ad83171805bb1742f6405f49b236f7ff',
       'fa139f3943f5857b7e194c4bba3081cd2c9a3ecb46da60be96d501cc3a170f2f'
     ].includes(digest)) {
-      PMJS.optimizations.refuse(id, 'tile source identity changed', { digest: digest, pluginGraph: identity.digest });
+      PMJS.optimizations.refuse(id, edition ? 'tile library mismatch' : 'unverified tile writers', { digest: digest, pluginGraph: identity.digest });
       return;
     }
     var animationWriter = retained.flushAnimation;

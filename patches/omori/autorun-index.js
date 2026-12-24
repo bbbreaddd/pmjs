@@ -15,12 +15,12 @@
       var identity = PMJS.omori.sourceIdentity();
       var digest = identity.digest;
       modSources = identity.mods;
-      if (!identity.reviewed && ![
+      if (!identity.reviewed && !identity.dependencies?.autorun && ![
         '84d5cde4540aa73b02d9e60fbaf636d229cc8957f9b9b28c0f00ece295591369',
         '49967111be0f44acf26094e21c3d23bd675a531e42b1b753f3bbaad4ce4b6e47',
         '5957dd220f5c03fae866667f2d804b0ba739a60e2570950777e02c915c7ad9e3'
       ].includes(digest)) {
-        PMJS.optimizations.refuse(id, 'common event writer sources changed', { digest: digest });
+        PMJS.optimizations.refuse(id, 'unverified common event writers', { digest: digest });
         return;
       }
     } catch (_) {

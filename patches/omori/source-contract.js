@@ -51,6 +51,8 @@
     return PMJS.plugins.interceptLoad(row.name, 'omori.source-contract', function(next) {
       return next(function(text) {
         row.hash = PMJS.methods.fingerprint(text);
+        // A known writer from the other edition is not an unclassified edit.
+        if (row.hash && !matchesWriter(row.name, row.hash)) row.edit = text.replace(/\r\n/g, '\n');
         return text;
       });
     });
@@ -85,8 +87,128 @@
     var expected = writers[name];
     if (typeof expected === 'string') return expected === digest;
     if (version) return expected[version] === digest;
-    // With no known configuration this comparison is for diagnostics only.
+    // Without an edition, identify either retail writer.
     return expected.v1 === digest || expected.latest === digest;
+  }
+
+  // The retail manifest fixes plugin order and parameters. For edited scripts
+  // check the affected owners independently before installing replacements.
+  // Include inherited methods and accessors without invoking guest getters.
+  function methodSurface(owner, sources) {
+    var methods = [];
+    function collect(object, stop) {
+      var seen = new Set();
+      for (; object && object !== stop; object = Object.getPrototypeOf(object)) {
+        if (seen.has(object)) throw new Error('cyclic prototype');
+        seen.add(object);
+        for (var name of Object.getOwnPropertyNames(object).sort()) {
+          var field = Object.getOwnPropertyDescriptor(object, name);
+          for (var slot of ['value', 'get', 'set']) {
+            var fn = field[slot];
+            if (typeof fn !== 'function') continue;
+            var text = PMJS.methods.sourceOf(fn).replace(/\r\n/g, '\n');
+            methods.push([name, slot, text]);
+            sources.add(text);
+          }
+        }
+        methods.push(null);
+      }
+    }
+    if (typeof owner === 'function') {
+      collect(owner, Function.prototype);
+      collect(owner.prototype, Object.prototype);
+    } else {
+      collect(owner, Object.prototype);
+    }
+    return fingerprint(JSON.stringify(methods));
+  }
+
+  // Reference signatures are from the unmodified editions after guest setup.
+  // A private field access outside a verified method may bypass its writers.
+  var dependencies = {
+    tiles: {
+      owners: 'PIXI.tilemap.RectTileLayer Tilemap ShaderTilemap Spriteset_Map',
+      storage: /pointsBuf|_pmjsNativeGeneration|tilePointRevision/,
+      v1: '872e210dfecf65001430f865ed5a9878c480ad5a1aad0bbbc892f5f453b103a5',
+      latest: '702de80faf3437ee55b822140176daa2fa63f09821897d7e6cb6ee1ad734847d'
+    },
+    autorun: {
+      owners: 'Game_Map Game_CommonEvent Game_Temp Game_Switches Game_Interpreter DataManager',
+      storage: /\$dataCommonEvents|\.\s*trigger\b|['"]trigger['"]|\btrigger\s*[:=]/,
+      v1: 'ef6ab560b916112b82778655773f11e745b82341c15a12f515afa64f3d1b18a4',
+      latest: 'f836f9b37c5048d244dabbce21b5c077747d7f313ad9efbd02ce4f10b02c346c'
+    },
+    priority: {
+      owners: 'Tilemap Spriteset_Map ShaderTilemap',
+      storage: /_priorityTiles|_createPriorityTiles|_isPriorityTile/,
+      v1: '8af1f261ae6b01b9aaebca661a0ca8cb97b2c5f2ef0fe2df44ea7e6409e378fb',
+      latest: '8af1f261ae6b01b9aaebca661a0ca8cb97b2c5f2ef0fe2df44ea7e6409e378fb'
+    },
+    reflection: {
+      owners: 'Spriteset_Map Game_CharacterBase Sprite_Character Game_Map',
+      storage: /_reflection|_characterSprites|updateReflect/,
+      v1: 'dd757862621e9b1669b1973a6f1ea81c6de1f6b242e50449699a94d5a4ac1fda',
+      latest: '357f0d84882eeb10e290e75b0246635133f9c383cc2174d818c4d6df67bf3dbf'
+    },
+    windows: {
+      owners: 'Scene_Map Scene_Base Window_Message Window_ChoiceList Window_NumberInput Window_ScrollText Window_NameInput Window_SkipCutscene',
+      storage: /_messageWindow|_scrollTextWindow|_nameInput\w*Window|_skipCutsceneWindow|_QTEWindow/,
+      v1: '468895090b1321fb1642dd5f370514e22563941bada994bc9fd24b4c8d01a2aa',
+      latest: 'd03aafdb92a960555694fdffd04b0b89e63c8e0796140855cdca8f3bd564003c'
+    },
+    prefetch: {
+      owners: 'Scene_Map ImageManager Decrypter Game_Map',
+      storage: /loadEncryptedAsync|images\.loadAsync|mapPreparation|extToEncryptExt/,
+      v1: 'a53c2bc0842039e60292f5197c7c5ff1290a9210f205abe4828792d2167dd13f',
+      latest: '7b65b45e131badfef1c59ec8a44e59cf40eccdaaf3b8aea84b29cb74461aeb16'
+    },
+    battle: {
+      owners: 'ImageManager ImageCache Game_Enemy Game_Troop Game_Map Scene_Battle Scene_Map Game_Interpreter Window_Message Olivia.SkipCutscene',
+      storage: /_imageCache|_reservationId|_encounterEffectDuration|releaseReservation|sideviewBattler/,
+      v1: '04851ed1ddb5dc593222cf8ac6f31621a70c59624f9dbcecb7623aa9a31df589',
+      latest: '38e32b7c97ac07a0baa608b9a08707e4645b4b42f03c51e83a8f4a7eca4aa8a8'
+    },
+    chain: {
+      owners: 'Window_ChainSkillList Window_BattleLog Scene_Battle',
+      storage: /_chainSkill|_chainWindow|showChainSkillList|updateChainkSkillInput|drawChainSkill/,
+      v1: 'f25a3dfe731414c587c4b1c56ace3923a709a472403233ded6374d33c89fcb0f',
+      latest: 'b3db168fad1a8cc11025a1639b761c87c809c4bbd5767c4c8d8daac2d73caaf4'
+    }
+  };
+
+  function qualifyDependencies(version, edits) {
+    var owners = new Map(), qualified = {};
+    function inspect(name) {
+      if (!owners.has(name)) {
+        var sources = new Set();
+        var owner = name.split('.').reduce(function(object, key) {
+          return Object.getOwnPropertyDescriptor(object, key)?.value;
+        }, globalThis);
+        if (!owner) throw new Error('missing ' + name);
+        owners.set(name, { digest: methodSurface(owner, sources), sources: sources });
+      }
+      return owners.get(name);
+    }
+    for (var key of Object.keys(dependencies)) {
+      var rule = dependencies[key];
+      try {
+        var group = rule.owners.split(' ').map(inspect);
+        if (fingerprint(JSON.stringify(group.map(function(item) { return item.digest; }))) !== rule[version]) continue;
+        var exposed = edits.some(function(text) {
+          if (!rule.storage.test(text)) return false;
+          for (var item of group) {
+            for (var method of item.sources) {
+              if (rule.storage.test(method)) text = text.replace(method, '');
+            }
+          }
+          return rule.storage.test(text);
+        });
+        if (!exposed) qualified[key] = version;
+      } catch (_) {
+        // Missing or uninspectable owners retain the ordinary implementation.
+      }
+    }
+    return qualified;
   }
 
   function finish(hash, mods) {
@@ -100,7 +222,7 @@
     if (inputs === null) throw new Error('OMORI plugin inputs unavailable');
     var snapshot = inputs || inspectInputs();
     var text = snapshot.text, config = snapshot.config, version = config && config.version;
-    var mismatch = [], enabled = 0, ordered = !!config, changedParameters = snapshot.changed;
+    var edits = [], mismatch = [], enabled = 0, ordered = !!config, changedParameters = snapshot.changed;
     // Previously reviewed loader and decrypted variants have narrower,
     // patch-specific contracts. Preserve their exact bytes and hook suffix.
     var legacy = !config || !!mods;
@@ -119,11 +241,16 @@
       }
       hash.update(name + '\0').update(legacy ? body : digest);
       if (matchesWriter(name, digest, version)) return;
+      if (!legacy && ordered && row.hash && row.edit) {
+        edits.push(row.edit);
+        row.edit = null;
+      }
       mismatch.push({ name: name.slice(0, 96), hash: digest });
     });
     if (legacy) legacyHash = hash.copy();
     var graph = finish(hash, mods);
-    var retail = !legacy && ordered && enabled === config.enabled.length && !mismatch.length && !changedParameters.length;
+    var configured = !legacy && ordered && enabled === config.enabled.length && !changedParameters.length;
+    var retail = configured && !mismatch.length;
     identity = { digest: graph, mods: mods, retail: retail ? version : null,
       reviewed: retail || graph === '48c9f0905ec88a61d0650a12135dfaad95b5757315362f29a381eaf7c33e7d0a' };
     if (identity.reviewed) {
@@ -131,10 +258,14 @@
         console.log('[pmjs] OMORI pluginGraph=' + graph + (retail ? ' retailVersion=' + version : ''));
       } catch (_) {}
     } else {
+      if (configured && edits.length === mismatch.length) {
+        identity.dependencies = qualifyDependencies(version, edits);
+      }
       identity.diagnostics = { digest: graph, manifest: fingerprint(text), retailVersion: version,
         orderMatches: config && ordered && enabled === config.enabled.length, enabled: enabled,
         parametersMatch: config && ordered && enabled === config.enabled.length ? !changedParameters.length : null,
         changedParameters: changedParameters.slice(0, 8),
+        qualifiedDependencies: identity.dependencies && Object.keys(identity.dependencies),
         modDigest: mods && mods.digest, unmatchedCount: mismatch.length, unmatched: mismatch.slice(0, 8) };
       try {
         console.warn('[pmjs-opt] unreviewed OMORI plugin graph ' + JSON.stringify(identity.diagnostics));

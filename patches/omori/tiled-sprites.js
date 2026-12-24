@@ -7,9 +7,9 @@
       'c781bcae7395f63ce89a5a5014c90fad8349449230db93bfbb092224fdafee33');
   }
   var policies = [
-    { id: 'omori.priority-pool', fallback: 'eager priority sprite pool',
+    { id: 'omori.priority-pool', scope: 'priority', fallback: 'eager priority sprite pool',
       owner: function() { return PMJS.yedPriorityUpdates; }, diagnostics: 'omoriPriorityPool' },
-    { id: 'omori.reflection-sprites', fallback: 'ordinary reflection sprite construction',
+    { id: 'omori.reflection-sprites', scope: 'reflection', fallback: 'ordinary reflection sprite construction',
       owner: function() { return PMJS.plugins.yedReflectionSprites; }, diagnostics: 'omoriReflectionSprites' }
   ];
   policies.forEach(function(policy) {
@@ -33,7 +33,7 @@
     }
     policies.forEach(function(policy) {
       if (!PMJS.optimizations.isEnabled(policy.id)) return;
-      if (!identity || !identity.reviewed) {
+      if (!identity || !identity.reviewed && !identity.dependencies?.[policy.scope]) {
         PMJS.optimizations.refuse(policy.id, 'unrecognized sprite writer sources', identity ? { pluginGraph: identity.digest } : 'plugin graph unavailable');
         return;
       }

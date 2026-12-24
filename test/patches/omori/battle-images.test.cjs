@@ -26,7 +26,7 @@ function fixture(reviewed=true){
     PMJS:{omori:{sourceIdentity:()=>({reviewed,mods})},optimizations:{register(){},isEnabled:()=>true,refuse(){}},
       phases:{on(_p,_id,fn){fn();}}}},[]);
   runModule(c,'patches/omori/battle-images.js');
-  return {scene:new MapScene(),calls,items,mods,sceneManager};
+  return {scene:new MapScene(),calls,items,mods,sceneManager,manager};
 }
 
 test('encounter loads distinct images in bounded batches without choosing random variants or stealing reservations',()=>{
@@ -63,4 +63,15 @@ test('a redirected transition releases its images',()=>{
   sceneManager._nextScene=null;
   scene.terminate();
   assert.equal(items.faceset_states.reservationId,undefined);
+});
+
+test('replacing an encounter loader drains reservations without calling the new loader',()=>{
+  const {scene,calls,items,manager}=fixture();
+  scene._encounterEffectDuration=30;
+  scene.update();
+  assert.ok(items.faceset_states.reservationId);
+  manager.loadSystem=()=>assert.fail('replacement loader used for prefetch');
+  scene.update();
+  assert.equal(items.faceset_states.reservationId,undefined);
+  assert.equal(calls.length,3);
 });

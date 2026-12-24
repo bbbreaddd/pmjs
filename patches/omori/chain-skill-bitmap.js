@@ -8,7 +8,7 @@
     install: function() {
       if (!PMJS.optimizations.isEnabled(id)) return;
       var identity = PMJS.omori.sourceIdentity();
-      var unavailable = !identity.reviewed ? 'unreviewed plugin graph' :
+      var unavailable = !identity.reviewed && !identity.dependencies?.chain ? 'unreviewed plugin graph' :
         identity.mods && !identity.mods.valid ? 'invalidated mod sources' :
         typeof Window_ChainSkillList !== 'function' ? 'missing Window_ChainSkillList' : null;
       if (unavailable) {
