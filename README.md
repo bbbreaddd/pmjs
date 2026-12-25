@@ -47,3 +47,7 @@ These references guide compatibility work. Some RPG Maker MV/MZ games use differ
 See [LICENSE](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md).
 
 AI is used to develop this project
+
+## Credits
+
+- [AbdullahTrees](https://github.com/AbdullahTrees) for helping porting OMORI to Portmaster
