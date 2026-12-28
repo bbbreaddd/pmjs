@@ -367,6 +367,188 @@ function writeNativePlainSpriteSegment(bindings, parentIndex) {
   }
 }
 
+// A producer can declare a layer of ordinary sprites with a shared image.
+// Check the current frame before emitting anything. A single exceptional
+// child sends the entire suffix back to normal ordered dispatch.
+PMJS.pixi4.uniformSpriteLayers = new WeakMap();
+function nativeUniformMember(sprite, prototype, first, base, width, height, presentation) {
+  if (!sprite || Object.getPrototypeOf(sprite) !== prototype ||
+      sprite.children.length || sprite._cacheAsBitmap || sprite.shader ||
+      sprite.mask || sprite._filters || sprite.pluginName !== 'sprite' || sprite._isPicture ||
+      sprite.renderWebGL !== first.renderWebGL || sprite._renderWebGL !== first._renderWebGL ||
+      sprite.calculateVertices !== first.calculateVertices || sprite.blendMode !== 0 ||
+      sprite.anchor.x !== 0 || sprite.anchor.y !== 0 || sprite._tintTexture ||
+      presentation && presentation.has(sprite)) return false;
+  var tone = sprite._colorTone, blend = sprite._blendColor;
+  if (tone && (tone[0] || tone[1] || tone[2] || tone[3]) || blend && blend[3] > 0) return false;
+  var texture = sprite.texture, frame = texture && texture._frame;
+  if (!frame || texture.baseTexture !== base || texture.trim || texture.rotate ||
+      texture.__pmjsStandaloneBitmapRegion || frame.x !== 0 || frame.y !== 0 ||
+      frame.width !== width || frame.height !== height ||
+      texture.orig && (texture.orig.width !== width || texture.orig.height !== height)) return false;
+  return true;
+}
+
+// A producer with a known floor-after-transform hook can stage white leaf
+// quads during the transform walk. It owns the sprites through submission.
+// Keep guest matrices, bounds generations and vertex buffers current even
+// when the batch fails partway through the layer.
+var nativeUniformBatches = new WeakMap();
+var nativeScreenPass = 0;
+PMJS.pixi4.prepareFlooredSprites = function(node, firstIndex, method) {
+  var children = node.children, first = children[firstIndex];
+  if (!nativeSceneScreen || !first || !first.texture || !first.texture.baseTexture ||
+      nativeSceneNodeRejected(node, null) || !nativeScenePlainSpriteSegments ||
+      !PMJS.optimizations.isEnabled('scene.plain-sprite-segment')) return false;
+  var base = first.texture.baseTexture, width = base.width, height = base.height;
+  for (var ancestor = node.parent; ancestor && ancestor !== nativeTransformParent; ancestor = ancestor.parent) {
+    if (nativeSceneNodeRejected(ancestor, null)) return false;
+  }
+  var policy = PMJS.pixi4.uniformSpriteLayers.get(Object.getPrototypeOf(node));
+  if (!policy) return false;
+  var layer = nativeUniformBatches.get(children);
+  if (!layer) {
+    layer = {};
+    nativeUniformBatches.set(children, layer);
+  }
+  layer.pass = 0;
+  var parent = node.transform;
+  var data = layer.data, colors = layer.colors;
+  if (!colors || colors.length < children.length) {
+    var capacity = children.length * 2;
+    data = layer.data = new Float32Array(9 * capacity);
+    colors = layer.colors = new Uint32Array(capacity);
+  }
+  var valid = true, index = 0, offset = 0;
+  var presentation = PMJS.pixi4.bitmapPresentation, floor = Math.floor;
+  var proto = policy.spritePrototype, calculate = PIXI.Sprite.prototype.calculateVertices;
+  for (var i = firstIndex, n = children.length; i < n; i++) {
+    var sprite = children[i];
+    if (!sprite.visible) continue;
+    if (sprite.updateTransform !== method || sprite.parent !== node || sprite.children.length) {
+      sprite.updateTransform();
+      valid = false;
+      continue;
+    }
+    sprite._boundsID++;
+    var transform = sprite.transform;
+    transform.updateTransform(parent);
+    var world = transform.worldTransform;
+    world.tx = floor(world.tx);
+    world.ty = floor(world.ty);
+    var a = sprite.worldAlpha = sprite.alpha * node.worldAlpha;
+    if (!valid || !sprite.renderable || sprite.alpha <= 0) continue;
+    if (typeof sprite._openness === 'number' && sprite._openness <= 0) continue;
+    if (sprite.tint !== 0xffffff || sprite.calculateVertices !== calculate ||
+        typeof calculate !== 'function' || !(a >= 0 && a <= 1) ||
+        !nativeUniformMember(sprite, proto, first, base, width, height, presentation)) {
+      valid = false;
+      continue;
+    }
+    sprite.calculateVertices();
+    var v = sprite.vertexData;
+    if (!v || v.length !== 8) {
+      valid = false;
+      continue;
+    }
+    if (index === 0) layer.start = i;
+    colors[index++] = ((a * 255) << 24) | (floor(a * 255 + 0.5) * 65793);
+    data[offset++] = v[0]; data[offset++] = v[1];
+    data[offset++] = v[2]; data[offset++] = v[3];
+    data[offset++] = v[4]; data[offset++] = v[5];
+    data[offset++] = v[6]; data[offset++] = v[7];
+    data[offset++] = a;
+  }
+  if (valid && index) {
+    layer.pass = nativeScreenPass;
+    layer.length = children.length;
+    layer.base = base;
+    layer.count = index;
+  }
+  return true;
+};
+
+function writePreparedUniformSprites(layer, binding, parentIndex) {
+  var width = binding.width, height = binding.height;
+  var template = nativeSceneCount;
+  writeNativePlainSpriteSegment([binding], parentIndex);
+  while (template + layer.count > nativeSceneCapacity) growNativeScene();
+  var meta = nativeSceneMetadata, values = nativeSceneValues;
+  var ms = nativeSceneMetadataStride, vs = nativeSceneValueStride;
+  var source = vs * template, head = ms * template;
+  // Bulk clear supplies zero frame origins and degenerate nonfinite quads.
+  var finite = Number.isFinite, data = layer.data, colors = layer.colors;
+  for (var i = 1; i < layer.count; i++) {
+    var index = (template + i) * ms, offset = (template + i) * vs, p = i * 9;
+    meta[index] = meta[head];
+    meta[index + 1] = parentIndex;
+    meta[index + 2] = meta[head + 2];
+    meta[index + 3] = colors[i];
+    meta[index + 4] = 0;
+    meta[index + 5] = meta[head + 5];
+    meta[index + 6] = 0;
+    if (finite(data[p]) && finite(data[p + 1]) && finite(data[p + 2]) && finite(data[p + 3]) &&
+        finite(data[p + 4]) && finite(data[p + 5]) && finite(data[p + 6]) && finite(data[p + 7])) {
+      values[offset] = data[p]; values[offset + 1] = data[p + 1];
+      values[offset + 2] = data[p + 2]; values[offset + 3] = data[p + 3];
+      values[offset + 4] = data[p + 4]; values[offset + 5] = data[p + 5];
+      values[offset + 15] = data[p + 6]; values[offset + 16] = data[p + 7];
+    }
+    values[offset + 6] = data[p + 8];
+    values[offset + 7] = values[source + 7];
+    values[offset + 8] = values[source + 8];
+    values[offset + 11] = values[source + 11];
+    values[offset + 12] = values[source + 12];
+    values[offset + 13] = width;
+    values[offset + 14] = height;
+  }
+  nativeSceneCount += layer.count - 1;
+}
+
+function writeNativeUniformSprites(layer, children, start, parentIndex) {
+  var first = children[start];
+  if (Object.getPrototypeOf(first) !== layer.spritePrototype) return false;
+  var binding = nativePlainSpriteBinding(first);
+  if (!binding || binding === nativeSceneEmptySpriteBinding ||
+      typeof first.calculateVertices !== 'function' ||
+      first.calculateVertices !== PIXI.Sprite.prototype.calculateVertices) return false;
+  var base = binding.base, width = base.width, height = base.height;
+  var presentation = PMJS.pixi4.bitmapPresentation;
+  var batch = nativeUniformBatches.get(children);
+  if (batch && batch.pass === nativeScreenPass && batch.start === start &&
+      batch.length === children.length && base === batch.base && nativeSceneBulkClear) {
+    batch.pass = 0;
+    writePreparedUniformSprites(batch, binding, parentIndex);
+    layer.frames++;
+    layer.sprites += batch.count;
+    layer.prepared++;
+    return true;
+  }
+  for (var i = start; i < children.length; i++) {
+    if (!nativeUniformMember(children[i], layer.spritePrototype, first, base, width, height, presentation)) return false;
+  }
+
+  // Copy the ordinary writer's texture, sampling flags and local rectangle.
+  // Keep Pixi's vertex cache, rounding and per-sprite color packing intact.
+  var template = nativeSceneCount;
+  writeNativePlainSpriteSegment([binding], parentIndex);
+  var meta = template * nativeSceneMetadataStride, values = template * nativeSceneValueStride;
+  for (var i = start + 1; i < children.length; i++) {
+    var sprite = children[i];
+    if (nativeSceneNodeRejected(sprite, null)) continue;
+    if (nativeSceneCount >= nativeSceneCapacity) growNativeScene();
+    var index = nativeSceneCount++, offset = index * nativeSceneValueStride;
+    nativeSceneMetadata.copyWithin(index * nativeSceneMetadataStride, meta, meta + nativeSceneMetadataStride);
+    nativeSceneValues.copyWithin(offset + 7, values + 7, values + (nativeSceneBulkClear ? 15 : nativeSceneValueStride));
+    nativeSceneValues[offset + 6] = Number.isFinite(Math.fround(sprite.worldAlpha)) ? sprite.worldAlpha : 1;
+    nativePackSpriteColor(sprite, index, sprite.tint);
+    nativeSpriteVertices(sprite, index);
+  }
+  layer.frames++;
+  layer.sprites += nativeSceneCount - template;
+  return true;
+}
+
 function writeNativeSnapshotRows(sprite, parentIndex, start, end) {
   if (start >= end) return;
   var image = sprite.texture.baseTexture.source._renderImage;
@@ -826,6 +1008,10 @@ function writeNativeSceneNode(node, parentIndex, forcedClip, forcedMask,
       if (!particleFrame && nativeSceneSkipsChild(node.children[index])) continue;
       if (nativeScenePlainSpriteSegments && !particleFrame && childLimit - index >= 4 &&
           PMJS.optimizations.isEnabled('scene.plain-sprite-segment')) {
+        if (nativeSceneScreen && kind === 0) {
+          var layer = PMJS.pixi4.uniformSpriteLayers.get(Object.getPrototypeOf(node));
+          if (layer && writeNativeUniformSprites(layer, node.children, index, nodeIndex)) break;
+        }
         var segment = [];
         var segmentIndex = index;
         var emptyBindings = 0;
@@ -1060,6 +1246,7 @@ function renderNativeStage(stage, rootTransform, filterResolution, roundPixels,
       nativeSceneTransformsPrepared = nativeSceneUsePixiWorldState;
       nativeSceneScreen = options.screen === true && nativeSceneUsePixiWorldState &&
         !skipUpdateTransform && nativeSceneRootTransform === nativeIdentityTransform;
+      if (nativeSceneScreen) nativeScreenPass++;
       if (!skipUpdateTransform && !localTransforms) {
         if (plan) PMJS.pixi4.scenePreparation.transforms(plan, stage);
         else if (typeof stage.updateTransform === 'function') stage.updateTransform();

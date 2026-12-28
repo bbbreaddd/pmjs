@@ -1,7 +1,51 @@
 nativeBootPhase('adapter-ready');
 var pmjsMvRuntimeGame = globalThis.PMJS_RUNTIME_GAME;
-NativeHost.runtime.loadScript(pmjsMvRuntimeGame ?
-  pmjsMvRuntimeGame.pixiPath : 'js/libs/pixi.js');
+// Pixi installs a non-configurable cacheAsBitmap accessor. Observe the public
+// setter at definition time, only during the synchronous Pixi library load.
+// Keep _cacheAsBitmap an ordinary field and never keep cached sprites alive.
+(function loadPixi(path) {
+  const define = Object.defineProperties;
+  const active = new WeakSet();
+  let count = 0, owner;
+  const released = new FinalizationRegistry(() => { count--; });
+  function observe(target, properties) {
+    const cache = properties && properties.cacheAsBitmap;
+    if (owner || !cache || typeof cache.set !== 'function' || typeof cache.get !== 'function' ||
+        Object.getOwnPropertyDescriptor(target, '_cacheAsBitmap')?.value !== false) {
+      return define(target, properties);
+    }
+    const set = cache.set;
+    function setCache(value) {
+      try {
+        return set.call(this, value);
+      } finally {
+        if (this._cacheAsBitmap) {
+          if (!active.has(this)) {
+            active.add(this);
+            released.register(this, undefined, this);
+            count++;
+          }
+        } else if (active.delete(this)) {
+          released.unregister(this);
+          count--;
+        }
+      }
+    }
+    const result = define(target, {...properties, cacheAsBitmap: {...cache, set: setCache}});
+    owner = target;
+    return result;
+  }
+  try {
+    Object.defineProperties = observe;
+    NativeHost.runtime.loadScript(path);
+  } finally {
+    Object.defineProperties = define;
+  }
+  if (owner && owner === globalThis.PIXI?.DisplayObject?.prototype && globalThis.PMJS) {
+    PMJS.pixi4 = PMJS.pixi4 || {};
+    PMJS.pixi4.activeBitmapCaches = () => count;
+  }
+})(pmjsMvRuntimeGame ? pmjsMvRuntimeGame.pixiPath : 'js/libs/pixi.js');
 if (!globalThis.PIXI || typeof PIXI.Container !== 'function') {
   throw new Error('Pixi object model did not initialize');
 }

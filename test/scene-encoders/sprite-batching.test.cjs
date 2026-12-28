@@ -352,3 +352,117 @@ test('short plain sprite runs before a container keep ordinary packets without r
   c.submitNativeScene(root);
   assert.deepEqual(h.submitted.at(-1), candidate);
 });
+
+test('uniform sprite layers preserve each transformed quad and abandon changed members', () => {
+  const {sandbox: c, submitted, makeTexture} = preparedHarness();
+  class Layer extends c.PIXI.Container {}
+  const root = new Layer(), texture = makeTexture(2, 100);
+  const proto = c.PIXI.Sprite.prototype;
+  proto.calculateVertices = function() {
+    const {tx, ty} = this.worldTransform;
+    this.vertexData = new Float32Array([tx, ty, tx+2, ty+1, tx-4, ty+100, tx-6, ty+99]);
+  };
+  root.addChild(new c.ScreenSprite());
+  for (let i = 0; i < 9; i++) {
+    const child = root.addChild(new c.PIXI.Sprite({...texture}));
+    child.pluginName = 'sprite';
+    child.x = 2.5 * i;
+    child.y = i - 7;
+    child.alpha = i === 4 ? 0 : 1 - i / 10;
+    child.tint = i * 0x10203;
+  }
+  const layer = {spritePrototype: proto, frames: 0, sprites: 0};
+  const layers = c.PMJS.pixi4.uniformSpriteLayers;
+  function render() {
+    c.renderNativeStage(root, undefined, 1, false, false, null, {worldState: 'pixi', screen: true});
+    return submitted.at(-1);
+  }
+  function compare(expectedFrames) {
+    layers.delete(Layer.prototype);
+    const expected = render();
+    layers.set(Layer.prototype, layer);
+    assert.deepEqual(render(), expected);
+    assert.equal(layer.frames, expectedFrames);
+  }
+  compare(1);
+  assert.equal(layer.sprites, 8);
+  const changed = root.children[6];
+  changed.alpha = 0.35;
+  changed.texture = makeTexture(2, 100);
+  compare(1);
+  changed.texture = texture;
+  changed._filters = [];
+  compare(1);
+  changed._filters = null;
+  changed._colorTone = [1, 0, 0, 0];
+  compare(1);
+  changed._colorTone = null;
+  changed.x = 99;
+  c.PMJS.optimizations.isEnabled = id => id !== 'scene.record-bulk-clear';
+  compare(2);
+});
+
+test('prepared uniform sprites preserve rounded transforms, alpha and geometry across changes', () => {
+  const {sandbox: c, submitted, makeTexture} = preparedHarness();
+  const {Container, Sprite} = c.PIXI;
+  const layer = {spritePrototype: Sprite.prototype, frames: 0, sprites: 0, prepared: 0};
+  const pixi = c.PMJS.pixi4;
+  const transform = Sprite.prototype.updateTransform = function() {
+    Container.prototype.updateTransform.call(this);
+    this.worldTransform.tx = Math.floor(this.worldTransform.tx);
+    this.worldTransform.ty = Math.floor(this.worldTransform.ty);
+  };
+  Sprite.prototype.calculateVertices = function() {
+    const {tx, ty} = this.worldTransform;
+    this.vertexData = new Float32Array([tx, ty, tx+2, ty, tx+2, ty+100, tx, ty+100]);
+  };
+  class Layer extends Container {
+    updateTransform() {
+      this._boundsID++;
+      this.transform.updateTransform(this.parent.transform);
+      this.worldAlpha = this.alpha * this.parent.worldAlpha;
+      if (!pixi.prepareFlooredSprites(this, 0, transform)) {
+        for (const child of this.children) if (child.visible) child.updateTransform();
+      }
+    }
+  }
+  const root = new Layer(), texture = makeTexture(2, 100);
+  root.alpha = 0.7;
+  for (let i = 0; i < 9; i++) {
+    const s = root.addChild(new Sprite({...texture}));
+    s.pluginName = 'sprite';
+    s.x = i * 1.5;
+    s.y = -2.1;
+    s.alpha = i === 3 ? 0 : 1 - i / 10;
+  }
+  function render() {
+    c.renderNativeStage(root, undefined, 1, false, false, null, {worldState: 'pixi', screen: true});
+    return submitted.at(-1);
+  }
+  function compare(count) {
+    pixi.uniformSpriteLayers.delete(Layer.prototype);
+    const expected = render();
+    pixi.uniformSpriteLayers.set(Layer.prototype, layer);
+    assert.deepEqual(render(), expected);
+    assert.equal(layer.prepared, count);
+  }
+  compare(1);
+  assert.equal(root.children[5].worldTransform.tx, 7);
+  assert.equal(root.children[5].vertexData[1], -3);
+  const s = root.children[6];
+  s.x = 34.9;
+  s.alpha = 0.4;
+  root.children[0].visible = false;
+  compare(2);
+  s._filters = [];
+  compare(2);
+  s._filters = null;
+  s.updateTransform = function() { transform.call(this); this.worldTransform.tx += 5; };
+  compare(2);
+  assert.equal(s.worldTransform.tx, 39);
+  delete s.updateTransform;
+  s.texture = makeTexture(2, 100);
+  compare(2);
+  s.texture = texture;
+  compare(3);
+});

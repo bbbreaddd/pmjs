@@ -322,3 +322,55 @@ test('renderer confines producer selection to configured screen renders and repo
   assert.equal(state.renders, 1, 'earlier diagnostic snapshots remain unchanged');
   assert.equal(state.bitmapCacheMode, 'declared');
 });
+
+test('Pixi cache tracking follows the original setter and restores the loader on failure', () => {
+  const vm = require('node:vm');
+  const c = vm.createContext({PMJS: {}, nativeBootPhase() {}});
+  const define = vm.runInContext('Object.defineProperties', c);
+  const load = () => runModule(c, 'js/pmjs-pixi4/setup.js');
+  c.NativeHost = {runtime: {loadScript() { throw Error('load failed'); }}};
+  assert.throws(load, /load failed/);
+  assert.equal(vm.runInContext('Object.defineProperties', c), define);
+  c.NativeHost.runtime.loadScript = path => {
+    if (path !== 'js/libs/pixi.js') return;
+    vm.runInContext(`
+      class DisplayObject {
+        destroy() { this.cacheAsBitmap = false; }
+      }
+      DisplayObject.prototype._cacheAsBitmap = false;
+      Object.defineProperties(DisplayObject.prototype, {
+        cacheAsBitmap: {
+          get() { return this._cacheAsBitmap; },
+          set(value) {
+            this.writes = (this.writes || 0) + 1;
+            this._cacheAsBitmap = value;
+          }
+        }
+      });
+      globalThis.PIXI = {DisplayObject, Container: class extends DisplayObject {}};
+    `, c);
+  };
+  load();
+  assert.equal(vm.runInContext('Object.defineProperties', c), define);
+  const proto = c.PIXI.DisplayObject.prototype;
+  assert.equal(Object.getOwnPropertyDescriptor(proto, '_cacheAsBitmap').value, false);
+  assert.equal(Object.getOwnPropertyDescriptor(proto, 'cacheAsBitmap').configurable, false);
+  const count = c.PMJS.pixi4.activeBitmapCaches;
+  const a = new c.PIXI.Container(), b = new c.PIXI.Container();
+  assert.equal(count(), 0);
+  a.cacheAsBitmap = true;
+  a.cacheAsBitmap = true;
+  assert.equal(a.writes, 2);
+  assert.equal(count(), 1);
+  b.cacheAsBitmap = true;
+  assert.equal(count(), 2);
+  a.cacheAsBitmap = false;
+  a.cacheAsBitmap = false;
+  assert.equal(count(), 1);
+  b.destroy();
+  assert.equal(count(), 0);
+  a.cacheAsBitmap = true;
+  assert.equal(count(), 1);
+  a.destroy();
+  assert.equal(count(), 0);
+});
