@@ -565,3 +565,36 @@ test('a child attached during vertex calculation appears in the current packet',
   assert.equal(submitted.at(-1).count, 3);
   assert.equal(packetNode(submitted.at(-1), 2).parent, 1);
 });
+
+test('screen segments omit only fully outside quads and keep texture and vertex updates', () => {
+  let vertices = 0;
+  const { sandbox: c, sprite, submitted } = preparedHarness(function() {
+    vertices++;
+    const {tx, ty} = this.worldTransform;
+    this.vertexData = new Float32Array([tx, ty, tx+5, ty, tx+7, ty+9, tx+2, ty+9]);
+  });
+  const root = new c.PIXI.Container();
+  const bound = new Set();
+  const renderer = {screen: {width: 32, height: 32}, bindTexture(base) { bound.add(base); }};
+  for (const [x, y] of [[-12,0], [-6,0], [33,0], [36,0], [0,-12], [0,35]]) {
+    const s = root.addChild(sprite());
+    s.x = x;
+    s.y = y;
+    s.pluginName = 'sprite';
+  }
+  function draw(screen) {
+    c.renderNativeStage(root, undefined, 1, false, false, null, {worldState: 'pixi', screen, renderer});
+    return submitted.at(-1).metadata.length / 7;
+  }
+  assert.equal(draw(true), 3);
+  assert.equal(vertices, 6);
+  assert.equal(root.children[0].vertexData[0], -12);
+  assert.ok(bound.has(root.children[0].texture.baseTexture));
+  root.children[0].x = 0;
+  assert.equal(draw(true), 4);
+  assert.equal(draw(false), 7);
+  root._filters = [new c.PIXI.filters.BlurFilter(8, 1)];
+  draw(true);
+  const kinds = submitted.at(-1).metadata.filter((_, index) => index % 7 === 0);
+  assert.deepEqual(kinds, [6, 0, 1, 1, 1, 1, 1, 1, 7]);
+});

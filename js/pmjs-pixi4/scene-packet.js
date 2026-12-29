@@ -336,8 +336,21 @@ function writeNativeSpriteRun(segment, parentIndex) {
   }
 }
 
+// Test the actual Pixi quad, including trim, rotation and negative scales.
+// Keep a pixel of margin for snapping at the edge of the viewport.
+function nativeQuadOutsideScreen(v, screen) {
+  if (!v || v.length !== 8) return false;
+  var right = screen.width + 1, bottom = screen.height + 1;
+  return v[0] < -1 && v[2] < -1 && v[4] < -1 && v[6] < -1 ||
+    v[0] > right && v[2] > right && v[4] > right && v[6] > right ||
+    v[1] < -1 && v[3] < -1 && v[5] < -1 && v[7] < -1 ||
+    v[1] > bottom && v[3] > bottom && v[5] > bottom && v[7] > bottom;
+}
+
 function writeNativePlainSpriteSegment(bindings, parentIndex) {
   var boundBases = new Set();
+  var screen = nativeSceneScreen && !nativeSceneFilterDepth &&
+    nativeSceneFilterResolution === 1 && nativeSceneRenderer?.screen;
   for (var bindingIndex = 0; bindingIndex < bindings.length; bindingIndex++) {
     var binding = bindings[bindingIndex];
     if (nativeSceneRenderer && !boundBases.has(binding.base)) {
@@ -345,6 +358,15 @@ function writeNativePlainSpriteSegment(bindings, parentIndex) {
       boundBases.add(binding.base);
     }
     var node = binding.node;
+    // Preserve texture binding and vertex state even when no pixels reach
+    // the screen. Filters and render textures can sample beyond its bounds.
+    var prepared = screen && screen.width > 0 && screen.height > 0 &&
+      nativeStockSpriteVertices && node.calculateVertices === nativeStockSpriteVertices &&
+      !node.children?.length;
+    if (prepared) {
+      node.calculateVertices();
+      if (nativeQuadOutsideScreen(node.vertexData, screen)) continue;
+    }
     var transform = node.transform;
     if (!nativeSceneTransformsPrepared && transform && typeof transform.updateLocalTransform === 'function') {
       transform.updateLocalTransform();
@@ -360,7 +382,7 @@ function writeNativePlainSpriteSegment(bindings, parentIndex) {
       local, node.alpha, null, 0, null);
     nativePreparedWorldRecord(node, nodeIndex);
     nativePackSpriteColor(node, nodeIndex, node.tint === undefined ? 0xffffff : node.tint);
-    nativeSpriteVertices(node, nodeIndex);
+    nativeSpriteVertices(node, nodeIndex, null, prepared ? 'retained' : null);
     var flagsOffset = nodeIndex * nativeSceneMetadataStride + 5;
     var valueOffset = nodeIndex * nativeSceneValueStride;
     nativeSceneValues[valueOffset + 7] = localX;
