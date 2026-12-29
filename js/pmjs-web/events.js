@@ -86,12 +86,23 @@ EventTarget.prototype.removeEventListener = function(type, listener) {
 EventTarget.defineEventHandlerProperty = function(prototype, type) {
   Object.defineProperty(prototype, 'on' + type, {
     configurable: true,
-    get: function() { return this._eventHandlers[type] || null; },
+    get: function() {
+      var entry = this._eventHandlers[type];
+      return entry ? entry.handler : null;
+    },
     set: function(handler) {
-      var previous = this._eventHandlers[type];
-      if (previous) this.removeEventListener(type, previous);
-      this._eventHandlers[type] = typeof handler === 'function' ? handler : null;
-      if (this._eventHandlers[type]) this.addEventListener(type, this._eventHandlers[type]);
+      var entry = this._eventHandlers[type];
+      if (typeof handler !== 'function') {
+        if (entry) this.removeEventListener(type, entry.listener);
+        delete this._eventHandlers[type];
+      } else if (entry) {
+        entry.handler = handler;
+      } else {
+        // Reassignment keeps the property's position among ordinary listeners.
+        entry = { handler: handler, listener: function(event) { return entry.handler.call(this, event); } };
+        this._eventHandlers[type] = entry;
+        this.addEventListener(type, entry.listener);
+      }
     }
   });
 };

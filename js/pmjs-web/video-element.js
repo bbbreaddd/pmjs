@@ -89,10 +89,11 @@ Object.defineProperty(VideoElement.prototype, 'currentTime', {
   },
   set: function(value) {
     this._currentTime = Math.max(0, Number(value) || 0);
+    if (this.paused && this.duration > 0) this._currentTime = Math.min(this._currentTime, this.duration);
     if (!(this.duration > 0) || this._currentTime < this.duration) this.ended = false;
     this._startOffset = this._currentTime; this._startedAt = performance.now();
     if (this.paused && this._media) {
-      this._pausedSeek = this.duration > 0 ? Math.min(this._currentTime, this.duration) : this._currentTime;
+      this._pausedSeek = this._currentTime;
       if (nativeVideos.indexOf(this) < 0) nativeVideos.push(this);
     }
     if (!this.paused && this._audio) NativeHost.media.playAudio(
@@ -242,6 +243,7 @@ VideoElement.prototype._loadNow = function(generation) {
       if (!video.height) video.height = video.videoHeight;
       video.duration = media.duration; video.readyState = video.HAVE_ENOUGH_DATA;
       video.ended = false;
+      if (video._currentTime > 0) video.currentTime = video._currentTime;
       if (nativeVideoFinalizer) nativeVideoFinalizer.register(video, {
         video: media.handle, audio: media.audio || 0
       }, video);
@@ -334,13 +336,15 @@ VideoElement.prototype._startPlayback = function() {
     NativeHost.media.playAudio(this._audio.handle, false, this._currentTime);
   }
   if (nativeVideos.indexOf(this) < 0) nativeVideos.push(this);
+  var generation = this._loadGeneration;
   this.dispatchEvent({ type: 'play', target: this });
-  this._settlePlayPromises();
+  if (this._loadGeneration === generation) this._settlePlayPromises();
 };
 VideoElement.prototype.pause = function() {
-  ++this._playGeneration;
   this._playRequested = false;
   this._settlePlayPromises(videoAbortError('Playback was interrupted by pause'));
+  if (this.paused) return;
+  ++this._playGeneration;
   this._currentTime = this.currentTime; this.paused = true;
   if (this._audio) NativeHost.media.stopAudio(this._audio.handle);
   var index = nativeVideos.indexOf(this);
@@ -394,7 +398,8 @@ VideoElement.prototype._update = function() {
   } else if (atEnd || nativeEnded) {
     this._currentTime = time; this.paused = true; this.ended = true;
     if (this._audio) NativeHost.media.stopAudio(this._audio.handle);
-    this.dispatchEvent({ type: 'ended', target: this });
+    this.dispatchEvent({ type: 'pause', target: this });
+    if (this.ended) this.dispatchEvent({ type: 'ended', target: this });
     return this._pausedSeek !== undefined || (!this.paused && !!this._media);
   }
   return true;
