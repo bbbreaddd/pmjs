@@ -574,6 +574,10 @@ Platform::Platform(int width, int height, std::string title) {
   const auto* renderer = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
   GLint contextMinor = 0;
   glGetIntegerv(GL_MINOR_VERSION, &contextMinor);
+  SDL_version sdl{};
+  SDL_GetVersion(&sdl);
+  Dl_info provider{};
+  const bool resolved = dladdr(reinterpret_cast<const void*>(SDL_GetVersion), &provider) && provider.dli_fname;
   Log() << "[pmjs] graphics hardware renderer=\"" << (renderer ? renderer : "unknown")
         << "\" driver=" << (SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "unknown")
         << " gles=" << contextMajor << '.' << contextMinor
@@ -581,6 +585,9 @@ Platform::Platform(int width, int height, std::string title) {
         << " drawable=" << drawable.first << 'x' << drawable.second
         << " swap_interval=" << swapInterval_
         << " requested_swap_interval=" << requestedSwapInterval_
+        << " sdl=" << int(sdl.major) << '.' << int(sdl.minor) << '.' << int(sdl.patch)
+        << " sdl_library=\"" << (resolved ? provider.dli_fname : "unknown") << "\""
+        << " double_buffer_hint=" << (SDL_GetHintBoolean(SDL_HINT_VIDEO_DOUBLE_BUFFER, SDL_FALSE) ? 1 : 0)
         << " software=" << (softwareRenderer(renderer) ? "yes" : "no") << '\n';
   if (environmentFlag("PMJS_REQUIRE_HARDWARE_GL") && softwareRenderer(renderer)) {
     SDL_GL_DeleteContext(context_);

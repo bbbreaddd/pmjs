@@ -28,7 +28,7 @@ function createGameLoop({ native, timing, settings, dispatcher, preparationLifec
     diagnostics.startPlaying(timing.renderHz);
     console.log(`[pmjs] ready size=${options.width}x${options.height} startup_ms=${(performance.now() - startupStarted).toFixed(1)}`);
     fpsCounter = createFpsCounter(native);
-    let diagnosticsFrameIndex = 0;
+    let diagnosticsFrameIndex = 0, previousSwap;
     const filterInput = createInputFilter();
     return new Promise((resolve, reject) => {
       finishSession = resolve;
@@ -78,16 +78,26 @@ function createGameLoop({ native, timing, settings, dispatcher, preparationLifec
           if (captured) native.input.consumePressed();
           if (typeof globalThis.__pmjsReceiveInput === 'function')
             globalThis.__pmjsReceiveInput(filterInput(input, captured));
+          const sample = (++diagnosticsFrameIndex & 7) === 0;
+          let phases;
           const frame = () => {
             native.beginFrame();
             return Promise.resolve(globalThis.__pmjsTick(now)).then(() => {
               if (dispatcher && dispatcher.stopped) return;
+              const renderStart = sample ? performance.now() : 0;
               globalThis.__pmjsRender(now);
               if (settings.isOpen()) settings.draw();
               else if (settings.isVisible()) settings.hide();
               native.renderFrame();
               if (globalThis.__pmjsAfterPresent) globalThis.__pmjsAfterPresent();
+              const swapStart = sample ? performance.now() : 0;
               native.swapFrame();
+              // Time adjacent swaps only around the sampled frame, including pacing between them.
+              if (sample) {
+                const end = performance.now();
+                phases = { beforeRender: renderStart - now, render: swapStart - renderStart,
+                  swap: end - swapStart, interval: end - previousSwap };
+              } else if ((diagnosticsFrameIndex & 7) === 7) previousSwap = performance.now();
               diagnostics.presented();
               fpsCounter.frame(settings.fpsCounter(), native.runtime.monotonicNow());
               invalidations.flush();
@@ -100,10 +110,9 @@ function createGameLoop({ native, timing, settings, dispatcher, preparationLifec
               await memoryReclaimer.atBoundary(typeof globalThis.__pmjsMemoryReclamationBoundary === 'function' ?
                 globalThis.__pmjsMemoryReclamationBoundary() : null);
             }
-            // Sample one in eight frames: no extra clock read on the other seven.
-            if ((++diagnosticsFrameIndex & 7) === 0) {
+            if (sample) {
               const observedAt = performance.now();
-              diagnostics.observeFrame(observedAt - now, observedAt);
+              diagnostics.observeFrame(observedAt - now, observedAt, phases);
               memoryReclaimer.poll(observedAt);
             }
             if (!timing.uncapped) {

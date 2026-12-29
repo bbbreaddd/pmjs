@@ -19,6 +19,33 @@ function cpuState() {
   return { totalUs: usage.user + usage.system, mainUs };
 }
 
+function clockSnapshot(reader = fs) {
+  const clocks = {};
+  function read(dir, prefix, clock, governor, divisor) {
+    const frequency = numericFile(path.join(dir, clock), reader);
+    if (frequency > 0) clocks[prefix + 'MHz'] = frequency / divisor;
+    try {
+      const value = reader.readFileSync(path.join(dir, governor), 'utf8').trim();
+      if (value) clocks[prefix + 'Governor'] = value;
+    } catch (_) {}
+  }
+  read('/sys/devices/system/cpu/cpu0/cpufreq', 'cpu0', 'scaling_cur_freq', 'scaling_governor', 1000);
+  try {
+    const dir = '/sys/class/devfreq';
+    const gpu = reader.readdirSync(dir).find(name => /(^|[.:-])(gpu|mali)([.:-]|$)/i.test(name));
+    if (gpu) read(path.join(dir, gpu), 'gpu', 'cur_freq', 'governor', 1e6);
+  } catch (_) {}
+  return clocks;
+}
+
+function timingSummary(samples) {
+  samples.sort((a, b) => a - b);
+  const n = samples.length;
+  const round = ms => Math.round(ms * 10) / 10;
+  return { count: n, mean: round(samples.reduce((a, b) => a + b, 0) / n),
+    p95: round(samples[Math.ceil(n * 0.95) - 1]), max: round(samples[n - 1]) };
+}
+
 const MiB = 1024 * 1024;
 const MEMORY_PRESSURE_BYTES = 180 * MiB;
 // Resolve the active cgroup v2 if the mount exposes multiple descendants.
@@ -295,7 +322,7 @@ function compactLocation(context) {
 function createDiagnostics({ logger = console, getNative = () => null,
   getGlobals = () => globalThis, now = () => performance.now(),
   readMemory = options => memoryState(options), readCpu = cpuState, timers = require('node:timers'),
-  intervalMs = 10000, slowFrameMs = 180,
+  readClocks = clockSnapshot, intervalMs = 10000, slowFrameMs = 180,
   heartbeatMs = 10000, slowRepeatMs = 60000, onHeartbeat = () => {} } = {}) {
   let stage = 'starting', handle = null;
   let count = 0, sum = 0, maxSlowFrame = 0, slowCount = 0, windowStart = now();
@@ -305,12 +332,14 @@ function createDiagnostics({ logger = console, getNative = () => null,
   let renderHz, frameStart, presentations = 0, lastHealthAt = -Infinity;
   let locationSince = now();
   const frameSamples = [];
+  const phaseSamples = [];
   function startPlaying(hz) {
     stage = 'playing';
     renderHz = hz;
     frameStart = now();
     presentations = 0;
     frameSamples.length = 0;
+    phaseSamples.length = 0;
     lastHealthAt = -Infinity;
   }
   function reportHealth(timestamp, memory, cpu) {
@@ -328,13 +357,16 @@ function createDiagnostics({ logger = console, getNative = () => null,
         health.fps = Math.round(fps * 10) / 10;
         health.renderHz = renderHz || 'uncapped';
         health.frameIntervalMs = Math.round(elapsed);
-        if (frameSamples.length) {
-          frameSamples.sort((a, b) => a - b);
-          const n = frameSamples.length;
-          const round = ms => Math.round(ms * 10) / 10;
-          health.sampledFrameMs = { count: n, mean: round(frameSamples.reduce((a, b) => a + b, 0) / n),
-            p95: round(frameSamples[Math.ceil(n * 0.95) - 1]), max: round(frameSamples[n - 1]) };
+        if (frameSamples.length) health.sampledFrameMs = timingSummary(frameSamples);
+        if (phaseSamples.length) {
+          health.sampledPhaseMs = {};
+          for (const key of ['beforeRender', 'render', 'swap', 'interval']) {
+            const values = phaseSamples.map(sample => sample[key]).filter(Number.isFinite);
+            if (values.length) health.sampledPhaseMs[key] = timingSummary(values);
+          }
         }
+        const clocks = readClocks();
+        if (Object.keys(clocks).length) health.clocks = clocks;
       }
       emit('health', health, null, 'info');
       lastHealthAt = timestamp;
@@ -342,6 +374,7 @@ function createDiagnostics({ logger = console, getNative = () => null,
     if (stage === 'playing') frameStart = timestamp;
     presentations = 0;
     frameSamples.length = 0;
+    phaseSamples.length = 0;
   }
   let lastLocationCheckAt = -Infinity, lastHeartbeatAt = now();
   let previousCpu = null, backgroundBusyMs = 0, lastCpuWarningAt = -Infinity;
@@ -544,11 +577,14 @@ function createDiagnostics({ logger = console, getNative = () => null,
   }
   // Call from a sampled completion only; the caller has already taken a clock
   // reading, so don't take another one on the rendering path.
-  function observeFrame(frameMs, sampledAtMs) {
+  function observeFrame(frameMs, sampledAtMs, phases) {
     if (!Number.isFinite(frameMs) || frameMs < 0) return;
     const t = sampledAtMs === undefined ? now() : sampledAtMs;
     lastCompletedFrameAt = t;
-    if (frameSamples.length < 2048) frameSamples.push(frameMs);
+    if (frameSamples.length < 2048) {
+      frameSamples.push(frameMs);
+      if (phases) phaseSamples.push(phases);
+    }
     count++;
     sum += frameMs;
     if (frameMs >= slowFrameMs) { slowCount++; maxSlowFrame = Math.max(maxSlowFrame, frameMs); }
@@ -581,5 +617,5 @@ function createDiagnostics({ logger = console, getNative = () => null,
   };
 }
 
-module.exports = { MEMORY_PRESSURE_BYTES, readCgroupFile, numericFile, memAvailable, memoryEvents, memoryPressure,
+module.exports = { MEMORY_PRESSURE_BYTES, clockSnapshot, readCgroupFile, numericFile, memAvailable, memoryEvents, memoryPressure,
   parseProcessStatus, processMappingDetails, memoryState, reclamationMemoryState, gameContext, createDiagnostics };

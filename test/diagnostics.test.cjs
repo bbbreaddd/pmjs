@@ -5,6 +5,18 @@ const { memoryState, memoryPressure, parseProcessStatus, processMappingDetails, 
 
 const MiB = 1024 * 1024;
 
+test('clock snapshots distinguish CPU kHz from GPU Hz and tolerate missing sysfs nodes', () => {
+  const { clockSnapshot } = require('../runner/diagnostics/diagnostics.cjs');
+  const files = {
+    '/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq': '1200000\n',
+    '/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor': 'schedutil\n',
+    '/sys/class/devfreq/ff400000.gpu/cur_freq': '400000000\n'
+  };
+  assert.deepEqual(clockSnapshot({ readdirSync: () => ['dmc', 'ff400000.gpu'],
+    readFileSync: file => files[file] }), { cpu0MHz: 1200, cpu0Governor: 'schedutil', gpuMHz: 400 });
+  assert.deepEqual(clockSnapshot({ readFileSync() { throw Error('unavailable'); } }), {});
+});
+
 test('process status memory fields use one byte mapping', () => {
   assert.deepEqual(parseProcessStatus('Name:\tworker\nVmRSS:\t10 kB\nRssAnon:\t7 kB\n' +
     'RssFile:\t2 kB\nRssShmem:\t1 kB\nVmData:\t20 kB\nVmSwap:\t3 kB\n'), {
@@ -68,7 +80,8 @@ test('health uses actual presentations, backs off during stable play and respond
   monitor.startPlaying(30);
   function interval(frames) {
     for (let i = 0; i < frames; i++) monitor.presented();
-    for (let i = 1; i <= 20; i++) monitor.observeFrame(i);
+    for (let i = 1; i <= 20; i++) monitor.observeFrame(i, clock, clock === 0
+      ? { beforeRender: i / 4, render: i / 4, swap: i / 2, interval: 17 + i } : undefined);
     clock += 10000;
     monitor.sample();
   }
@@ -77,6 +90,9 @@ test('health uses actual presentations, backs off during stable play and respond
   assert.equal(health[0].fps, 30);
   assert.equal(health[0].renderHz, 30);
   assert.deepEqual(health[0].sampledFrameMs, { count: 20, mean: 10.5, p95: 19, max: 20 });
+  assert.deepEqual(health[0].sampledPhaseMs.swap, { count: 20, mean: 5.3, p95: 9.5, max: 10 });
+  assert.equal(health[0].sampledPhaseMs.interval.mean, 27.5);
+  assert.equal(health[1].sampledPhaseMs, undefined);
   assert.equal(health[0].rssMiB, 256);
   assert.equal(health[0].heapUsedMiB, 70);
   assert.equal(health[0].availableMiB, 400);
