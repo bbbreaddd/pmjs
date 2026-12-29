@@ -125,7 +125,9 @@ function creationFixture({ enabled = true, recognized = true } = {}) {
   }
   class Model {
     constructor() { this._animationId = this._balloonId = 0; }
-    updateReflection() {}
+    updateReflection() {
+      this.reflections = context.$gameMap.isOnReflection(this) ? context.$gameMap._reflection.slice() : [];
+    }
     requestAnimation(id) { this._animationId = id; }
     requestBalloon(id) { this._balloonId = id; }
     animationId() { return this._animationId; }
@@ -142,7 +144,11 @@ function creationFixture({ enabled = true, recognized = true } = {}) {
     mapId(){return this.id;}
     events(){return models.slice();}
     vehicles(){return [];}
-    isOnReflection(){}
+    isOnReflection(){return this._reflection.length > 0;}
+    tileWidth(){return 16;}
+    tileHeight(){return 16;}
+    isHalfTile(){return false;}
+    isTiledMap(){return true;}
   }
   class Sprite extends Container {
     constructor(character){
@@ -190,11 +196,13 @@ function creationFixture({ enabled = true, recognized = true } = {}) {
     update(){this._tilemap.update();}
   }
   const known=new Set([Model.prototype.updateReflection,Map.prototype.isOnReflection,
+    Map.prototype.tileWidth,Map.prototype.tileHeight,Map.prototype.isHalfTile,Map.prototype.isTiledMap,
     Model.prototype.endAnimation,Model.prototype.endBalloon,
     Reflection.prototype.update,Reflection.prototype.updateReflect,Reflection.prototype.updatePosition]);
   const context=loadPmjsRuntime({Sprite,Sprite_Character:Sprite,Game_CharacterBase:Model,Game_Map:Map,
     Spriteset_Map:Spriteset,$gameMap:new Map(),$gamePlayer:player,PIXI:{Container}});
-  context.PMJS.methods.matchesSource=fn=>recognized && known.has(fn);
+  context.PMJS.methods.matchesSource=(fn, expected, replacement)=>recognized &&
+    known.has(replacement && fn === replacement.method ? replacement.original : fn);
   runModule(context,'js/pmjs-plugins/yed/tiled.js');
   context.PMJS.plugins.snapshotEffectiveManifest([{name:'YED_Tiled',status:true}]);
   context.PMJS.plugins.execute('YED_Tiled',()=>{
@@ -213,6 +221,30 @@ function creationFixture({ enabled = true, recognized = true } = {}) {
   const initial=new Spriteset();initial.createCharacters();
   return {context,Sprite,Reflection,Spriteset,models,player,validity,policy,initial};
 }
+test('empty reflection updates follow live surfaces, overrides and source invalidation',()=>{
+  const h=creationFixture(), map=h.context.$gameMap, character=h.models[0];
+  map.tiledData={};
+  character.updateReflection();
+  const empty=character.reflections;
+  character.updateReflection();
+  assert.equal(character.reflections,empty);
+  map._reflection.push({id:1});
+  character.updateReflection();
+  assert.deepEqual(character.reflections,[{id:1}]);
+  map._reflection.length=0;
+  character.updateReflection();
+  assert.deepEqual(character.reflections,[]);
+  let calls=0;
+  map.isOnReflection=()=>{calls++;return false;};
+  character.updateReflection();
+  assert.equal(calls,1);
+  delete map.isOnReflection;
+  h.validity.valid=false;
+  const previous=character.reflections;
+  character.updateReflection();
+  assert.notEqual(character.reflections,previous);
+});
+
 test('deferred reflections share parking ownership and preserve original character references and IDs',()=>{
   const h=creationFixture(),scene=new h.Spriteset();scene.createCharacters();
   assert.equal(scene._characterSprites.length,3);assert.equal(h.Sprite._counter,12);

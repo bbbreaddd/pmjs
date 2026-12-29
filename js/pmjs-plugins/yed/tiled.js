@@ -478,11 +478,34 @@
           if (peer.update === updatePeer) delete peer.update;
         }
       }
+      function installEmptyReflectionUpdate() {
+        var map = Game_Map.prototype, width = map.tileWidth, height = map.tileHeight;
+        var tiled = map.isTiledMap, half = map.isHalfTile;
+        if (Game_CharacterBase.prototype.updateReflection !== model ||
+            !PMJS.methods.matchesSource(width, '0aa353f6f03bc02574e44c4c6c7aa2ea645d93dd4578d6027fa9a0d8e2ba628e') ||
+            !PMJS.methods.matchesSource(height, 'f27df152ff704b10467c3819484deed049e19c8aa6e22ed08155a770d04cc908') ||
+            !PMJS.methods.matchesSource(tiled, 'ab604a2024455928bebc39cc9c7d749b6a6149c8df3541e68e1fb73dd5cabb0b') ||
+            !PMJS.methods.matchesSource(half, 'd70c76e7841074447fc5ccd4295d0e2a5fb2a71d8a7bdb1860b15ab93fe5ac0b', PMJS.plugins.yedHalfTile)) return;
+        var original = model;
+        stats.emptyUpdates = 0;
+        model = Game_CharacterBase.prototype.updateReflection = function() {
+          var current = $gameMap;
+          if (current && current.isOnReflection === query && current.tileWidth === width &&
+              current.tileHeight === height && current.isTiledMap === tiled && current.isHalfTile === half &&
+              current.tiledData && Array.isArray(current._reflection) && !current._reflection.length &&
+              Array.isArray(this.reflections) && !this.reflections.length && creationEligible()) {
+            stats.emptyUpdates++;
+            return;
+          }
+          return original.call(this);
+        };
+      }
       PMJS.plugins.yedReflectionSprites = {
         deferCreation: function(eligible) {
           if (creationEligible || typeof eligible !== 'function' ||
               typeof normalCharacters !== 'function' || typeof Sprite !== 'function') return null;
           creationEligible = eligible;
+          installEmptyReflectionUpdate();
           captureEffectMethods();
           return { diagnostics: function() { return Object.assign({}, stats); } };
         }
