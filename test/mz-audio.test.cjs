@@ -392,6 +392,36 @@ test('MZ faded voice fires its stop listener at natural end', () => {
   assert.equal(buffer.isPlaying(), false);
 });
 
+test('MZ a stop listener added during a fade still observes the end of a one-shot', () => {
+  const context = contextFor();
+  const buffer = context.playSe({ name: 'Hit', volume: 90, pitch: 100, pan: 0 });
+  buffer.fadeOut(1);
+  assert.equal(context.PMJS.rpgmaker.audio.update(), 0);
+  let stopped = 0;
+  buffer.addStopListener(() => stopped++);
+  assert.equal(context.PMJS.rpgmaker.audio.update(), 1);
+  context.NativeHost.media.audioIsPlaying = () => false;
+  assert.equal(context.PMJS.rpgmaker.audio.update(), 0);
+  assert.equal(stopped, 1);
+  buffer.play(false);
+  context.PMJS.rpgmaker.audio.update();
+  assert.equal(stopped, 1);
+});
+
+test('MZ a listener registered after a faded voice ended waits for the next stop', () => {
+  const context = contextFor();
+  const buffer = context.playSe({ name: 'Hit', volume: 90, pitch: 100, pan: 0 });
+  buffer.fadeOut(1);
+  context.PMJS.rpgmaker.audio.update();
+  context.NativeHost.media.audioIsPlaying = () => false;
+  let stopped = 0;
+  buffer.addStopListener(() => stopped++);
+  context.PMJS.rpgmaker.audio.update();
+  assert.equal(stopped, 0);
+  buffer.stop();
+  assert.equal(stopped, 1);
+});
+
 test('MZ retry releases the stale handle before reloading', () => {
   const context = contextFor();
   let nextHandle = 1000;

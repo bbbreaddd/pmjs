@@ -194,7 +194,9 @@ MzNativeWebAudio.prototype.addLoadListener = function(listener) {
 };
 
 MzNativeWebAudio.prototype.addStopListener = function(listener) {
-  if (typeof listener === 'function') this._stopListeners.push(listener);
+  if (typeof listener !== 'function') return;
+  this._stopListeners.push(listener);
+  if (!this._isPlaying && this._voice.wasPlaying && this._voice.nativePlaying()) pmjsAudio.track(this);
 };
 
 MzNativeWebAudio.prototype._drainStop = function() {

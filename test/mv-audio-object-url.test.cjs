@@ -561,6 +561,10 @@ test('replaying a cached MV buffer cancels the previous playback’s fade', () =
   audio.play(true, 0);
   audio.fadeOut(1);
   audio.stop();
+  assert.equal(audio._gainNode, null);
+  context.gainEvents.length = 0;
+  audio.fadeOut(1);
+  assert.equal(context.gainEvents.length, 0, 'a stopped buffer cannot process a fade');
 
   now = 10.25;
   context.gainEvents.length = 0;
@@ -569,6 +573,9 @@ test('replaying a cached MV buffer cancels the previous playback’s fade', () =
     return true;
   };
   audio.play(true, 0);
+  assert.equal(audio._gainNode.gain.value, 0.625);
+  context.PMJS.rpgmaker.audio.update();
+  assert.equal(audio._gainNode, null, 'natural completion detaches the playback gain');
 });
 
 test('MV clear drains a stop listener before releasing', () => {
@@ -691,18 +698,19 @@ test('MV deferred retries reach exhaustion and recover through the guest load me
   };
   const audio = new context.WebAudio('audio/bgm/retry.ogg');
   audio.play(true, 0.25);
-  let loaded = 0, wrappedFailures = 0;
+  let loaded = 0, wrappedFailures = 0, stopped = 0;
+  audio.addStopListener(() => stopped++);
   audio.addLoadListener(() => loaded++);
   const loader = audio._loader;
   audio._loader = function() { wrappedFailures++; loader(); };
   for (let index = 0; index < 2; index++) {
     assert.equal(audio.isReady(), false);
     assert.equal(audio.isError(), false);
-    assert.equal(audio._poll(), true, 'deferred retries remain maintained');
+    assert.equal(context.PMJS.rpgmaker.audio.update(), 1, 'deferred retries remain maintained');
     scheduled.shift()();
   }
   assert.equal(audio.isError(), true);
-  assert.equal(audio._poll(), false);
+  assert.equal(context.PMJS.rpgmaker.audio.update(), 0);
   assert.equal(wrappedFailures, 2, 'failure dispatch uses the guest-visible loader');
   assert.throws(() => context.AudioManager.checkWebAudioError(audio), /Failed to load: audio\/bgm\/retry.ogg/);
   retry();
@@ -711,6 +719,9 @@ test('MV deferred retries reach exhaustion and recover through the guest load me
   assert.equal(loaded, 1);
   assert.deepEqual(urls, Array(4).fill('audio/bgm/retry.ogg'));
   assert.deepEqual(starts, [[31, true, 0.25]]);
+  assert.equal(stopped, 0);
+  assert.equal(context.PMJS.rpgmaker.audio.update(), 0);
+  assert.equal(stopped, 1);
   audio.clear();
   assert.deepEqual(context.released, [31]);
 });

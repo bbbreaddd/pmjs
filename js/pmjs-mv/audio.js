@@ -27,6 +27,8 @@ function MvNativeWebAudio(url, intent) {
   var self = this;
   this._voice.onInstalled = function() {
     if (self._voice.autoPlay) {
+      // A manual retry can revive a voice removed from polling at exhaustion.
+      pmjsAudio.track(self);
       if (!self._voice.wasPlaying) self._startFailure = 'pending';
       else if (self._pendingFadeIn !== null) self.fadeIn(self._pendingFadeIn);
       else self.setValueAtTime(self._volume);
@@ -142,6 +144,7 @@ MvNativeWebAudio.prototype.bufferSize = function() {
 
 MvNativeWebAudio.prototype.play = function(loop, offset) {
   ++this._playGeneration;
+  this._gainNode = this;
   this._startFailure = null;
   this.cancelScheduledValues(0);
   this.setValueAtTime(this._volume);
@@ -189,7 +192,7 @@ MvNativeWebAudio.prototype.fadeIn = function(duration) {
 MvNativeWebAudio.prototype.fadeOut = function(duration) {
   this._voice.cancelPending();
   this._pendingFadeIn = null;
-  this._rampGain(this._volume, 0, duration);
+  if (this._gainNode) this._rampGain(this._volume, 0, duration);
 };
 
 MvNativeWebAudio.prototype.addLoadListener = function(listener) {
@@ -217,6 +220,7 @@ MvNativeWebAudio.prototype._onLoad = function() {
 };
 
 MvNativeWebAudio.prototype._drainStop = function() {
+  this._gainNode = null;
   while (this._stopListeners.length) {
     var listener = this._stopListeners.shift();
     try { listener(); }
