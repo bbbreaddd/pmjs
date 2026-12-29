@@ -104,6 +104,61 @@ test('stage sprite-segment policy preserves transformed, tinted packets and resp
   assert.throws(() => render({ worldState: 'native', plainSpriteSegments: 'false' }), /plainSpriteSegments/);
 });
 
+test('sprite segments keep live blend colors and fall back for tone and CPU tint', () => {
+  const harness = makeHarness();
+  const {sandbox, sprite} = harness;
+  const root = new sandbox.PIXI.Container();
+  const children = Array.from({length:6}, () => sprite(16,24));
+  for (const child of children) {
+    child._blendColor = [31.5, 128, 300, 255];
+    root.addChild(child);
+  }
+  function render(enabled) {
+    sandbox.renderNativeStage(root, undefined, 1, false, false, null,
+      {worldState:'pixi', plainSpriteSegments:enabled});
+    return harness.submitted.at(-1);
+  }
+  assert.ok(sandbox.nativePlainSpriteBinding(children[0]));
+  assert.deepEqual(render(true),render(false));
+  children[1]._blendColor = [255,0,32,101];
+  children[2]._colorTone = [1,0,0,0];
+  children[3]._tintTexture = children[3].texture.baseTexture;
+  assert.equal(sandbox.nativePlainSpriteBinding(children[2]),null);
+  assert.equal(sandbox.nativePlainSpriteBinding(children[3]),null);
+  assert.deepEqual(render(true),render(false));
+});
+
+test('reused sprite bindings stay private during nested writes and release guest references', () => {
+  const harness = makeHarness();
+  const { sandbox, sprite } = harness;
+  const outer = new sandbox.PIXI.Container(), inner = new sandbox.PIXI.Container();
+  for (let i = 0; i < 6; i++) {
+    outer.addChild(sprite(12 + i, 18));
+    inner.addChild(sprite(32, 24 + i));
+  }
+  const expected = submitOnly(harness, outer);
+  const pooled = new Set(sandbox.nativeFreeSpriteBindings);
+  assert.equal(pooled.size, 6);
+  const write = sandbox.writeNativePlainSpriteSegment;
+  let nested = false;
+  sandbox.writeNativePlainSpriteSegment = function(bindings, parent) {
+    if (!nested) {
+      nested = true;
+      assert.ok(bindings.every(binding => pooled.has(binding)));
+      sandbox.renderNativeStage(inner);
+    }
+    return write(bindings, parent);
+  };
+  harness.submitted.length = 0;
+  sandbox.renderNativeStage(outer);
+  assert.equal(harness.submitted.length, 2);
+  assert.deepEqual(harness.submitted[1], expected);
+  assert.equal(nested, true);
+  for (const binding of sandbox.nativeFreeSpriteBindings) {
+    assert.ok(Object.values(binding).every(value => value === null || typeof value === 'number'));
+  }
+});
+
 test('nested stage rendering restores the outer sprite-segment policy', () => {
   const harness = preparedHarness();
   const { sandbox, sprite } = harness;
@@ -463,4 +518,50 @@ test('prepared uniform sprites preserve rounded transforms, alpha and geometry a
   compare(2);
   s.texture = texture;
   compare(3);
+});
+
+test('prepared sprite leaves follow live frames, effects and render methods', () => {
+  const harness = preparedHarness(), { sandbox, sprite } = harness;
+  const root = new sandbox.PIXI.Container(), child = root.addChild(sprite());
+  child.pluginName = 'sprite';
+  child.anchor.x = 0.5;
+  child._colorTone = [32, 0, -64, 0];
+  const leaf = sandbox.writeNativeSpriteLeaf;
+  let handled;
+  function render(direct) {
+    handled = false;
+    sandbox.writeNativeSpriteLeaf = function(node, parent) {
+      return handled = direct && leaf(node, parent);
+    };
+    sandbox.renderNativeStage(root, undefined, 1, false, false, null,
+      { worldState: 'pixi', screen: true, plainSpriteSegments: false });
+    return harness.submitted.at(-1);
+  }
+
+  for (const width of [0, 16, 32]) {
+    child.texture.frame.width = width;
+    child.x += 5;
+    child.alpha *= 0.75;
+    const ordinary = render(false);
+    assert.deepEqual(render(true), ordinary);
+    assert.equal(handled, true);
+  }
+  child.filters = [];
+  assert.deepEqual(render(false), render(true));
+  assert.equal(handled, false);
+  child.filters = null;
+  child._renderWebGL = function() {};
+  assert.throws(() => render(true), /render-method/);
+});
+
+test('a child attached during vertex calculation appears in the current packet', () => {
+  const { sandbox, sprite, submitted } = preparedHarness();
+  const root = new sandbox.PIXI.Container(), parent = root.addChild(sprite());
+  parent.pluginName = 'sprite';
+  parent.calculateVertices = function() { this.addChild(sprite()); };
+  sandbox.renderNativeStage(root, undefined, 1, false, false, null,
+    { worldState: 'pixi', screen: true, plainSpriteSegments: false });
+  assert.equal(parent.children.length, 1);
+  assert.equal(submitted.at(-1).count, 3);
+  assert.equal(packetNode(submitted.at(-1), 2).parent, 1);
 });

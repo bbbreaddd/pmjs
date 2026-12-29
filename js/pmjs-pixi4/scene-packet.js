@@ -269,8 +269,9 @@ function nativePreparedWorldRecord(node, nodeIndex, forcedAlpha) {
 }
 
 var nativeSceneEmptySpriteBinding = {};
+var nativeFreeSpriteBindings = [];
 
-function nativePlainSpriteBinding(node) {
+function nativePlainSpriteBinding(node, free) {
   // A custom vertex hook can change later siblings before their render turn.
   if ((nativeSceneUsePixiWorldState && node.calculateVertices !== nativeStockSpriteVertices) ||
       PMJS.pixi4.scenePreparation.prepare !== nativePlainSpritePreparation ||
@@ -302,21 +303,37 @@ function nativePlainSpriteBinding(node) {
   if (!nativeImage || !frame ||
       rotation % 2 || cpuTinted ||
       tone && (tone[0] || tone[1] || tone[2] || tone[3]) ||
-      blend && blend[3] > 0) return null;
+      blend && blend[3] > 0 && blendMode !== 0) return null;
   if (frame.width <= 0 || frame.height <= 0) {
     return nativeSceneTransformsPrepared ? nativeSceneEmptySpriteBinding : null;
   }
   var anchor = node.anchor || { x: 0, y: 0 };
   var original = texture.orig || frame;
   var trim = texture.trim;
-  return { node: node, texture: texture, base: base, nativeImage: nativeImage,
-    frame: frame, rotation: rotation, blendMode: blendMode,
-    localX: trim ? trim.x - anchor.x * original.width :
-      -anchor.x * original.width,
-    localY: trim ? trim.y - anchor.y * original.height :
-      -anchor.y * original.height,
-    width: trim ? trim.width : original.width,
-    height: trim ? trim.height : original.height };
+  var binding = free && free.length ? free.pop() : {};
+  binding.node = node;
+  binding.texture = texture;
+  binding.base = base;
+  binding.nativeImage = nativeImage;
+  binding.frame = frame;
+  binding.rotation = rotation;
+  binding.blendMode = blendMode;
+  binding.localX = trim ? trim.x - anchor.x * original.width : -anchor.x * original.width;
+  binding.localY = trim ? trim.y - anchor.y * original.height : -anchor.y * original.height;
+  binding.width = trim ? trim.width : original.width;
+  binding.height = trim ? trim.height : original.height;
+  return binding;
+}
+
+function writeNativeSpriteRun(segment, parentIndex) {
+  // Nested renders can borrow only records whose entire segment has finished.
+  writeNativePlainSpriteSegment(segment, parentIndex);
+  for (var i = 0; i < segment.length && nativeFreeSpriteBindings.length < nativeSceneCapacity; i++) {
+    var binding = segment[i];
+    binding.node = binding.texture = binding.base = binding.nativeImage = binding.frame = null;
+    binding.width = binding.height = 0;
+    nativeFreeSpriteBindings.push(binding);
+  }
 }
 
 function writeNativePlainSpriteSegment(bindings, parentIndex) {
@@ -371,6 +388,9 @@ function writeNativePlainSpriteSegment(bindings, parentIndex) {
     nativeSceneValues[valueOffset + 12] = frame.height * resolution;
     nativeSceneValues[valueOffset + 13] = width;
     nativeSceneValues[valueOffset + 14] = height;
+    if (node._blendColor && node._blendColor[3] > 0) {
+      writeNativeSpriteColor(flagsOffset, valueOffset, null, node._blendColor);
+    }
   }
 }
 
@@ -573,6 +593,125 @@ function writeNativeSnapshotRows(sprite, parentIndex, start, end) {
   nativeSceneValues[offset + 10] = start;
   nativeSceneValues[offset + 11] = nativeSceneValues[offset + 13] = width;
   nativeSceneValues[offset + 12] = nativeSceneValues[offset + 14] = height;
+}
+
+function writeNativeSpriteFields(node, nodeIndex, tint, texture, frame,
+    particleContext, sampledBaseTexture, forcedAlpha, spriteMode) {
+  var flagsOffset = nodeIndex * nativeSceneMetadataStride + 5;
+  var valueOffset = nodeIndex * nativeSceneValueStride;
+  if (!particleContext && nativeUsesPictureRenderer(node)) {
+    nativeSceneMetadata[flagsOffset] |= nativeSceneFlags.floatSpriteUv;
+  }
+  if (!particleContext && forcedAlpha === undefined) nativePackSpriteColor(node, nodeIndex, tint);
+  if (!particleContext) nativeSpriteVertices(node, nodeIndex, nativeSceneEmission.presentation, spriteMode);
+  if (texture && texture.__pmjsStandaloneBitmapRegion)
+    nativeSceneMetadata[flagsOffset] |= nativeSceneFlags.standaloneBitmapRegion;
+  var textureRotation = ((Number(texture && texture.rotate) || 0) % 16 + 16) % 16;
+  nativeSceneMetadata[flagsOffset] |=
+    textureRotation / 2 << nativeSceneFlags.textureRotationShift;
+  if (texture && texture.baseTexture && PIXI.SCALE_MODES &&
+      texture.baseTexture.scaleMode === PIXI.SCALE_MODES.NEAREST) {
+    nativeSceneMetadata[flagsOffset] |= nativeSceneFlags.nearestSampling;
+  }
+
+  if (nativeSceneRoundPixels && !particleContext &&
+      nativeSceneEmission.roundPixelsEligible) {
+    nativeSceneMetadata[flagsOffset] |= nativeSceneFlags.roundPixels;
+  }
+  nativeSceneValues[valueOffset + 9] = frame.x;
+  nativeSceneValues[valueOffset + 10] = frame.y;
+  var textureBase = texture && texture.baseTexture;
+  if (textureBase && textureBase.mipmap &&
+      !(PIXI.BaseRenderTexture && textureBase instanceof PIXI.BaseRenderTexture)) {
+    nativeSceneMetadata[flagsOffset] |= nativeSceneFlags.mipmapSampling;
+  }
+  if (textureBase && textureBase.__pmjsPremultiplied) {
+    nativeSceneMetadata[flagsOffset] |= nativeSceneFlags.premultipliedSpriteTexture;
+  }
+  var spriteResolution = Math.max(0.000001,
+    Number(textureBase && textureBase.resolution) || 1);
+  var particleSampleX = 1;
+  var particleSampleY = 1;
+  if (particleContext && sampledBaseTexture && textureBase &&
+      sampledBaseTexture !== textureBase) {
+    particleSampleX = (Number(sampledBaseTexture.width) || 1) /
+      (Number(textureBase.width) || 1);
+    particleSampleY = (Number(sampledBaseTexture.height) || 1) /
+      (Number(textureBase.height) || 1);
+  }
+  nativeSceneValues[valueOffset + 9] *= spriteResolution * particleSampleX;
+  nativeSceneValues[valueOffset + 10] *= spriteResolution * particleSampleY;
+  nativeSceneValues[valueOffset + 11] = frame.width * spriteResolution * particleSampleX;
+  nativeSceneValues[valueOffset + 12] = frame.height * spriteResolution * particleSampleY;
+
+  var cpuTinted = node._tintTexture && texture &&
+    texture.baseTexture === node._tintTexture;
+  if (cpuTinted && typeof nativeMaterializationStats !== 'undefined') {
+    nativeMaterializationStats.cpuTintedSprites++;
+  }
+  var colorTone = cpuTinted ? null : node._colorTone;
+  var blendColor = cpuTinted ? null : node._blendColor;
+  if ((colorTone && (colorTone[0] || colorTone[1] || colorTone[2] ||
+       colorTone[3])) || (blendColor && blendColor[3] > 0)) {
+    writeNativeSpriteColor(flagsOffset, valueOffset, colorTone, blendColor);
+  }
+}
+
+function writeNativeSpriteColor(flagsOffset, valueOffset, colorTone, blendColor) {
+  if (typeof nativeMaterializationStats !== 'undefined') {
+    nativeMaterializationStats.shaderToneSprites++;
+  }
+  nativeSceneMetadata[flagsOffset] |= nativeSceneFlags.hasSpriteColor;
+  for (var colorIndex = 0; colorIndex < 4; colorIndex++) {
+    nativeSceneValues[valueOffset + 33 + colorIndex] =
+      colorTone ? Math.max(-255, Math.min(255,
+        Number(colorTone[colorIndex]) || 0)) / 255 : 0;
+    nativeSceneValues[valueOffset + 37 + colorIndex] =
+      blendColor ? Math.max(0, Math.min(255,
+        Number(blendColor[colorIndex]) || 0)) / 255 : 0;
+  }
+  nativeSceneValues[valueOffset + 36] =
+    Math.max(0, nativeSceneValues[valueOffset + 36]);
+}
+
+// Prepared leaves use the same live texture, vertex and color writers as
+// the general traversal. Unusual render methods and effects stay there.
+function writeNativeSpriteLeaf(node, parentIndex) {
+  if (node.pluginName !== 'sprite' || !node.children || node.children.length ||
+      !node.transform || node.tileTransform || node._cacheAsBitmap ||
+      node.shader || node.mask || node._mask || node._filters ||
+      node._isPicture || node.blendMode !== 0 || !(node instanceof PIXI.Sprite) ||
+      nativeIsRectTileLayer(node) ||
+      PMJS.pixi4.scenePreparation.prepare !== nativePlainSpritePreparation ||
+      PMJS.pixi4.scenePreparation.forNode(node)) return false;
+  var producer = pmjsPixiRenderPreflight.producer(node);
+  if (producer.filterAccess !== 'backing' || producer.delegate || producer.spriteRenderer ||
+      pmjsPixiRenderPreflight.unsupportedMethod(node, producer)) return false;
+
+  var emission = nativeSceneEmission;
+  var tint = node.tint === undefined ? 0xffffff : node.tint;
+  PMJS.pixi4.sceneEncoding.encode(PMJS_SCENE_KIND.SPRITE, node, 'sprite',
+    null, null, emission, tint);
+  if (!emission.kind && !node.children.length) return true;
+  var texture = emission.texture;
+  if (emission.kind === 1) {
+    var rotation = ((Number(texture && texture.rotate) || 0) % 16 + 16) % 16;
+    if (rotation % 2) PMJS.compat.hit('render.texture-rotation', String(rotation));
+  }
+  var index = nativeSceneRecord(parentIndex, emission.kind, emission.resource, tint, 0,
+    node.transform.localTransform, node.alpha, null, 0, null);
+  nativePreparedWorldRecord(node, index);
+  if (emission.kind === 1) {
+    var offset = index * nativeSceneValueStride;
+    nativeSceneValues[offset + 7] = emission.localX;
+    nativeSceneValues[offset + 8] = emission.localY;
+    writeNativeSpriteFields(node, index, tint, texture, emission.frame, null);
+    nativeSceneValues[offset + 13] = emission.destWidth;
+    nativeSceneValues[offset + 14] = emission.destHeight;
+  }
+  // Binding a texture or calculating vertices can attach new children.
+  if (node.children.length) writeNativeSceneChildren(node, index, emission.kind);
+  return true;
 }
 
 function writeNativeSceneNode(node, parentIndex, forcedClip, forcedMask,
@@ -818,75 +957,8 @@ function writeNativeSceneNode(node, parentIndex, forcedClip, forcedMask,
   nativeSceneValues[valueOffset + 7] = localX;
   nativeSceneValues[valueOffset + 8] = localY;
   if (kind === 1) {
-    if (!particleContext && nativeUsesPictureRenderer(node)) {
-      nativeSceneMetadata[flagsOffset] |= nativeSceneFlags.floatSpriteUv;
-    }
-    if (!particleContext && forcedAlpha === undefined) nativePackSpriteColor(node, nodeIndex, tint);
-    if (!particleContext) nativeSpriteVertices(node, nodeIndex, nativeSceneEmission.presentation, spriteMode);
-    if (texture && texture.__pmjsStandaloneBitmapRegion)
-      nativeSceneMetadata[flagsOffset] |= nativeSceneFlags.standaloneBitmapRegion;
-    textureRotation = ((Number(texture && texture.rotate) || 0) % 16 + 16) % 16;
-    nativeSceneMetadata[flagsOffset] |=
-      textureRotation / 2 << nativeSceneFlags.textureRotationShift;
-    if (texture && texture.baseTexture && PIXI.SCALE_MODES &&
-        texture.baseTexture.scaleMode === PIXI.SCALE_MODES.NEAREST) {
-      nativeSceneMetadata[flagsOffset] |= nativeSceneFlags.nearestSampling;
-    }
-
-    if (nativeSceneRoundPixels && !particleContext &&
-        nativeSceneEmission.roundPixelsEligible) {
-      nativeSceneMetadata[flagsOffset] |= nativeSceneFlags.roundPixels;
-    }
-    nativeSceneValues[valueOffset + 9] = frame.x;
-    nativeSceneValues[valueOffset + 10] = frame.y;
-    var textureBase = texture && texture.baseTexture;
-    if (textureBase && textureBase.mipmap &&
-        !(PIXI.BaseRenderTexture && textureBase instanceof PIXI.BaseRenderTexture)) {
-      nativeSceneMetadata[flagsOffset] |= nativeSceneFlags.mipmapSampling;
-    }
-    if (textureBase && textureBase.__pmjsPremultiplied) {
-      nativeSceneMetadata[flagsOffset] |= nativeSceneFlags.premultipliedSpriteTexture;
-    }
-    var spriteResolution = Math.max(0.000001,
-      Number(textureBase && textureBase.resolution) || 1);
-    var particleSampleX = 1;
-    var particleSampleY = 1;
-    if (particleContext && sampledBaseTexture && textureBase &&
-        sampledBaseTexture !== textureBase) {
-      particleSampleX = (Number(sampledBaseTexture.width) || 1) /
-        (Number(textureBase.width) || 1);
-      particleSampleY = (Number(sampledBaseTexture.height) || 1) /
-        (Number(textureBase.height) || 1);
-    }
-    nativeSceneValues[valueOffset + 9] *= spriteResolution * particleSampleX;
-    nativeSceneValues[valueOffset + 10] *= spriteResolution * particleSampleY;
-    nativeSceneValues[valueOffset + 11] = frame.width * spriteResolution * particleSampleX;
-    nativeSceneValues[valueOffset + 12] = frame.height * spriteResolution * particleSampleY;
-
-    var cpuTinted = node._tintTexture && texture &&
-      texture.baseTexture === node._tintTexture;
-    if (cpuTinted && typeof nativeMaterializationStats !== 'undefined') {
-      nativeMaterializationStats.cpuTintedSprites++;
-    }
-    var colorTone = cpuTinted ? null : node._colorTone;
-    var blendColor = cpuTinted ? null : node._blendColor;
-    if ((colorTone && (colorTone[0] || colorTone[1] || colorTone[2] ||
-         colorTone[3])) || (blendColor && blendColor[3] > 0)) {
-      if (typeof nativeMaterializationStats !== 'undefined') {
-        nativeMaterializationStats.shaderToneSprites++;
-      }
-      nativeSceneMetadata[flagsOffset] |= nativeSceneFlags.hasSpriteColor;
-      for (var colorIndex = 0; colorIndex < 4; colorIndex++) {
-        nativeSceneValues[valueOffset + 33 + colorIndex] =
-          colorTone ? Math.max(-255, Math.min(255,
-            Number(colorTone[colorIndex]) || 0)) / 255 : 0;
-        nativeSceneValues[valueOffset + 37 + colorIndex] =
-          blendColor ? Math.max(0, Math.min(255,
-            Number(blendColor[colorIndex]) || 0)) / 255 : 0;
-      }
-      nativeSceneValues[valueOffset + 36] =
-        Math.max(0, nativeSceneValues[valueOffset + 36]);
-    }
+    writeNativeSpriteFields(node, nodeIndex, tint, texture, frame,
+      particleContext, sampledBaseTexture, forcedAlpha, spriteMode);
   } else if (kind === 8) {
     if (texture && texture.baseTexture && PIXI.SCALE_MODES &&
         texture.baseTexture.scaleMode === PIXI.SCALE_MODES.NEAREST) {
@@ -1010,6 +1082,17 @@ function writeNativeSceneNode(node, parentIndex, forcedClip, forcedMask,
     }
     return;
   }
+  writeNativeSceneChildren(node, nodeIndex, kind);
+  if (filterPlan.colorMatrix) {
+    var toneIndex = nativeSceneRecord(0xffffffff, 5, 0, 0xffffff, 0,
+      nativeIdentityTransform, filterPlan.toneAlpha, null, 0, null);
+    var toneValues = toneIndex * nativeSceneValueStride;
+    nativeSceneValues.set(filterPlan.colorMatrix, toneValues + 7);
+  }
+  closeNativeSceneFilters(filterGroups.length, parentIndex, nativeClip);
+}
+
+function writeNativeSceneChildren(node, nodeIndex, kind) {
   var particleContainer = PIXI.particles && PIXI.particles.ParticleContainer &&
     node instanceof PIXI.particles.ParticleContainer;
   var childLimit = particleContainer ?
@@ -1025,36 +1108,32 @@ function writeNativeSceneNode(node, parentIndex, forcedClip, forcedMask,
           var layer = PMJS.pixi4.uniformSpriteLayers.get(Object.getPrototypeOf(node));
           if (layer && writeNativeUniformSprites(layer, node.children, index, nodeIndex)) break;
         }
-        var segment = [];
+        var segment = null;
         var segmentIndex = index;
         var emptyBindings = 0;
         while (segmentIndex < childLimit &&
             nativeSceneTraversesChild(kind, node, node.children[segmentIndex])) {
           if (nativeSceneSkipsChild(node.children[segmentIndex])) { segmentIndex++; continue; }
-          var binding = nativePlainSpriteBinding(node.children[segmentIndex]);
+          var binding = nativePlainSpriteBinding(node.children[segmentIndex], nativeFreeSpriteBindings);
           if (!binding) break;
           if (binding === nativeSceneEmptySpriteBinding) emptyBindings++;
-          else segment.push(binding);
+          else if (segment) segment.push(binding);
+          else segment = [binding];
           segmentIndex++;
         }
-        if (segment.length || emptyBindings) {
-          if (segment.length) writeNativePlainSpriteSegment(segment, nodeIndex);
+        if (segment || emptyBindings) {
+          if (segment) writeNativeSpriteRun(segment, nodeIndex);
           index = segmentIndex - 1;
           continue;
         }
       }
+      if (!particleFrame && nativeSceneScreen && !nativeScenePlainSpriteSegments &&
+          writeNativeSpriteLeaf(node.children[index], nodeIndex)) continue;
       if (particleFrame) particleFrame.childIndex = index;
       writeNativeSceneNode(node.children[index], nodeIndex, null, null,
         particleFrame);
     }
   }
-  if (filterPlan.colorMatrix) {
-    var toneIndex = nativeSceneRecord(0xffffffff, 5, 0, 0xffffff, 0,
-      nativeIdentityTransform, filterPlan.toneAlpha, null, 0, null);
-    var toneValues = toneIndex * nativeSceneValueStride;
-    nativeSceneValues.set(filterPlan.colorMatrix, toneValues + 7);
-  }
-  closeNativeSceneFilters(filterGroups.length, parentIndex, nativeClip);
 }
 
 function prepareNativeBitmapCache(node, renderer, root) {
