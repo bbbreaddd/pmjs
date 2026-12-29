@@ -43,7 +43,10 @@ export function readBundle(directory, { verifyAssetIndex = true } = {}) {
     if (name) regularRelative(root, name);
   }
   const files = [descriptor.config, descriptor.manifest, ...patches].filter(Boolean);
-  const bootstrapCurrent = descriptor.compositionFiles &&
+  const orderMatches = descriptor.bootstrapPatches === undefined
+    ? patches.length < 2
+    : JSON.stringify(descriptor.bootstrapPatches) === JSON.stringify(patches);
+  const bootstrapCurrent = orderMatches && !!descriptor.compositionFiles &&
     Object.keys(descriptor.compositionFiles).length === files.length &&
     files.every(name => descriptor.compositionFiles[name] === sha256(path.join(root, name)));
   if (descriptor.bootstrapSha256 !== sha256(path.join(root, descriptor.bootstrap))) {
@@ -166,7 +169,7 @@ export async function createBundle({ root, share, game, output, config, manifest
     if (cancelled) throw new Error('bundle generation cancelled');
     const descriptor = { schema: 1, kind: 'pmjs-game-bundle', title, game: 'gamedata',
       bootstrap, bootstrapSha256: sha256(path.join(stage, bootstrap)),
-      runtimeIdentity, bootstrapGameInputs: gameDeclarations(game),
+      runtimeIdentity, bootstrapGameInputs: gameDeclarations(game), bootstrapPatches: [...patchNames],
       compositionFiles: Object.fromEntries([configName, manifestName, ...patchNames]
         .filter(Boolean).map(name => [name, sha256(path.join(stage, name))])),
       config: configName, manifest: manifestName, patches: patchNames,

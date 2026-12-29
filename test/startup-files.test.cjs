@@ -60,9 +60,9 @@ test('startup receipts reuse inode-only FUSE changes and still honor verificatio
 
 test('runtime identity notices added and removed files while warm content reads remain zero', () => {
   const root = temporaryDirectory('runtime-identity-');
-  for (const directory of ['js', 'profiles', 'tools', 'runner']) fs.mkdirSync(path.join(root, directory));
+  for (const directory of ['js', 'profiles', 'tools', 'runner/filesystem']) fs.mkdirSync(path.join(root, directory), { recursive: true });
   for (const file of ['js/base.js', 'profiles/base.json', 'tools/build-js-runtime.mjs',
-    'tools/build-js-composition.mjs',
+    'tools/build-js-composition.mjs', 'runner/filesystem/file-overrides.cjs',
     'tools/game-inspect.mjs', 'tools/achievement-discovery.mjs', 'runner/plugin-manifest.cjs']) fs.writeFileSync(path.join(root, file), file);
   const receipt = path.join(root, 'receipt.json'), cold = startupFiles(receipt, 'build');
   const original = runtimeIdentity(root, cold.hash); cold.save();
@@ -89,7 +89,7 @@ test('startup verification rejects mutation of an opened input', t => {
   assert.throws(() => checked.hash(file), /changed while hashing/);
 });
 
-test('composition identity follows plugin parser changes and ignores documentation edits', () => {
+test('composition identity follows embedded runtime files and ignores documentation edits', () => {
   const crypto = require('node:crypto');
   const { spawnSync } = require('node:child_process');
   const root = temporaryDirectory('composition-identity-'), share = path.join(root, 'runtime');
@@ -123,4 +123,8 @@ test('composition identity follows plugin parser changes and ignores documentati
   fs.writeFileSync(parser, 'module.exports = { parsePluginManifest() { return { plugins: [{ name: "YEP_CoreEngine", status: true, parameters: {} }] }; } };');
   assert.notEqual(build(), originalBundle, 'parser changes affect the actual composed bootstrap');
   assert.notEqual(runtimeIdentity(share, hash), originalIdentity, 'changed composition must invalidate bootstrap reuse');
+  const beforeOverrides = runtimeIdentity(share, hash), beforeBundle = build();
+  fs.appendFileSync(path.join(share, 'runner/filesystem/file-overrides.cjs'), '\nvoid 0;\n');
+  assert.notEqual(build(), beforeBundle);
+  assert.notEqual(runtimeIdentity(share, hash), beforeOverrides);
 });

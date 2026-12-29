@@ -440,6 +440,67 @@ test('explicit adapter files execute in supplied order before engine bootstrap',
 });
 
 
+test('a reordered patch list invalidates the prebuilt bootstrap', async () => {
+  const { createBundle, readBundle } = await import('../tools/game-bundle.mjs');
+  const root = temporaryDirectory('pmjs-patch-order-');
+  const output = path.join(root, 'bundle');
+  const adapters = ['first.js', 'second.js'].map(name => {
+    const file = path.join(root, name);
+    fs.writeFileSync(file, 'globalThis.lastPatch = ' + JSON.stringify(name) + ';');
+    return file;
+  });
+  const descriptor = await createBundle({ root, share: runtimeRoot, game: writeMvGame(root),
+    adapters, output, index: false });
+  const current = () => {
+    fs.writeFileSync(path.join(output, 'pmjs.json'), JSON.stringify(descriptor));
+    return readBundle(output).bootstrapCurrent;
+  };
+  descriptor.compositionFiles = Object.fromEntries(Object.entries(descriptor.compositionFiles).reverse());
+  assert.equal(current(), true);
+  descriptor.patches.reverse();
+  assert.equal(current(), false);
+  delete descriptor.bootstrapPatches;
+  assert.equal(current(), false, 'legacy bundles cannot prove the order of multiple patches');
+});
+
+test('relative bundles discard stale manifests and rebuild changed patches on reload', async () => {
+  const { createBundle } = await import('../tools/game-bundle.mjs');
+  const { runtimeIdentity } = require('../runner/filesystem/startup-files.cjs');
+  const crypto = require('node:crypto');
+  const root = temporaryDirectory('pmjs-bundle-reload-');
+  const game = writeMvGame(root), output = path.join(root, 'bundle');
+  const patch = path.join(root, 'patch.js');
+  fs.writeFileSync(patch, 'globalThis.patchRevision = 1;');
+  await createBundle({ root, share: runtimeRoot, game, output, adapters: [patch], index: false,
+    runtimeIdentity: runtimeIdentity(runtimeRoot, file =>
+      crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')) });
+  const nested = path.join(output, 'gamedata/title');
+  fs.renameSync(game, nested);
+  fs.mkdirSync(path.join(root, 'share'));
+  fs.symlinkSync(runtimeRoot, path.join(root, 'share/pmjs'), 'dir');
+  fs.writeFileSync(path.join(root, 'build-info.json'), JSON.stringify({ source: { dirty: true } }));
+  fs.mkdirSync(path.join(root, 'state'));
+  fs.writeFileSync(path.join(root, 'state/prepared.json'), JSON.stringify({
+    game: nested, manifest: path.join(output, 'plugin-selection.json')
+  }));
+  const hook = path.join(root, 'reload.cjs');
+  fs.writeFileSync(hook, `
+    const fs = require('node:fs'), assert = require('node:assert/strict');
+    require('./share/pmjs/runner/process/supervisor.cjs').runSupervised = async prepare => {
+      assert.equal(JSON.parse(fs.readFileSync('state/prepared.json')).manifest, null);
+      assert.match(fs.readFileSync(prepare().bootstrap, 'utf8'), /patchRevision = 1/);
+      fs.writeFileSync('bundle/patches/patch.js', 'globalThis.patchRevision = 2;');
+      assert.match(fs.readFileSync(prepare().bootstrap, 'utf8'), /patchRevision = 2/);
+      return { code: 0 };
+    };
+  `);
+  const result = childProcess.spawnSync(process.execPath, ['--require', hook,
+    path.join(runtimeRoot, 'tools/pmjs.mjs'), root, './bundle', '--state', 'state'], {
+    cwd: root, encoding: 'utf8', env: { ...process.env, PMJS_LOG_DIR: path.join(root, 'logs') }
+  });
+  assert.equal(result.status, 0, result.stderr);
+});
+
 // A staged package supplies the real add-on; normal source-only runs skip this check.
 test('portable indexes preserve resolved options and processor identities with or without artwork',
   { skip: !process.env.PMJS_TEST_RUNTIME && 'set PMJS_TEST_RUNTIME to a staged runtime package' }, async () => {

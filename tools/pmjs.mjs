@@ -211,16 +211,15 @@ async function main() {
       try { gameDirectory(process.cwd()); } catch { console.log(help); return; }
     }
     command = 'run';
-    options = { '--game': bundle ? path.join(bundle.root, bundle.descriptor.game) : process.cwd(), adapters: [] };
+    options = { '--game': bundle ? undefined : process.cwd(), adapters: [] };
   } else {
     command = 'run';
     options = parse(args, ['--state', '--save-root', '--asset-cache-root', '--game', '--config', '--manifest', '--patch', '--adapter'], false);
     if (fs.existsSync(path.join(path.resolve(first), 'pmjs.json'))) bundle = readBundle(first, { verifyAssetIndex: false });
-    if (!bundle || !options['--game']) options['--game'] = first;
+    if (!bundle) options['--game'] = first;
   }
   if (bundle) {
-    options['--game'] = options['--game'] === bundle.root ?
-      path.join(bundle.root, bundle.descriptor.game) : options['--game'];
+    options['--game'] ||= path.join(bundle.root, bundle.descriptor.game);
     options['--config'] = bundle.config;
     options['--manifest'] = bundle.manifest;
     options.adapters = bundle.adapters;
@@ -235,10 +234,10 @@ async function main() {
   const prepared = path.join(state, 'prepared.json');
   let previous;
   try { previous = JSON.parse(fs.readFileSync(prepared, 'utf8')); } catch { previous = null; }
-  const config = options['--config'] || (command === 'run' && previous?.game === game ? previous.config : null);
-  const manifest = options['--manifest'] || (command === 'run' && previous?.game === game ? previous.manifest : null);
-  const adapters = options.adapters.length ? options.adapters :
-    (command === 'run' && previous?.game === game && Array.isArray(previous.adapters) ? previous.adapters : []);
+  const inherited = !bundle && command === 'run' && previous?.game === game ? previous : null;
+  const config = options['--config'] || inherited?.config || null;
+  const manifest = options['--manifest'] || inherited?.manifest || null;
+  const adapters = options.adapters.length || !Array.isArray(inherited?.adapters) ? options.adapters : inherited.adapters;
   verification = startupFiles(path.join(state, 'bootstrap-files.json'), buildInfoSha256,
     process.env.PMJS_VERIFY_BOOTSTRAP === '1' || command === 'prepare');
   if (bundle?.assetIndex) {
@@ -251,7 +250,7 @@ async function main() {
     inputs: gameInputs(game, config, manifest, adapters, 'cache-lookup') };
   if (bundle) {
     context.bundleBootstrap = path.join(bundle.root, bundle.descriptor.bootstrap);
-    context.bundleBootstrapSha256 = bundle.descriptor.bootstrapSha256;
+    context.bundleBootstrapSha256 = bundle.bootstrapCurrent ? bundle.descriptor.bootstrapSha256 : null;
     context.bundleRuntimeIdentity = bundle.descriptor.runtimeIdentity;
     context.bundleBootstrapCurrent = bundle.bootstrapCurrent &&
       JSON.stringify(bundle.descriptor.bootstrapGameInputs) === JSON.stringify(gameDeclarations(game, verifiedHash));
@@ -276,12 +275,13 @@ async function main() {
   }
   const { runSupervised } = await import('../runner/process/supervisor.cjs');
   const result = await runSupervised(() => {
-
     context.inputs = gameInputs(game, config, manifest, adapters, 'prelaunch');
     context.runtimeIdentity = runtimeIdentity('prelaunch');
-    if (bundle) context.bundleBootstrapCurrent = bundle.bootstrapCurrent &&
-      JSON.stringify(bundle.descriptor.bootstrapGameInputs) === JSON.stringify(gameDeclarations(game, verifiedHash));
-    if (!matches(record, context)) record = prepare(context);
+    if (!matches(record, context)) {
+      // The prebuilt bootstrap was verified only against the initial launch inputs.
+      context.bundleBootstrapCurrent = false;
+      record = prepare(context);
+    }
     verification.save();
     return { addon: path.join(root, 'lib/pmjs_native.node'), gameRoot: game,
     bootstrap: path.join(state, record.bootstrap), saveRoot, config: record.config || undefined,
