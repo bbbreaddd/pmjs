@@ -2,6 +2,14 @@
   "adapters": [
     {
       "plugins": [
+        "UltraMode7"
+      ],
+      "modules": [
+        "js/pmjs-plugins/ultra-mode7/tiles.js"
+      ]
+    },
+    {
+      "plugins": [
         "DreamX_Ext_VE_DamagePopup"
       ],
       "modules": [

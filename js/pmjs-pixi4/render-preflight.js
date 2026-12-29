@@ -124,6 +124,13 @@
     return emptyMethods;
   }
 
+  function registerRenderDelegate(proto, method, predecessor, delegates) {
+    var baseline = baselineWebGLMethods.get(proto);
+    if (!baseline || typeof predecessor !== 'function' || baseline.renderWebGL !== predecessor) return;
+    baseline.wrapper = method;
+    baseline.delegates = delegates;
+  }
+
   function unsupportedMethod(node, baseline, entryOnly) {
     baseline = baseline || producer(node);
     var renderWebGL = node.renderWebGL;
@@ -133,7 +140,8 @@
           node._cacheData.sprite) return null;
       renderWebGL = node._cacheData && node._cacheData.originalRenderWebGL;
     }
-    if (renderWebGL !== baseline.renderWebGL) return 'renderWebGL';
+    if (renderWebGL !== baseline.renderWebGL &&
+        (!baseline.delegates || renderWebGL !== baseline.wrapper || !baseline.delegates(node))) return 'renderWebGL';
     if (entryOnly) return null;
     if (baseline.filterAccess === 'backing' && (node._mask || node._filters) &&
         node.renderAdvancedWebGL !== baseline.renderAdvancedWebGL) return 'renderAdvancedWebGL';
@@ -270,7 +278,7 @@
 
   globalThis.pmjsPixiRenderPreflight = { scan: scan, report: report,
     unsupportedMethod: unsupportedMethod, producer: producer, check: check,
-    filters: filters, checkLeaf: checkLeaf,
+    filters: filters, checkLeaf: checkLeaf, registerRenderDelegate: registerRenderDelegate,
     transformPlan: transformPlan, registerTransformEquivalent: registerTransformEquivalent,
     registerTransformPreparation: registerTransformPreparation,
     registerGuestMapTransforms: registerGuestMapTransforms, usesGuestMapTransforms: usesGuestMapTransforms };

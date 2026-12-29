@@ -65,6 +65,41 @@ test('Pixi preflight inventories dormant registrations without strict failure', 
     ['unknown']);
 });
 
+test('UltraMode7 can delegate to stock tiles only while its projection is inactive', () => {
+  class RectTileLayer { renderWebGL() {} }
+  let loading, loaded;
+  const sandbox = { PIXI: { tilemap: { RectTileLayer } }, $gameMap: { useUltraMode7: false },
+    PMJS: { plugins: {
+      onLoading(name, owner, fn) { if (name === 'UltraMode7') loading = fn; },
+      onLoaded(name, owner, fn) { if (name === 'UltraMode7') loaded = fn; }
+    } } };
+  vm.runInNewContext(source, sandbox);
+  const check = sandbox.pmjsPixiRenderPreflight.unsupportedMethod;
+  const adapter = fs.readFileSync(require.resolve('../js/pmjs-plugins/ultra-mode7/tiles.js'), 'utf8');
+  vm.runInNewContext(adapter, sandbox);
+  const layer = new RectTileLayer();
+  function reviewed() {}
+  sandbox.PMJS.methods.matchesSource = method => method === reviewed;
+  const stock = RectTileLayer.prototype.renderWebGL;
+  RectTileLayer.prototype.renderWebGL = function wrapped() {};
+  loading();
+  RectTileLayer.prototype.renderWebGL = reviewed;
+  loaded();
+  assert.equal(check(layer), 'renderWebGL');
+
+  RectTileLayer.prototype.renderWebGL = stock;
+  loading();
+  RectTileLayer.prototype.renderWebGL = reviewed;
+  loaded();
+  assert.equal(check(layer), null);
+  sandbox.$gameMap.useUltraMode7 = true;
+  assert.equal(check(layer), 'renderWebGL');
+  sandbox.$gameMap.useUltraMode7 = false;
+  assert.equal(check(layer), null);
+  layer.renderWebGL = function() {};
+  assert.equal(check(layer), 'renderWebGL');
+});
+
 test('patched tilemap composite hooks are reported, not gated', () => {
   class DisplayObject {}
   class Container extends DisplayObject {}
