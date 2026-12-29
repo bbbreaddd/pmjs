@@ -303,10 +303,35 @@ int main() {
     for(std::size_t i=0;i<expected.size();i+=4) for(int channel=0;channel<3;++channel)
       expected[i+channel]=(expected[i+channel]*expected[i+3]+127)/255;
     require(full && readGpu(*full)==expected,"grayscale full backing changed premultiplied RGBA bytes");
+    // A sprite crop may reuse another handle's complete sheet.
+    const auto copy=root/"gray-copy.png";
+    write(copy,8,4,original);
+    require(images.installPrepared(copy,root,descriptor),"second grayscale preparation failed");
+    const auto other=images.loadPng(copy);
+    require(other && other->handle!=image->handle,"missing second sheet owner");
+    const std::array<float,4> row{0,0,4,1};
+    const auto bytes=images.textureUploadBytes();
+    const auto shared=images.lookupPremultiplied(other->handle,"sprite",&row);
+    require(shared && shared->texture==full->texture && images.textureUploadBytes()==bytes,
+            "row upload duplicated a shared full texture");
+    images.release(other->handle);
     require(images.readPixelsRegion(image->handle,0,0,8,4)->rgba==original,
             "full upload modified retained straight pixels");
     images.release(image->handle); images.setWarmBudgetBytes(0); images.update();
     require(images.gpuBytes()==0 && images.cpuBytes()==0,"opaque backing outlived its owner");
+    // Start with a partial premultiplied view, then ask for a straight
+    // texture and mipmaps after the reconstruction pages have been evicted.
+    const auto fresh=images.loadPng(copy);
+    require(fresh && images.lookupPremultiplied(fresh->handle,"sprite",&row) &&
+            images.preparedCropUploads()==1,"first row was not uploaded independently");
+    images.releaseReconstructibleCpuCaches();
+    const auto straight=images.lookup(fresh->handle);
+    require(straight && readGpu(*straight)==original,"straight draw reused partial premultiplied pixels");
+    require(images.ensureMipmaps(fresh->handle,true),"partial backing failed to generate mipmaps");
+    const auto complete=images.lookupPremultiplied(fresh->handle);
+    require(complete && readGpu(*complete)==expected,"mipmap source missed unrequested rows");
+    images.release(fresh->handle); images.update();
+    require(images.gpuBytes()==0 && images.cpuBytes()==0,"row upload outlived its owner");
   }
   {
     pmjs::ImageStore images;

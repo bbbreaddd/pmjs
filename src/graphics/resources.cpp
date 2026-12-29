@@ -681,6 +681,7 @@ struct ImageStore::PreparedBacking {
   std::shared_ptr<ImageFileSource> originalSource;
   bool textureChecked = false;
   std::vector<Page> pages;
+  std::vector<bool> uploadedBands;
   std::vector<ImageHandle> cellImages;
   std::vector<std::size_t> recentCells;
   struct ColorFrame {
@@ -2038,7 +2039,7 @@ bool ImageStore::isRenderTarget(ImageHandle handle) const {
 }
 
 std::optional<ImageInfo> ImageStore::lookupPremultiplied(ImageHandle handle,
-    const char* caller) {
+    const char* caller, const std::array<float, 4>* sprite) {
   auto info = inspect(handle);
   if (!info) return info;
   auto& slot = slots_[(handle & indexMask) - 1U];
@@ -2049,9 +2050,8 @@ std::optional<ImageInfo> ImageStore::lookupPremultiplied(ImageHandle handle,
   }
   if (info->premultiplied) return info->texture ? info : lookup(handle, caller);
   if (slot.prepared || slot.tiles) {
-    const bool sceneryBacking = slot.prepared || slot.tiles;
-    if (!materialize(slot, true)) return std::nullopt;
-    if (sceneryBacking && !slot.sceneryFullMaterialized) {
+    if (!materialize(slot, handle, true, preparedCropUploadsEnabled_ ? sprite : nullptr)) return std::nullopt;
+    if (!slot.sceneryFullMaterialized && (!slot.prepared || slot.prepared->uploadedBands.empty())) {
       slot.sceneryFullMaterialized = true;
       slot.sceneryFirstMaterializationCaller = caller ? caller : "unknown";
       ++sceneryFullFallbacks_;
@@ -2140,6 +2140,7 @@ bool ImageStore::ensureMipmaps(ImageHandle handle, bool premultiplied) {
 }
 
 void ImageStore::clearPremultipliedTexture(Slot& slot) {
+  if (slot.prepared) slot.prepared->uploadedBands.clear();
   gpuBytes_ -= slot.premultipliedMipmapBytes;
   slot.premultipliedMipmapBytes = 0;
   slot.premultipliedMipmapsReady = false;
@@ -2900,7 +2901,8 @@ bool ImageStore::visitResidentImages(ImageHandle handle, const ResidentImageVisi
     visitor(name, pixels ? &*pixels : nullptr, pixels ? "" : "texture cannot be read as RGBA");
   };
   texture("gpu-texture", slot.texture, slot.width, slot.height, slot.storage);
-  if (slot.premultipliedTexture && slot.premultipliedTexture != slot.texture)
+  if (slot.premultipliedTexture && slot.premultipliedTexture != slot.texture &&
+      (!slot.prepared || slot.prepared->uploadedBands.empty()))
     texture("gpu-premultiplied", slot.premultipliedTexture, slot.width, slot.height, slot.storage);
   const auto palette = [&](const std::string& name, const std::shared_ptr<PaletteBacking>& backing, int width, int height) {
     if (!backing) return;
@@ -3892,9 +3894,79 @@ std::optional<BlockImageRegion> ImageStore::resolveBlockRegion(ImageHandle handl
     logical->width, logical->height, premultiplied && !slot.premultiplied ? 2 : 1};
 }
 
-bool ImageStore::materialize(Slot& slot, bool premultiplied) {
+bool ImageStore::uploadPreparedRows(Slot& slot, ImageHandle handle, const std::array<float, 4>* sprite) {
+  auto& backing = *slot.prepared;
+  auto& bands = backing.uploadedBands;
+  const auto& d = backing.spec->descriptor;
+  const auto y = sprite ? (*sprite)[1] : 0.f;
+  const auto h = sprite ? (*sprite)[3] : 0.f;
+  const bool aligned = h >= 1 && y >= 0 && y + h <= slot.height &&
+    std::trunc(y) == y && std::trunc(h) == h && int(y) % int(h) == 0 && slot.height % int(h) == 0;
+  const int count = aligned ? slot.height / int(h) : 0;
+  if (bands.empty() && (count < 4 || backing.pages.size() != 1 ||
+      d.cells.size() != 1 || d.cells.front().crop != std::array{0, 0, slot.width, slot.height} ||
+      !checkedImageExtent(slot.width, slot.height))) return false;
+  // A whole-image, mipmapped or differently partitioned draw needs every row.
+  const bool partial = bands.empty() || int(bands.size()) == count;
+  const int index = partial ? int(y) / int(h) : 0;
+  if (partial && !bands.empty() && bands[index]) return true;
+
+  // Preserve the full texture's normalized coordinates and include the
+  // neighboring rows needed for packed UV rounding and bilinear filtering.
+  const int top = partial ? std::max(0, int(y) - 2) : 0;
+  const int bottom = partial ? std::min(slot.height, int(y + h) + 2) : slot.height;
+  auto pixels = readPixelsRegion(handle, 0, top, slot.width, bottom - top);
+  if (!pixels) return false;
+  auto* rgba = pixels->rgba.data();
+  copyPremultipliedRgba(rgba, rgba, pixels->rgba.size() / 4);
+  const UnpackState unpack;
+  auto texture = slot.premultipliedTexture;
+  if (!texture) {
+    // Allocate bookkeeping before acquiring a texture that the slot does not yet own.
+    bands.reserve(count);
+    texture = uploadTexture(slot.width, slot.height, nullptr, {});
+  }
+  if (!texture) return false;
+  while (glGetError() != GL_NO_ERROR) {}
+  glBindTexture(GL_TEXTURE_2D, texture);
+  glTexSubImage2D(GL_TEXTURE_2D, 0, 0, top, slot.width, bottom - top, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+  if (glGetError() != GL_NO_ERROR) {
+    if (!slot.premultipliedTexture) glDeleteTextures(1, &texture);
+    return false;
+  }
+  if (!slot.premultipliedTexture) {
+    bands.resize(count);
+    slot.premultipliedTexture = texture;
+    slot.storage = {};
+    gpuBytes_ += slot.textureBytes();
+    peakGpuBytes_ = std::max(peakGpuBytes_, gpuBytes_);
+    ++textureCreates_;
+    ++textureEpoch_;
+  }
+  textureUploadBytes_ += pixels->rgba.size();
+  ++textureRegionUpdates_;
+  if (partial) {
+    ++preparedCropUploads_;
+    preparedCropUploadBytes_ += pixels->rgba.size();
+  }
+  bands[index] = true;
+  if (!partial || std::all_of(bands.begin(), bands.end(), [](bool drawn){return drawn;})) {
+    bands.clear();
+    ++preparedMaterializations_;
+    if (!slot.retainCpuPixels) for (auto& page : backing.pages) {
+      page.setPixels({});
+      page.setSparse({});
+    }
+  }
+  return true;
+}
+
+bool ImageStore::materialize(Slot& slot, ImageHandle handle, bool premultiplied,
+                             const std::array<float, 4>* sprite) {
   auto& texture = premultiplied && !slot.premultiplied ? slot.premultipliedTexture : slot.texture;
   premultiplied = premultiplied || slot.premultiplied;
+  if (texture && premultiplied && slot.prepared && !slot.prepared->uploadedBands.empty())
+    return uploadPreparedRows(slot, handle, sprite);
   if (texture) return true;
   if (!slot.prepared && !slot.tiles) return false;
   const auto discardReconstructionPages = [&slot] {
@@ -3904,7 +3976,9 @@ bool ImageStore::materialize(Slot& slot, bool premultiplied) {
       page.setSparse({});
     }
   };
-  const auto sharedKey = slot.prepared ? preparedTextureKey(*slot.prepared, premultiplied) : std::string{};
+  // A private row upload already fixed the slot's storage to RGBA.
+  const bool privateRgba = slot.premultipliedTexture && !slot.sharedPremultipliedTexture;
+  const auto sharedKey = slot.prepared && !privateRgba ? preparedTextureKey(*slot.prepared, premultiplied) : std::string{};
   auto& shared = premultiplied && !slot.premultiplied ? slot.sharedPremultipliedTexture : slot.sharedTexture;
   if (!sharedKey.empty()) if (auto existing = preparedTextures_[sharedKey].lock()) {
     shared = std::move(existing); texture = shared->texture; slot.storage = shared->storage;
@@ -3912,6 +3986,7 @@ bool ImageStore::materialize(Slot& slot, bool premultiplied) {
     discardReconstructionPages();
     return true;
   }
+  if (sprite && slot.prepared && !slot.texture && uploadPreparedRows(slot, handle, sprite)) return true;
   const auto started = tileDiagnostics_ ? std::chrono::steady_clock::now() :
     std::chrono::steady_clock::time_point{};
   const auto extent = checkedImageExtent(slot.width, slot.height, 16384, 128U * 1024U * 1024U);
@@ -3921,8 +3996,6 @@ bool ImageStore::materialize(Slot& slot, bool premultiplied) {
   }
   const bool hadTexture = slot.texture || slot.premultipliedTexture;
   if (!hadTexture) slot.storage = {};
-  std::size_t slotIndex = 0; while (slotIndex < slots_.size() && &slots_[slotIndex] != &slot) ++slotIndex;
-  const auto handle = makeHandle(slotIndex, slot.generation);
   {
     const UnpackState unpack;
     while (glGetError() != GL_NO_ERROR) {}
@@ -3933,9 +4006,8 @@ bool ImageStore::materialize(Slot& slot, bool premultiplied) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     const auto preparePixels = [premultiplied, &slot](ImagePixels& pixels) {
-      if (premultiplied && slot.storage.channels != 1) for (std::size_t i = 0; i < pixels.rgba.size(); i += 4)
-        for (std::size_t c = 0; c < 3; ++c)
-          pixels.rgba[i+c] = static_cast<std::uint8_t>((pixels.rgba[i+c] * pixels.rgba[i+3] + 127) / 255);
+      if (premultiplied && slot.storage.channels != 1)
+        copyPremultipliedRgba(pixels.rgba.data(), pixels.rgba.data(), pixels.rgba.size() / 4);
     };
     bool ok = texture != 0;
     if (checkedImageExtent(slot.width, slot.height)) {
@@ -4020,7 +4092,7 @@ std::optional<ImageInfo> ImageStore::lookup(ImageHandle handle,
   if (info->texture) return info;
   if (!slot.prepared && !slot.tiles) return info;
   const bool sceneryBacking = slot.prepared || slot.tiles;
-  if (!self.materialize(slot, false)) return std::nullopt;
+  if (!self.materialize(slot, handle, false)) return std::nullopt;
   if (sceneryBacking && !slot.sceneryFullMaterialized) {
     slot.sceneryFullMaterialized = true;
     slot.sceneryFirstMaterializationCaller = caller ? caller : "unknown";

@@ -962,7 +962,9 @@ void Renderer::renderScene() {
       derived ? std::optional<ImageInfo>{derived->image} :
       command.image == 0 ? std::optional<ImageInfo>{} :
       (command.atlasTilingSampling || (command.pixiSpritePacking && !command.premultipliedSpriteTexture) ?
-        images_.lookupPremultiplied(command.image, "scene-draw") :
+        images_.lookupPremultiplied(command.image, "scene-draw",
+          frameEligible && !command.nearest && !wholeSource && !command.atlasTilingSampling &&
+          !splitUvs.contains(&command) ? &command.source : nullptr) :
         images_.lookup(command.image, "scene-draw"));
     if (command.image != 0 && !info) continue;
     // Raw premultiplied pixels can contain RGB even with zero alpha.

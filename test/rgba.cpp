@@ -34,6 +34,13 @@ int main() try {
     if (destination.front() != 0xcc ||
         !std::all_of(destination.end() - 3, destination.end(), [](auto value) { return value == 0xcc; }) ||
         source != original) throw std::runtime_error("RGBA copy crossed its buffer or modified its source");
+    auto inPlace = source;
+    auto* start = inPlace.data() + 3 + first * 4;
+    pmjs::copyPremultipliedRgba(start, start, count);
+    if (!std::equal(destination.begin() + 1, destination.end() - 3, start) ||
+        !std::equal(inPlace.data(), start, source.data()) ||
+        !std::equal(start + count * 4, inPlace.data() + inPlace.size(), input + count * 4))
+      throw std::runtime_error("In-place premultiplication differed or crossed its bounds");
   };
   verify(0, 65536);
   verify(0, 65535);

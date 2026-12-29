@@ -373,7 +373,7 @@ class ImageStore {
       const char* caller = "image-lookup") const;
   // Pixi samples premultiplied texels; keep the straight CPU snapshot intact.
   std::optional<ImageInfo> lookupPremultiplied(ImageHandle handle,
-      const char* caller = "image-lookup");
+      const char* caller = "image-lookup", const std::array<float, 4>* sprite = nullptr);
   ImageHandle fallbackHandle();
   ImageHandle existingFallbackHandle() const { return fallbackHandle_; }
   std::optional<ImageInfo> acquireFallback();
@@ -574,7 +574,9 @@ class ImageStore {
   bool materializePalette(Slot& slot);
   std::size_t paletteGpuBytes(const Slot& slot) const;
   std::size_t paletteCpuBytes(const Slot& slot) const;
-  bool materialize(Slot& slot, bool premultiplied);
+  bool materialize(Slot& slot, ImageHandle handle, bool premultiplied,
+                   const std::array<float, 4>* sprite = nullptr);
+  bool uploadPreparedRows(Slot& slot, ImageHandle handle, const std::array<float, 4>* sprite);
   std::optional<ImageInfo> lookupAstc(ImageHandle handle, bool premultiplied);
   bool promoteAstc(Slot& slot, const void* replacement = nullptr);
   void clearRetiredTextures(Slot& slot);
