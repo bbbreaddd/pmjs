@@ -267,10 +267,14 @@ test('the map Game Over check handles OMORI at zero HP and preserves ordinary pa
   assert.equal(count, 3);
 });
 
-test('v1 title metadata falls back to the normal title for an unsupported world', () => {
+test('v1 validates title worlds and updates imported title metadata on subsequent saves', () => {
   const { scope, context, loaded } = fixture();
   let files = {};
-  scope.DataManager = { readFromFile: name => files[name] };
+  scope.NativeHost.storage = { exists: name => Object.hasOwn(files, name) };
+  scope.DataManager = {
+    readFromFile: name => files[name],
+    writeToFile(value, name) { files[name] = String(value); }
+  };
   vm.runInContext(`
     function Scene_OmoriTitleScreen() {}
     Scene_OmoriTitleScreen.prototype.initialize = function() {
@@ -278,6 +282,7 @@ test('v1 title metadata falls back to the normal title for an unsupported world'
     };
   `, context);
   loaded.get('Omori Title Screen')();
+  loaded.get('YIN_OmoriFixes')();
   const title = new scope.Scene_OmoriTitleScreen();
   scope.NativeHost.runtime.omoriBackports.sixSaveSlots = true;
   scope.PMJS.omori.syncBackports();
@@ -293,6 +298,14 @@ test('v1 title metadata falls back to the normal title for an unsupported world'
     title.initialize();
     assert.equal(title._worldType, expected);
   }
+  files = { File: '444', TITLEDATA: '445' };
+  scope.DataManager.writeToFile(448, 'File');
+  title.initialize();
+  assert.equal(title._worldType, 448);
+  assert.deepEqual(files, { File: '448', TITLEDATA: '448' });
+  files = {};
+  scope.DataManager.writeToFile(0, 'File');
+  assert.deepEqual(files, { File: '0' });
 });
 
 test('equipment cancel closes the currently displayed actor and retains the selection without an actor', () => {

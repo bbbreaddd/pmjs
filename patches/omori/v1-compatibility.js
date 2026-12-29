@@ -168,6 +168,18 @@
     };
     applied('titleWorldGuard');
   });
+  PMJS.plugins.onLoaded('YIN_OmoriFixes', 'port.omori.v1.title-write', function() {
+    if (!PMJS.omori.backports.titleWorldGuard) return;
+    var write = DataManager.writeToFile;
+    DataManager.writeToFile = function(text, filename) {
+      var result = write.apply(this, arguments);
+      // An imported TITLEDATA takes precedence over File on the next title screen.
+      if (filename === 'File' && NativeHost.storage.exists('TITLEDATA')) {
+        write.call(this, text, 'TITLEDATA');
+      }
+      return result;
+    };
+  });
   PMJS.plugins.onLoaded('Omori Main Menu - Scene Equip', 'port.omori.v1.equip-cancel', function() {
     var prototype = Scene_OmoMenuEquip.prototype;
     var cancel = prototype.onActorEquipWindowCancel;
