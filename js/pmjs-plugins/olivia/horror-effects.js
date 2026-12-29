@@ -64,6 +64,24 @@
         guarded._pmjsOliviaGuard = true;
         return guarded;
       })(updateEffects);
+      // The captured child walk has no work on an empty sprite. Recheck
+      // every dispatcher so late overrides still see the original call order.
+      var update = proto.update, sync = proto.synchronizeHorrorFiltersWithSource;
+      var children = Olivia.HorrorEffects.___Sprite_update___;
+      var effects = proto.updateHorrorEffects;
+      if (PMJS.methods.matchesSource(update, 'afc0c175fbd5adfb4ffc57345ca0aea27ec1338fe74789c2c3599dca1c001594') &&
+          PMJS.methods.matchesSource(sync, 'e97a11a96fdaba2f99bfc3e769ab7dd15f7d9c152062c59a2654576da596b7ea') &&
+          PMJS.methods.matchesSource(children, 'ed434d771eafc138202664abed6f2c0f86e3142910c285bf9ca7efdbabf4d4ef')) {
+        proto.update = function() {
+          if (!this.children.length && !this._horrorFiltersSource &&
+              this.synchronizeHorrorFiltersWithSource === sync && this.updateHorrorEffects === effects &&
+              this.updateHorrorNoise === knownNoise && this.updateHorrorGlitch === knownGlitch &&
+              this.updateHorrorTV === knownTV && Olivia.HorrorEffects.___Sprite_update___ === children &&
+              !hasActiveHorrorFilter(this)) return;
+          return update.apply(this, arguments);
+        };
+        PMJS.plugins.oliviaSpriteUpdate = { original: update, method: proto.update };
+      }
       integrated = true;
 
     } else if (!knownDispatcher && !updateEffects._pmjsOliviaGuard) {

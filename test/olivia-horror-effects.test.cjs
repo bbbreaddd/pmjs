@@ -15,6 +15,7 @@ const source = fs.readFileSync(
 
 function createKnownOliviaSprite() {
   function Sprite() {
+    this.children = [];
     this.filterReads = 0;
     this.filters = {};
     Object.defineProperty(this, '_horrorFilters', {
@@ -40,11 +41,24 @@ function createKnownOliviaSprite() {
     const effect = this._horrorFilters.tvFilter;
     if (effect?.animated) effect.time = effect.time + effect.aniSpeed;
   };
+  Sprite.effects = {
+    ___Sprite_update___() {
+      for (const child of this.children) child.update();
+    }
+  };
+  Sprite.prototype.update = function() {
+    this.synchronizeHorrorFiltersWithSource();
+    Sprite.effects.___Sprite_update___.call(this);
+    this.updateHorrorEffects();
+  };
   return Sprite;
 }
 
 const fixturePrototype = createKnownOliviaSprite().prototype;
 const fixtureHashes = {
+  'afc0c175fbd5adfb4ffc57345ca0aea27ec1338fe74789c2c3599dca1c001594': fixturePrototype.update,
+  'e97a11a96fdaba2f99bfc3e769ab7dd15f7d9c152062c59a2654576da596b7ea': fixturePrototype.synchronizeHorrorFiltersWithSource,
+  'ed434d771eafc138202664abed6f2c0f86e3142910c285bf9ca7efdbabf4d4ef': fixturePrototype.constructor.effects.___Sprite_update___,
   '5a2e127a3a66d10dbac9ea5a08ce2f600c8c51737d8e60141b8e3fab61f4b66f': fixturePrototype.updateHorrorEffects,
   '5886848c86d64f40d6342cd985179c8d0f328e8d4231011f044ebcd3b8c2d686': fixturePrototype.updateHorrorNoise,
   '1dfffbc540671e82481f9d99431290422c72a8c1b036a25c68e52708457b406c': fixturePrototype.updateHorrorGlitch,
@@ -217,6 +231,37 @@ test('Olivia optimization disabled via disableOptimizations leaves stock behavio
   const inactive = new Sprite();
   inactive.updateHorrorEffects();
   assert.equal(inactive.filterReads, 3);
+});
+
+test('idle sprites resume on the first child, source, effect or replaced hook', () => {
+  const Sprite = createKnownOliviaSprite();
+  const original = Sprite.prototype.update;
+  const { sandbox } = loadAdapter({ Sprite, Olivia: { HorrorEffects: Sprite.effects } });
+  sandbox.PMJS.plugins.execute('Olivia_HorrorEffects', function() {});
+  sandbox.PMJS.phases.emit('afterGuestPlugins');
+  const sprite = new Sprite();
+  const calls = [];
+  assert.notEqual(Sprite.prototype.update, original);
+  sprite.update();
+  assert.equal(sprite.filterReads, 1);
+  sprite.children.push({ update() { calls.push('child'); } });
+  sprite.update();
+  sprite.children.pop();
+  const tvFilter = { animated: true, time: 0, aniSpeed: 2 };
+  sprite._horrorFiltersSource = { _horrorFilters: { tvFilter } };
+  sprite.update();
+  assert.equal(tvFilter.time, 2);
+  sprite._horrorFiltersSource = null;
+  sprite.update();
+  assert.equal(tvFilter.time, 4);
+  delete sprite.filters.tvFilter;
+
+  sprite.updateHorrorNoise = () => calls.push('noise');
+  sprite.update();
+  delete sprite.updateHorrorNoise;
+  Sprite.effects.___Sprite_update___ = () => calls.push('replaced');
+  sprite.update();
+  assert.deepEqual(calls, ['child', 'noise', 'replaced']);
 });
 
 test('normal execution retains guest synchronization and later hooks', () => {

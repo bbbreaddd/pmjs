@@ -24,7 +24,10 @@
     ];
     var original = Tilemap.prototype.update;
     if (!PMJS.methods.matchesSource(original, '2eeca0f4f55a476574b190fb2617db7f37a2a38df7657325ce551dc3e92164e7') ||
-        !methods.every(function(entry) { return PMJS.methods.matchesSource(entry[0][entry[1]], entry[2]); })) return false;
+        !methods.every(function(entry) {
+          return PMJS.methods.matchesSource(entry[0][entry[1]], entry[2],
+            PMJS.plugins && PMJS.plugins.oliviaSpriteUpdate);
+        })) return false;
     methods.forEach(function(entry) { entry[3] = entry[0][entry[1]]; });
     function idle(child) {
       var filters = child._horrorFilters;
