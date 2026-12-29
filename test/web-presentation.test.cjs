@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { runModule } = require('./helpers/runtime-context.cjs');
 const { createHostContext } = require('./helpers/mz-host-context.cjs');
 
 function setup() {
@@ -128,4 +129,23 @@ test('native scene canvases expose the presented rectangle for physical pointer 
     viewportX: 0, viewportY: 0, viewportWidth: 160, viewportHeight: 120 };
   rect = canvas.getBoundingClientRect();
   assert.deepEqual([canvas.offsetLeft, canvas.offsetTop, rect.width, rect.height], [0, 0, 160, 120]);
+});
+
+test('RPG Maker converts pointer coordinates using the presented offset and each axis scale', () => {
+  const { context: c, canvas, presentation } = setup();
+  c.Graphics = { _canvas: canvas, _realScale: 1,
+    pageToCanvasX(x) { return Math.round((x - canvas.offsetLeft) / this._realScale); },
+    pageToCanvasY(y) { return Math.round((y - canvas.offsetTop) / this._realScale); } };
+  runModule(c, 'js/pmjs-rpgmaker/lifecycle.js');
+  runModule(c, 'js/pmjs-rpgmaker/input.js');
+  c.PMJS.phases.emit('beforePlugins');
+  presentation.setLayers(canvas, null, null);
+  presentation.sync();
+  const point = (x, y) => [c.Graphics.pageToCanvasX(x), c.Graphics.pageToCanvasY(y)];
+  assert.deepEqual(point(32, 32), [32, 32]);
+  assert.deepEqual(point(10, 12), [-12, -8]);
+  canvas.style.width = '96px';
+  canvas.style.height = '64px';
+  presentation.sync();
+  assert.deepEqual(point(8, 24), [16, 24]);
 });

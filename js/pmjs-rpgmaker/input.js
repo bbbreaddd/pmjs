@@ -1,6 +1,20 @@
 'use strict';
 
 (function() {
+  PMJS.phases.on('beforePlugins', 'pmjs-rpgmaker.pointer', function() {
+    if (!globalThis.Graphics) return;
+    Graphics.pageToCanvasX = function(x) {
+      if (!this._canvas) return 0;
+      var rect = this._canvas.getBoundingClientRect();
+      return rect.width ? Math.round((x - rect.left) * this._canvas.width / rect.width) : 0;
+    };
+    Graphics.pageToCanvasY = function(y) {
+      if (!this._canvas) return 0;
+      var rect = this._canvas.getBoundingClientRect();
+      return rect.height ? Math.round((y - rect.top) * this._canvas.height / rect.height) : 0;
+    };
+  });
+
   function installInputBridge() {
     if (typeof Input === 'undefined' || typeof Input.update !== 'function') return false;
     if (Input.update._pmjsNativeBridge) return true;
