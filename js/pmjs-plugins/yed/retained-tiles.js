@@ -347,18 +347,22 @@
 
   function updateAnimation(map) {
     if (!supported(map)) return false;
-    var changed = map._pmjsChangedAnimKeys || Object.create(null), any = false;
-    Object.keys(map._animDuration).forEach(function(key) {
+    var changed = null;
+    for (var key in map._animDuration) {
+      if (!Object.prototype.hasOwnProperty.call(map._animDuration, key)) continue;
       map._animDuration[key]--;
       if (map._animDuration[key] <= 0) {
-        map._animFrame[key]++; changed[key] = true; any = true;
+        if (!changed) changed = map._pmjsChangedAnimKeys || Object.create(null);
+        map._animFrame[key]++;
+        changed[key] = true;
       }
-    });
-    if (any) {
+    }
+    if (changed) {
       map._updateAnimFrames();
       if (map._lastBitmapLength !== undefined && map.bitmaps.length !== map._lastBitmapLength) map.refresh();
+      map._pmjsChangedAnimKeys = changed;
+      map._needsAnimRepaint = true;
     }
-    if (any) { map._pmjsChangedAnimKeys = changed; map._needsAnimRepaint = true; }
     return true;
   }
 

@@ -161,6 +161,20 @@ test('normalization runs only at expiration and invalidation rebuilds retained s
   assert.equal(rect.calls, 8);
 });
 
+test('animation sees current own durations and merges expirations before repaint', () => {
+  const { api, map } = fixture();
+  map._animDuration = Object.assign(Object.create({ inherited: 1 }), { 0: 1, 4: 2 });
+  map._updateAnimFrames = () => {};
+  api.updateAnimation(map);
+  delete map._animDuration[0];
+  map._animDuration[8] = 1;
+  map._animFrame[4] = map._animFrame[8] = 0;
+  api.updateAnimation(map);
+  assert.deepEqual(map._animFrame, { 0: 1, 4: 1, 8: 1 });
+  assert.deepEqual(Object.keys(map._pmjsChangedAnimKeys), ['0', '4', '8']);
+  assert.equal(Object.hasOwn(map._animDuration, 'inherited'), false);
+});
+
 test('texture binding, animation metadata and authored geometry mutations invalidate', () => {
   const { api, map, rect } = fixture();
   api.prepare(map, 0, 0);
