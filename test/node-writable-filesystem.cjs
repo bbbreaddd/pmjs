@@ -102,8 +102,14 @@ test('OMORI writable descriptors and backup renames preserve decoded bytes', t =
   f.guest.writeSync(append, ' ');
   f.guest.closeSync(append);
   f.guest.renameSync('/game/data/Backup.json', '/game/data/Backup.bak');
-  install(f.restart());
   assert.deepEqual(f.guest.readFileSync(name), Buffer.concat([contents, Buffer.from(' ')]));
+  const writable = f.guest.openSync(name, 'r+');
+  try {
+    f.guest.renameSync(name, 'data/Append.bak');
+    f.guest.writeSync(writable, 'r', 9, 'utf8');
+  } finally { f.guest.closeSync(writable); }
+  install(f.restart());
+  assert.equal(f.guest.readFileSync('data/Append.bak', 'utf8'), '{"name":"rené"} ');
   assert.deepEqual(f.guest.readFileSync('/game/data/Backup.bak'), contents);
   assert.equal(f.guest.existsSync('/game/data/Backup.json'), false);
 });
@@ -678,7 +684,7 @@ test('case-only directory rename recovers after destination installation', t => 
   const rename = fs.renameSync;
   t.mock.method(fs, 'renameSync', (from, to) => {
     rename(from, to);
-    if (String(from).endsWith('/value')) throw new Error('case rename interrupted');
+    if (to === path.join(overlay, 'files/DATA')) throw new Error('case rename interrupted');
   });
   assert.throws(() => guest.renameSync('data', 'DATA'), /case rename interrupted/);
   t.mock.restoreAll();
@@ -687,4 +693,61 @@ test('case-only directory rename recovers after destination installation', t => 
   assert.equal(host.readText('data/extra'), 'retained');
   assert.equal(host.readText('data/original.txt'), 'original');
   assert.equal(fs.existsSync(path.join(overlay, 'rename.json')), false);
+});
+
+test('path append keeps writes through an existing overlay descriptor visible', t => {
+  const { guest, restart } = fixture(t);
+  const fd = guest.openSync('data/Original.txt', 'r+');
+  try {
+    guest.appendFileSync('DATA/original.txt', '!');
+    guest.writeSync(fd, 'O', 0, 'utf8');
+    assert.equal(guest.readFileSync('data/Original.txt', 'utf8'), 'Original!');
+    assert.equal(restart().readText('data/Original.txt'), 'Original!');
+  } finally { guest.closeSync(fd); }
+});
+
+test('failed rename journal publication leaves read-only descendants outside the overlay', t => {
+  const { guest, restart, overlay } = fixture(t);
+  guest.writeFileSync('data/extra', 'user version');
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === path.join(overlay, 'rename.json')) throw Object.assign(new Error('full'), { code: 'ENOSPC' });
+    return rename(from, to);
+  });
+  assert.throws(() => guest.renameSync('data', 'moved'), { code: 'ENOSPC' });
+  t.mock.restoreAll();
+  assert.deepEqual(fs.readdirSync(path.join(overlay, 'files/data')), ['extra']);
+  const host = restart();
+  assert.equal(host.readText('data/extra'), 'user version');
+  assert.equal(host.readText('data/Keep.txt'), 'keep');
+  assert.equal(host.exists('moved'), false);
+});
+
+test('a merged directory rename retains open descendants through recovery', t => {
+  const { guest, restart, overlay } = fixture(t);
+  guest.writeFileSync('data/Original.txt', 'user version');
+  guest.mkdirSync('data/nested');
+  guest.writeFileSync('data/nested/item', 'before');
+  const fd = guest.openSync('data/nested/item', 'r+');
+  try {
+    const rename = fs.renameSync;
+    t.mock.method(fs, 'renameSync', (from, to) => {
+      if (to === path.join(overlay, 'files/moved')) throw new Error('destination unavailable');
+      rename(from, to);
+    });
+    assert.throws(() => guest.renameSync('data', 'moved'), /destination unavailable/);
+    t.mock.restoreAll();
+    assert.equal(guest.readFileSync('data/Original.txt', 'utf8'), 'user version');
+    assert.equal(guest.readFileSync('data/nested/item', 'utf8'), 'before');
+    assert.equal(guest.existsSync('moved'), false);
+    const host = restart();
+    guest.writeSync(fd, 'after!', 0, 'utf8');
+    assert.equal(host.readText('moved/nested/item'), 'after!');
+    assert.equal(host.readText('moved/Original.txt'), 'user version');
+    assert.equal(host.readText('moved/Keep.txt'), 'keep');
+    assert.equal(host.exists('data'), false);
+    guest.renameSync('moved', 'again');
+    guest.writeSync(fd, 'latest', 0, 'utf8');
+    assert.equal(restart().readText('again/nested/item'), 'latest');
+  } finally { guest.closeSync(fd); }
 });

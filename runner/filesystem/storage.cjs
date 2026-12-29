@@ -348,6 +348,17 @@ function createGameFilesystem(host, root) {
     }
     finally { publish(); }
   }
+  function mergeStagedFiles(staged, directory) {
+    for (const child of fs.readdirSync(staged, { withFileTypes: true })) {
+      const from = path.join(staged, child.name), to = path.join(directory, child.name);
+      const existing = fs.lstatSync(to, { throwIfNoEntry: false });
+      if (!existing) fs.renameSync(from, to);
+      else if (existing.isDirectory() && child.isDirectory()) mergeStagedFiles(from, to);
+      else throw error('EEXIST', to);
+    }
+    syncDirectory(directory);
+    syncDirectory(staged);
+  }
   function recoverRename(cleanOrphans = false) {
     const contents = transactions.readText('rename.json');
     const intent = contents === null ? null : JSON.parse(contents);
@@ -355,7 +366,7 @@ function createGameFilesystem(host, root) {
     if (contents !== null && (!intent || typeof intent.source !== 'string' ||
         typeof intent.destination !== 'string' || typeof intent.staging !== 'string' ||
         typeof intent.directory !== 'boolean' ||
-        (intent.move !== undefined && (typeof intent.move !== 'boolean' || (intent.move && intent.directory))))) {
+        (intent.move !== undefined && typeof intent.move !== 'boolean'))) {
       throw new Error('invalid game filesystem rename journal');
     }
     if (intent) {
@@ -394,6 +405,11 @@ function createGameFilesystem(host, root) {
     if (intent.move) {
       // The journal precedes the inode move. A missing source means it already moved.
       if (sourcePath !== destinationPath && fs.lstatSync(sourcePath, { throwIfNoEntry: false })) {
+        if (intent.directory && fs.existsSync(value)) {
+          files.resolvePath(path.relative(path.join(overlayRoot, 'files'), sourcePath));
+          transactions.resolvePath(path.relative(overlayRoot, value));
+          mergeStagedFiles(value, sourcePath);
+        }
         moveEntry(sourcePath);
       } else if (!fs.lstatSync(destinationPath, { throwIfNoEntry: false })) {
         throw error('ENOENT', destination);
@@ -420,15 +436,18 @@ function createGameFilesystem(host, root) {
     transactions.remove('rename.json');
     return true;
   }
-  function copy(name, destination) {
-    const upper = physical(name);
-    const source = fs.lstatSync(upper, { throwIfNoEntry: false })?.isSymbolicLink() ? upper : resolvedPath(name);
+  function stageMissing(name, destination, upper) {
+    const entry = upper && fs.lstatSync(upper, { throwIfNoEntry: false });
+    if (entry && !entry.isDirectory()) return;
+    const source = resolvedPath(name);
     if (fs.lstatSync(source).isSymbolicLink()) {
       fs.symlinkSync(fs.readlinkSync(source), destination);
       syncDirectory(path.dirname(destination));
     } else if (host.isDirectory(name)) {
       transactions.makeDirectory(path.relative(overlayRoot, destination));
-      for (const child of host.readDirectory(name)) copy(name + '/' + child, path.join(destination, child));
+      for (const child of host.readDirectory(name)) {
+        stageMissing(name + '/' + child, path.join(destination, child), entry && path.join(upper, child));
+      }
     } else {
       const bytes = host.readBytes(name);
       if (bytes === null) throw error('ENOENT', name);
@@ -514,9 +533,13 @@ function createGameFilesystem(host, root) {
         }
         if ((flag === 'wx' || flag === 'ax') && host.exists(name)) throw error('EEXIST', name);
         if (flag === 'a') {
-          const previous = options.readPrevious ? options.readPrevious() : host.readBytes(name);
-          files.writeBytes(destination, previous === null
-            ? contents : Buffer.concat([Buffer.from(previous), Buffer.from(contents)]));
+          const previous = options.readPrevious ? options.readPrevious() :
+            files.exists(destination) ? null : host.readBytes(name);
+          if (previous === null || (options.readPrevious && files.readBytes(destination)?.equals(previous))) {
+            files.writeBytes(destination, contents, { flag: 'a' });
+          } else {
+            files.writeBytes(destination, Buffer.concat([Buffer.from(previous), Buffer.from(contents)]));
+          }
         } else {
           files.writeBytes(destination, contents, { flag: flag === 'ax' ? 'wx' : flag });
         }
@@ -574,14 +597,20 @@ function createGameFilesystem(host, root) {
         parents(destination);
         const staging = fs.mkdtempSync(path.join(overlayRoot, 'rename-'));
         try {
-          const upper = fs.lstatSync(physical(source), { throwIfNoEntry: false });
-          const move = !readPrevious && !directory && !!upper;
-          if (move) {
+          const sourcePath = physical(source), value = path.join(staging, 'value');
+          const upper = fs.lstatSync(sourcePath, { throwIfNoEntry: false });
+          const decoded = !directory && readPrevious ? readPrevious(source) : null;
+          const move = !!upper && (decoded === null || upper.isFile() &&
+            files.readBytes(path.relative(path.join(overlayRoot, 'files'), sourcePath)).equals(decoded));
+          if (directory) {
+            // Keep lower files private until the journal commits the move.
+            stageMissing(source, value, upper && sourcePath);
+          } else if (move) {
             syncDirectory(overlayRoot);
-          } else if (!directory && readPrevious) {
-            transactions.writeBytes(path.relative(overlayRoot, path.join(staging, 'value')), readPrevious(source));
+          } else if (decoded !== null) {
+            transactions.writeBytes(path.relative(overlayRoot, value), decoded);
           } else {
-            copy(source, path.join(staging, 'value'));
+            stageMissing(source, value);
           }
           // Publish recovery intent before changing either visible path.
           transactions.writeText('rename.json', JSON.stringify({ source, destination, directory, move,
