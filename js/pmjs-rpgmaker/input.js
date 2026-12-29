@@ -21,6 +21,7 @@
     var originalUpdate = Input.update;
     var previousKeys = null;
     var previousButtons = null;
+    var previousState = null;
     function copyMapper(mapper) {
       var copy = {};
       for (var code in mapper) copy[code] = mapper[code];
@@ -35,6 +36,12 @@
       }
       return false;
     }
+    var consumedSnapshot;
+    function activeKeys() {
+      var snapshot = globalThis.__pmjsInputSnapshot || {};
+      var down = snapshot.keysDown || [];
+      return snapshot === consumedSnapshot ? down : down.concat(snapshot.keysPressed || []);
+    }
     function actionHeld(input, action, keys) {
       if (keys.some(function(key) { return input.keyMapper[key] === action; })) return true;
       return (input._gamepadStates || []).some(function(buttons) {
@@ -43,12 +50,21 @@
         });
       });
     }
+    function collectRemaps(previous, current, affected) {
+      var codes = Object.assign({}, previous, current);
+      for (var code in codes) {
+        if (previous[code] === current[code]) continue;
+        if (previous[code]) affected[previous[code]] = true;
+        if (current[code]) affected[current[code]] = true;
+      }
+    }
+    var remapped = null;
     var originalPoll = Input._pollGamepads;
     if (typeof originalPoll === 'function') {
       Input._pollGamepads = function() {
         var removals = PMJS.web && PMJS.web.consumeGamepadRemovals
           ? PMJS.web.consumeGamepadRemovals() : [];
-        var affected = Object.create(null);
+        var affected = remapped || Object.create(null);
         for (var index = 0; index < removals.length; index++) {
           var padIndex = removals[index];
           var buttons = this._gamepadStates[padIndex] || [];
@@ -60,8 +76,7 @@
           delete this._gamepadStates[padIndex];
         }
         var result = originalPoll.apply(this, arguments);
-        var snapshot = globalThis.__pmjsInputSnapshot || {};
-        var keys = (snapshot.keysDown || []).concat(snapshot.keysPressed || []);
+        var keys = activeKeys();
         for (var action in affected) this._currentState[action] = actionHeld(this, action, keys);
         return result;
       };
@@ -72,40 +87,24 @@
           (!previousKeys || !previousButtons ||
            mapperChanged(previousKeys, this.keyMapper) ||
            mapperChanged(previousButtons, this.gamepadMapper))) {
-        var keys = (globalThis.__pmjsInputSnapshot.keysDown || []).concat(
-          globalThis.__pmjsInputSnapshot.keysPressed || []);
-        if (previousKeys) {
-          var keyCodes = Object.assign({}, previousKeys, this.keyMapper);
-          var affected = Object.create(null);
-          for (var code in keyCodes) {
-            if (previousKeys[code] === this.keyMapper[code]) continue;
-            if (previousKeys[code]) affected[previousKeys[code]] = true;
-            if (this.keyMapper[code]) affected[this.keyMapper[code]] = true;
-          }
-          for (var action in affected) {
-            this._currentState[action] = actionHeld(this, action, keys);
-          }
-        }
-        if (previousButtons) {
-          var changed = false;
-          var buttonCodes = Object.assign({}, previousButtons, this.gamepadMapper);
-          var affectedButtons = Object.create(null);
-          for (var button in buttonCodes) {
-            if (previousButtons[button] === this.gamepadMapper[button]) continue;
-            changed = true;
-            if (previousButtons[button]) affectedButtons[previousButtons[button]] = true;
-            if (this.gamepadMapper[button]) affectedButtons[this.gamepadMapper[button]] = true;
-          }
-          for (var buttonAction in affectedButtons) {
-            this._currentState[buttonAction] = actionHeld(this, buttonAction, keys);
-          }
-          if (changed) this._gamepadStates = [];
+        // Input.clear() replaces the state to discard held keys, including a newly bound key.
+        if (previousKeys && previousButtons && previousState === this._currentState) {
+          var keys = activeKeys();
+          // Keep pad history so unchanged buttons don't synthesize releases.
+          // Recheck affected actions after polling in case a pad disconnected.
+          remapped = Object.create(null);
+          collectRemaps(previousKeys, this.keyMapper, remapped);
+          collectRemaps(previousButtons, this.gamepadMapper, remapped);
+          for (var action in remapped) this._currentState[action] = actionHeld(this, action, keys);
         }
         previousKeys = copyMapper(this.keyMapper);
         previousButtons = copyMapper(this.gamepadMapper);
       }
+      previousState = this._currentState;
       try { return originalUpdate.apply(this, arguments); }
       finally {
+        remapped = null;
+        consumedSnapshot = globalThis.__pmjsInputSnapshot;
         if (typeof globalThis.__pmjsFinishInputStep === 'function') {
           globalThis.__pmjsFinishInputStep();
         }

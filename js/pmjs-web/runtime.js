@@ -8,7 +8,7 @@ globalThis.focus = function() {};
 globalThis.PMJS = globalThis.PMJS || {};
 PMJS.web = PMJS.web || {};
 var nativeWindowState = { focused: true, visible: true };
-globalThis.__pmjsUpdateWindowState = function(state) {
+globalThis.__pmjsUpdateWindowState = function(state, events) {
   if (!state || typeof state !== 'object') return;
   var resized = Number(state.width) > 0 && Number(state.height) > 0 &&
     (nativeWindowWidth !== Number(state.width) || nativeWindowHeight !== Number(state.height));
@@ -17,11 +17,22 @@ globalThis.__pmjsUpdateWindowState = function(state) {
   if (resized && typeof globalThis.dispatchEvent === 'function') {
     globalThis.dispatchEvent({ type: 'resize', target: globalThis });
   }
-  var wasFocused = nativeWindowState.focused;
   var wasVisible = nativeWindowState.visible;
-  nativeWindowState.focused = state.focused !== false;
   nativeWindowState.visible = state.visible !== false;
-  if (wasFocused && !nativeWindowState.focused) {
+  // SDL can clear the held keys and regain focus in the same poll.
+  if (events) for (var event of events) {
+    if (event.type === 'blur' || event.type === 'focus') updateNativeFocus(event.type === 'focus');
+  }
+  updateNativeFocus(state.focused !== false);
+  if (wasVisible !== nativeWindowState.visible && globalThis.document &&
+      typeof globalThis.document.dispatchEvent === 'function') {
+    globalThis.document.dispatchEvent({ type: 'visibilitychange', target: document });
+  }
+};
+function updateNativeFocus(focused) {
+  if (nativeWindowState.focused === focused) return;
+  nativeWindowState.focused = focused;
+  if (!focused) {
     pendingKeyReleases.length = 0;
     pendingPadReleases.length = 0;
     for (var padIndex = 0; padIndex < nativeGamepads.length; padIndex++) {
@@ -31,17 +42,12 @@ globalThis.__pmjsUpdateWindowState = function(state) {
       pad.axes = [0, 0, 0, 0];
     }
   }
-  if (wasFocused !== nativeWindowState.focused &&
-      typeof globalThis.dispatchEvent === 'function') {
+  if (typeof globalThis.dispatchEvent === 'function') {
     globalThis.dispatchEvent({
-      type: nativeWindowState.focused ? 'focus' : 'blur', target: globalThis
+      type: focused ? 'focus' : 'blur', target: globalThis
     });
   }
-  if (wasVisible !== nativeWindowState.visible && globalThis.document &&
-      typeof globalThis.document.dispatchEvent === 'function') {
-    globalThis.document.dispatchEvent({ type: 'visibilitychange', target: document });
-  }
-};
+}
 var nativeLogicalWidth = (globalThis.__pmjsGameInfo && Number(globalThis.__pmjsGameInfo.width)) ||
   Number(NativeHost.runtime.env('PMJS_GAME_WIDTH') || 640);
 var nativeLogicalHeight = (globalThis.__pmjsGameInfo && Number(globalThis.__pmjsGameInfo.height)) ||
@@ -169,8 +175,19 @@ function dispatchNativeKey(source) {
     if (typeof target._insertText === 'function') target._insertText(source.text);
     return;
   }
-  var event = { type: source.down ? 'keydown' : 'keyup',
-    keyCode: source.keyCode, which: source.keyCode,
+  var event = dispatchKeyEvent(target, source, source.down ? 'keydown' : 'keyup', 0);
+  if (!source.down || event.defaultPrevented) return;
+  if (!source.ctrl && !source.meta && !source.alt) {
+    var character = source.key === 'Enter' ? 13 :
+      source.key && source.key.length === 1 ? source.key.charCodeAt(0) : 0;
+    if (character && dispatchKeyEvent(target, source, 'keypress', character).defaultPrevented) return;
+  }
+  if (typeof target._editKey === 'function') target._editKey(event);
+}
+
+function dispatchKeyEvent(target, source, type, charCode) {
+  var event = { type: type, charCode: charCode,
+    keyCode: charCode || source.keyCode, which: charCode || source.keyCode,
     code: source.code || '', key: source.key || '', repeat: !!source.repeat,
     altKey: !!source.alt, ctrlKey: !!source.ctrl, shiftKey: !!source.shift,
     metaKey: !!source.meta,
@@ -182,7 +199,7 @@ function dispatchNativeKey(source) {
     current.dispatchEvent(event); current = current.parentNode;
   }
   if (!event._pmjsPropagationStopped) document.dispatchEvent(event);
-  if (!event.defaultPrevented && source.down && typeof target._editKey === 'function') target._editKey(event);
+  return event;
 }
 var nativePointerDownTarget = null;
 function dispatchNativePointer(source) {

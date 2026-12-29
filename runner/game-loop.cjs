@@ -54,13 +54,14 @@ function createGameLoop({ native, timing, settings, dispatcher, preparationLifec
           if (startupError) throw startupError;
           invalidations.flush();
           if (!native.pollEvents()) { invalidations.flush(true); resolve(); return; }
+          const events = globalThis.__pmjsDispatchWindowEvents && typeof native.runtime.windowEvents === 'function'
+            ? native.runtime.windowEvents() : null;
           let windowState;
           if (typeof globalThis.__pmjsUpdateWindowState === 'function') {
             windowState = native.runtime.windowState();
-            globalThis.__pmjsUpdateWindowState(windowState);
+            globalThis.__pmjsUpdateWindowState(windowState, events);
           }
-          if (typeof native.runtime.windowEvents === 'function' && globalThis.__pmjsDispatchWindowEvents) {
-            const events = native.runtime.windowEvents();
+          if (events) {
             if (events.length || !windowState || windowState.fullscreen !== previousFullscreen) {
               if (dispatcher) dispatcher.enqueue(() => globalThis.__pmjsDispatchWindowEvents(events), { errorMode: 'event' });
               else globalThis.__pmjsDispatchWindowEvents(events);

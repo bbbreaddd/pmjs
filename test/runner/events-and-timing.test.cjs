@@ -98,7 +98,7 @@ test('window tasks retain event order and fullscreen changes without ordinary ev
   const previous = globals.map(key => globalThis[key]);
   t.after(() => globals.forEach((key, index) => { globalThis[key] = previous[index]; }));
   const options = fixture(`
-    globalThis.__pmjsUpdateWindowState = () => {};
+    globalThis.__pmjsUpdateWindowState = (state, events) => NativeHost.input.update(state, events);
     globalThis.__pmjsDispatchWindowEvents = events => NativeHost.input.deliver(events);
     globalThis.PMJS = { tasks: {
       enqueue(fn) { NativeHost.input.enqueued(); fn(); },
@@ -111,10 +111,10 @@ test('window tasks retain event order and fullscreen changes without ordinary ev
   options.assetPreparation = 'off';
   const host = require(options.addon);
   let frame = -2, queued = 0;
-  const delivered = [];
+  const delivered = [], updates = [];
   const frames = [
     { fullscreen: false, events: [] },
-    { fullscreen: false, events: [] },
+    { fullscreen: false, events: [{ type: 'blur' }, { type: 'focus' }] },
     { fullscreen: true, events: [] },
     { fullscreen: true, events: [{ type: 'move', x: 3, y: 4 }] },
     { fullscreen: true, events: [] },
@@ -124,11 +124,13 @@ test('window tasks retain event order and fullscreen changes without ordinary ev
   host.pollEvents = () => ++frame < frames.length;
   host.runtime.windowState = () => ({ fullscreen: frames[frame].fullscreen });
   host.runtime.windowEvents = () => frames[frame].events;
+  host.input.update = (state, events) => updates.push({ ...state, events });
   host.input.enqueued = () => { queued++; };
   host.input.deliver = events => { delivered.push([frame, events]); };
   await run(options);
-  assert.equal(queued, 4);
-  assert.deepEqual(delivered, [0, 2, 3, 5].map(index => [index, frames[index].events]));
+  assert.deepEqual(updates, frames);
+  assert.equal(queued, 5);
+  assert.deepEqual(delivered, [0, 1, 2, 3, 5].map(index => [index, frames[index].events]));
 });
 
 for (const operation of ['snapshot', 'consumePressed']) {

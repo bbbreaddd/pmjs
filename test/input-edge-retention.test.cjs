@@ -164,6 +164,34 @@ test('focus loss clears held keyboard state', () => {
   assert.equal(ctx.Input.isPressed('left'), false);
 });
 
+test('focus lost and regained within a single poll clears stale keyboard state', () => {
+  const { context: ctx } = setup();
+  const events = [];
+  ctx.addEventListener('blur', () => events.push('blur'));
+  ctx.addEventListener('focus', () => events.push('focus'));
+  ctx.sendInput(snapshot([37], [37], [key(37, true)]));
+  ctx.Input.update();
+  ctx.__pmjsUpdateWindowState({ focused: true }, [{ type: 'blur' }, { type: 'focus' }]);
+  ctx.sendInput(snapshot());
+  ctx.Input.update();
+  assert.deepEqual(events, ['blur', 'focus']);
+  assert.equal(ctx.Input.isPressed('left'), false);
+});
+
+test('remapping between logic steps does not revive a consumed tap', () => {
+  const { context: ctx } = setup();
+  ctx.Input.update();
+  ctx.sendInput(snapshot([], [37], [key(37, true), key(37, false)]));
+  ctx.Input.update();
+  assert.equal(ctx.Input.isTriggered('left'), true);
+  ctx.Input.keyMapper[37] = 'ok';
+  ctx.Input.update();
+  assert.equal(ctx.Input.isTriggered('ok'), false);
+  ctx.sendInput(snapshot());
+  ctx.Input.update();
+  assert.equal(ctx.Input.isPressed('ok'), false);
+});
+
 test('gamepad tap between logic steps triggers once', () => {
   const { context: ctx, consumed } = setup();
   ctx.sendInput(snapshot([], [], [], [pad([], [3])]));
@@ -199,6 +227,45 @@ test('one keyboard event dispatch reaches the shared document and window target 
   assert.equal(delivered, 1);
 });
 
+test('printable keys dispatch keypress after keydown unless the key was consumed', () => {
+  const { context: ctx } = setup();
+  const events = [];
+  ctx.document.addEventListener('keydown', event => {
+    events.push(event.type);
+    if (event.key === 'z') event.preventDefault();
+  });
+  ctx.document.addEventListener('keypress', event => {
+    events.push([event.key, event.keyCode, event.charCode, event.which, event.repeat]);
+  });
+  ctx.document.addEventListener('keyup', event => events.push(event.type));
+  ctx.sendInput(snapshot([], [], [
+    { ...key(66, true), key: 'b' }, { ...key(66, true, true), key: 'B', shift: true },
+    key(66, false), { ...key(90, true), key: 'z' }, { ...key(67, true), ctrl: true },
+    { keyCode: 37, down: true, key: 'ArrowLeft' }
+  ]));
+  assert.deepEqual(events, [
+    'keydown', ['b', 98, 98, 98, false], 'keydown', ['B', 66, 66, 66, true],
+    'keyup', 'keydown', 'keydown', 'keydown'
+  ]);
+});
+
+test('clearing input after binding a held key waits for the next press', () => {
+  const { context: ctx } = setup();
+  ctx.sendInput(snapshot([66], [66], [key(66, true)]));
+  ctx.Input.update();
+  delete ctx.Input.keyMapper[90];
+  ctx.Input.keyMapper[66] = 'ok';
+  ctx.Input.clear();
+  ctx.Input.update();
+  assert.equal(ctx.Input.isPressed('ok'), false);
+  assert.equal(ctx.Input.isTriggered('ok'), false);
+  ctx.sendInput(snapshot([], [], [key(66, false)]));
+  ctx.Input.update();
+  ctx.sendInput(snapshot([66], [66], [key(66, true)]));
+  ctx.Input.update();
+  assert.equal(ctx.Input.isTriggered('ok'), true);
+});
+
 test('remapping one of two held keys preserves their shared old action', () => {
   const { context: ctx } = setup();
   ctx.Input.keyMapper[13] = 'ok';
@@ -224,6 +291,32 @@ test('gamepad remap preserves an action held by the keyboard', () => {
   ctx.Input.update();
   assert.equal(ctx.Input.isPressed('ok'), true);
   assert.equal(ctx.Input.isPressed('tag'), true);
+});
+
+test('changing a button mapping does not release unrelated held keys', () => {
+  const { context: ctx } = setup();
+  ctx.sendInput(snapshot([], [], [], [pad([3])]));
+  ctx.Input.update();
+  ctx.sendInput(snapshot([37], [37], [key(37, true)], [pad([3])]));
+  ctx.Input.update();
+  assert.equal(ctx.Input.isPressed('left'), true);
+  ctx.Input.gamepadMapper[3] = 'ok';
+  ctx.sendInput(snapshot([37], [], [], [pad([3])]));
+  ctx.Input.update();
+  assert.equal(ctx.Input.isPressed('left'), true);
+  assert.equal(ctx.Input.isTriggered('ok'), true);
+});
+
+test('disconnect during remapping cannot transfer a held button to the new action', () => {
+  const { context: ctx } = setup();
+  ctx.sendInput(snapshot([], [], [], [pad([3])]));
+  ctx.Input.update();
+  assert.equal(ctx.Input.isPressed('tag'), true);
+  ctx.Input.gamepadMapper[3] = 'ok';
+  ctx.sendInput(snapshot());
+  ctx.Input.update();
+  assert.equal(ctx.Input.isPressed('tag'), false);
+  assert.equal(ctx.Input.isPressed('ok'), false);
 });
 
 test('gamepad remap preserves an action held by another gamepad button', () => {
