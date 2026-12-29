@@ -413,6 +413,24 @@ test('Pixi 5 renderer renders and extracts MZ RenderTexture canvases', () => {
   assert.equal(fixture.submissions[0].values[0], 2);
 });
 
+test('Pixi 5 extraction crops scaled frames and releases generated display-object textures', () => {
+  const { context: c } = createContext();
+  installRenderer(c);
+  const renderer = new c.PIXI.Renderer({ width: 100, height: 50 });
+  const view = { baseTexture: { width: 40, height: 30, resolution: 2 },
+    frame: { x: 3, y: 2, width: 10, height: 12 } };
+  let released = false;
+  const sprite = new c.PIXI.Sprite();
+  renderer.generateTexture = target => {
+    assert.equal(target, sprite);
+    return { ...view, destroy(base) { released = base; } };
+  };
+  const canvas = renderer.extract.canvas(sprite);
+  assert.ok(released);
+  assert.deepEqual([canvas.width, canvas.height], [20, 24]);
+  assert.deepEqual(canvas.drawCalls[0].slice(1), [6, 4, 20, 24, 0, 0, 20, 24]);
+});
+
 test('screen extraction registers the capture with canvas resource ownership', () => {
   const fixture = createContext(), c = fixture.context, tracked = [];
   c.trackNativeResource = (resource, kind) => { tracked.push({resource,kind});return resource; };

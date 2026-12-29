@@ -138,12 +138,21 @@
     renderer.extract = {
       renderer: renderer,
       canvas: function(target) {
+        if (target && !target.baseTexture) {
+          var temporary = renderer.generateTexture(target);
+          try { return this.canvas(temporary); }
+          finally { temporary.destroy(true); }
+        }
         var capture = new CanvasElement();
-        if (target && target.baseTexture) {
+        if (target) {
           var backing = renderTextureCanvas(target);
-          capture.width = backing.width;
-          capture.height = backing.height;
-          capture.getContext('2d').drawImage(backing, 0, 0);
+          var frame = target.frame || target.baseTexture;
+          var scale = Number(target.baseTexture.resolution) || 1;
+          capture.width = Math.floor(frame.width * scale + 1e-4);
+          capture.height = Math.floor(frame.height * scale + 1e-4);
+          capture.getContext('2d').drawImage(backing,
+            Math.trunc((frame.x || 0) * scale), Math.trunc((frame.y || 0) * scale),
+            capture.width, capture.height, 0, 0, capture.width, capture.height);
           return capture;
         }
         capture.width = renderer.width;
