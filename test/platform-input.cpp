@@ -180,6 +180,19 @@ int main(int argc, char** argv) {
     {SDLK_CAPSLOCK, 20, "CapsLock", "CapsLock"},
     {SDLK_NUMLOCKCLEAR, 144, "NumLock", "NumLock"},
     {SDLK_SCROLLLOCK, 145, "ScrollLock", "ScrollLock"},
+    {SDLK_PRINTSCREEN, 42, "PrintScreen", "Print"},
+    {SDLK_APPLICATION, 93, "ContextMenu", "ContextMenu"},
+    {SDLK_AC_BACK, 166, "BrowserBack", "BrowserBack"},
+    {SDLK_AC_FORWARD, 167, "BrowserForward", "BrowserForward"},
+    {SDLK_AC_HOME, 172, "BrowserHome", "BrowserHome"},
+    {SDLK_MUTE, 173, "AudioVolumeMute", "AudioVolumeMute"},
+    {SDLK_VOLUMEDOWN, 174, "AudioVolumeDown", "AudioVolumeDown"},
+    {SDLK_VOLUMEUP, 175, "AudioVolumeUp", "AudioVolumeUp"},
+    {SDLK_AUDIONEXT, 176, "MediaTrackNext", "MediaTrackNext"},
+    {SDLK_AUDIOPREV, 177, "MediaTrackPrevious", "MediaTrackPrevious"},
+    {SDLK_AUDIOSTOP, 178, "MediaStop", "MediaStop"},
+    {SDLK_AUDIOPLAY, 179, "MediaPlayPause", "MediaPlayPause"},
+    {SDLK_MAIL, 180, "LaunchMail", "LaunchMail"},
   };
   for (const auto& binding : bindings) {
     for (const auto type : {SDL_KEYDOWN, SDL_KEYUP}) {
