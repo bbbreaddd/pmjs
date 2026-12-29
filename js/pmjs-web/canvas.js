@@ -1160,11 +1160,25 @@ CanvasContext2D.prototype.restore = function() {
   this._shadowOffsetY = state._shadowOffsetY;
   this._lineDash = state._lineDash;
 };
+function canvasMatrixComponent(matrix, field, alias, fallback) {
+  var value = matrix[field], other = matrix[alias];
+  if (value === undefined) return other === undefined ? fallback : +other;
+  value = +value;
+  if (other !== undefined && +other !== value) throw new TypeError('inconsistent matrix components');
+  return value;
+}
 CanvasContext2D.prototype.setTransform = function(a, b, c, d, e, f) {
-  if (arguments.length < 6 && canvasReferenceEngine() === 'mv') throw new TypeError('setTransform requires six arguments');
-  var transform = arguments.length === 1 && a ?
-    [Number(a.a), Number(a.b), Number(a.c), Number(a.d), Number(a.e), Number(a.f)] :
-    [Number(a), Number(b), Number(c), Number(d), Number(e), Number(f)];
+  var transform;
+  if (arguments.length >= 6) {
+    transform = [+a, +b, +c, +d, +e, +f];
+  } else {
+    if (arguments.length > 1 || canvasReferenceEngine() === 'mv') throw new TypeError('setTransform requires six arguments');
+    if (a == null) return this.resetTransform();
+    if (typeof a !== 'object' && typeof a !== 'function') throw new TypeError('expected a matrix');
+    transform = [canvasMatrixComponent(a, 'a', 'm11', 1), canvasMatrixComponent(a, 'b', 'm12', 0),
+      canvasMatrixComponent(a, 'c', 'm21', 0), canvasMatrixComponent(a, 'd', 'm22', 1),
+      canvasMatrixComponent(a, 'e', 'm41', 0), canvasMatrixComponent(a, 'f', 'm42', 0)];
+  }
   if (transform.every(Number.isFinite)) this._transform = transform;
 };
 CanvasContext2D.prototype.resetTransform = function() {

@@ -267,11 +267,18 @@ test('the MV reference hides later transforms and rejects later color syntax', (
   const { realm, context, canvas } = harness();
   realm.PMJS_RUNTIME_ENGINE = 'mv';
   context.fillStyle = 'red'; context.fillStyle = 'hwb(120 20% 30%)'; assert.equal(context.fillStyle, '#ff0000');
+  assert.throws(() => context.setTransform(), { name: 'TypeError' });
   assert.throws(() => context.setTransform({ a: 1, d: 1 }), { name: 'TypeError' });
   realm.NativeHost.canvas.drawImage = function() {};
   realm.NativeHost.canvas.readPremultipliedPixels = () => new Uint8Array(8 * 8 * 4);
   assert.equal(typeof context.createPattern(canvas, 'repeat').setTransform, 'undefined');
   realm.PMJS_RUNTIME_ENGINE = 'mz';
+  context.translate(3, 0);
+  context.setTransform();
+  assert.deepEqual(Array.from(context._transform), [1, 0, 0, 1, 0, 0]);
+  context.setTransform({ a: 2, m42: 3 });
+  assert.deepEqual(Array.from(context._transform), [2, 0, 0, 1, 0, 3]);
+  assert.throws(() => context.setTransform({ e: 2, m41: 1 }), { name: 'TypeError' });
   assert.equal(typeof context.createPattern(canvas, 'repeat').setTransform, 'function');
 });
 

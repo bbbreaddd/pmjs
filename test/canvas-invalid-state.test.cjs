@@ -16,7 +16,7 @@ test('invalid transforms preserve current coordinates and saved state', () => {
   const c = context();
   c.setTransform(2, 0, 0, 3, 4, 5);
   c.save();
-  for (const mutate of [() => c.setTransform(), () => c.setTransform({ a: 2, d: 2 }),
+  for (const mutate of [() => c.setTransform({ a: Infinity, d: 2 }),
     () => c.translate(Infinity, 0), () => c.scale(NaN, 1), () => c.rotate(Infinity),
     () => c.transform(1, 0, 0, 1, -Infinity, 0)]) {
     mutate();
