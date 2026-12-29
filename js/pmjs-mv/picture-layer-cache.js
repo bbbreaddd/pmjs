@@ -39,8 +39,12 @@ PMJS.mv.pictureLayerCache = (function() {
     for (var index = 0; index < length; index++) if (left[index] !== right[index]) return false;
     return true;
   }
-  function rectangle(values, rect) {
-    values.push(rect && rect.x, rect && rect.y, rect && rect.width, rect && rect.height);
+  function rectangle(values, offset, rect) {
+    values[offset++] = rect && rect.x;
+    values[offset++] = rect && rect.y;
+    values[offset++] = rect && rect.width;
+    values[offset++] = rect && rect.height;
+    return offset;
   }
   function ordinaryWorldState(node) {
     var local = node.transform.localTransform, world = node.worldTransform;
@@ -70,16 +74,24 @@ PMJS.mv.pictureLayerCache = (function() {
         (state.owned ? node._cacheData.originalRenderWebGL : node.renderWebGL) !==
         layerProducer.renderWebGL || Sprite.prototype.renderWebGL !== layerProducer.renderWebGL ||
         node._renderWebGL !== layerProducer._renderWebGL) return null;
-    var values = [renderer.resolution, renderer.roundPixels, node._openness];
-    // Image count and covered area only grow as the prefix extends.
-    values.ends = new Array(node.children.length);
+    // Keep the write buffer separate from the previous frame and captured prefix.
+    var values = state.spare || [];
+    state.spare = null;
+    values[0] = renderer.resolution;
+    values[1] = renderer.roundPixels;
+    values[2] = node._openness;
+    var offset = 3;
+    if (!values.ends) values.ends = new Array(node.children.length);
     values.firstEligible = Infinity;
     var area = 0, images = 0;
     for (var index = 0; index < node.children.length; index++) {
       var child = node.children[index];
-      values.push(child, child.visible, child.renderable, child.alpha);
+      values[offset++] = child;
+      values[offset++] = child.visible;
+      values[offset++] = child.renderable;
+      values[offset++] = child.alpha;
       if (!child.visible || !child.renderable || child.alpha <= 0) {
-        values.ends[index] = values.length;
+        values.ends[index] = offset;
         continue;
       }
       if (!ordinaryWorldState(child) || child.children.length || child.mask || child._filters || child.shader ||
@@ -94,7 +106,7 @@ PMJS.mv.pictureLayerCache = (function() {
       var texture = child.texture, base = texture && texture.baseTexture;
       var frame = texture && texture._frame, source = base && base.source;
       if (!source && frame && !frame.width && !frame.height) {
-        values.ends[index] = values.length;
+        values.ends[index] = offset;
         continue;
       }
       // Canvas and video contents need a different invalidation contract.
@@ -106,16 +118,35 @@ PMJS.mv.pictureLayerCache = (function() {
       if (child.bitmap) child.bitmap.touch();
       renderer.bindTexture(base);
       var transform = child.transform.localTransform;
-      values.push(child, child.alpha, child.tint, child._openness, texture, texture._updateID,
-        base, base._updateID, base.scaleMode, base.resolution, source, image.handle,
-        transform.a, transform.b, transform.c, transform.d, transform.tx, transform.ty,
-        child.anchor.x, child.anchor.y);
-      rectangle(values, frame); rectangle(values, texture.orig); rectangle(values, texture.trim);
+      values[offset++] = child;
+      values[offset++] = child.alpha;
+      values[offset++] = child.tint;
+      values[offset++] = child._openness;
+      values[offset++] = texture;
+      values[offset++] = texture._updateID;
+      values[offset++] = base;
+      values[offset++] = base._updateID;
+      values[offset++] = base.scaleMode;
+      values[offset++] = base.resolution;
+      values[offset++] = source;
+      values[offset++] = image.handle;
+      values[offset++] = transform.a;
+      values[offset++] = transform.b;
+      values[offset++] = transform.c;
+      values[offset++] = transform.d;
+      values[offset++] = transform.tx;
+      values[offset++] = transform.ty;
+      values[offset++] = child.anchor.x;
+      values[offset++] = child.anchor.y;
+      offset = rectangle(values, offset, frame);
+      offset = rectangle(values, offset, texture.orig);
+      offset = rectangle(values, offset, texture.trim);
       area += frame.width * frame.height; images++;
       if (values.firstEligible === Infinity && images >= 2 &&
           area >= renderer.screen.width * renderer.screen.height) values.firstEligible = index;
-      values.ends[index] = values.length;
+      values.ends[index] = offset;
     }
+    values.length = offset;
     values.ends.length = index;
     return values;
   }
@@ -129,6 +160,7 @@ PMJS.mv.pictureLayerCache = (function() {
     var next = signature(node, renderer, state);
     var previous = state.signature;
     state.signature = next;
+    state.spare = next && previous !== state.captured ? previous : null;
     if (state.owned && equalPrefix(state.captured, next, state.count)) {
       counters.hits++; return;
     }
@@ -223,7 +255,9 @@ PMJS.mv.pictureLayerCache = (function() {
   function validate(node, renderer, screen) {
     // Earlier render producers can change a later layer after transform preparation.
     if (capturing || !current || current.node !== node || !current.owned) return false;
-    if (!equalPrefix(current.captured, signature(node, renderer, current), current.count)) {
+    var verified = signature(node, renderer, current);
+    current.spare = verified;
+    if (!equalPrefix(current.captured, verified, current.count)) {
       release(current); current.signature = null; current.stable = [];
       return false;
     }

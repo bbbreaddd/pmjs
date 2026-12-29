@@ -101,6 +101,11 @@ test('a large transparent span belongs to one picture snapshot across translatio
 
 test('late producer mutations invalidate a snapshot at its render turn',()=>{
   const f=fixture(); f.settle();
+  for (let i=0;i<4;i++) {
+    f.frame();
+    f.cache.validate(f.layer,f.renderer);
+    assert.equal(f.cache.diagnostics().active,true);
+  }
   f.layer.children[0].transform.localTransform.ty++;
   f.cache.validate(f.layer,f.renderer);
   assert.equal(f.cache.diagnostics().active,false);
