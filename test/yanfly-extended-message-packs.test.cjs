@@ -102,19 +102,27 @@ test('disabled and unrecognized packs retain the authored method', () => {
   }
 });
 
-test('plain name-box text skips replacements but codes still reach the name window', () => {
+test('plain message text skips extra replacements but codes still reach both converters', () => {
   const input = String.raw`
+Window_Base.prototype.convertExtraEscapeCharacters = function(text) {
+  passes++;
+  return text.replace(/\x1bFB/gi, '\x1bMSGCORE[1]');
+};
 Window_Message.prototype.convertNameBox = function(text) {
   passes++;
   return text.replace(/\x1bN<(.+?)>/gi, (_, name) => { this.speaker = name; return ''; });
 };`;
   const ctx = load({ name: 'YEP_MessageCore', fixture: input });
   const window = new ctx.Window_Message();
+  const base = new ctx.Window_Base();
+  assert.equal(base.convertExtraEscapeCharacters('plain text'), 'plain text');
   assert.equal(window.convertNameBox('plain text'), 'plain text');
   assert.equal(ctx.passes, 0);
   assert.equal(window.convertNameBox('\x1bn<Speaker>Hello'), 'Hello');
   assert.equal(window.speaker, 'Speaker');
   assert.equal(ctx.passes, 1);
+  assert.equal(base.convertExtraEscapeCharacters('\x1bfb'), '\x1bMSGCORE[1]');
+  assert.equal(ctx.passes, 2);
 });
 
 test('message hooks can introduce codes into plain text before later converters run', () => {

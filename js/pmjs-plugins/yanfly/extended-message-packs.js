@@ -28,7 +28,7 @@
               return source;
             }
             var absent = 'text.indexOf("\\x1b") < 0';
-            if (!message) absent += ' || text.toLowerCase().indexOf("\\x1b' + prefixes[name] + '") < 0';
+            if (prefixes[name]) absent += ' || text.toLowerCase().indexOf("\\x1b' + prefixes[name] + '") < 0';
             rewritten = rewritten.replace(anchor, anchor + newline +
               '  if (typeof text === "string" && (' + absent + ')) return text;');
           }
@@ -41,7 +41,7 @@
   install('YEP_MessageCore', [
     '04527ffae165eba161036e1ed33b6f3f24b10d40c3f974c656c8688b8273730f',
     '4003fc9300924845ef968c4e39a48c228879fc730b50821094f81d1ce620db36'
-  ], {}, ['convertNameBox']);
+  ], { convertExtraEscapeCharacters: '' }, ['convertNameBox']);
 
   install('YEP_X_ExtMesPack1', [
     '73e34c9e4717589d61ef19a6023ca7d688dd2783647932124abad337de367948',
