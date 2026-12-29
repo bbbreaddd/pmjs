@@ -23,18 +23,25 @@
     var previousButtons = null;
     var previousState = null;
     function copyMapper(mapper) {
-      var copy = {};
-      for (var code in mapper) copy[code] = mapper[code];
-      return copy;
+      var values = Object.create(null), count = 0;
+      for (var code in mapper) {
+        var value = mapper[code];
+        if (value !== undefined) {
+          values[code] = value;
+          count++;
+        }
+      }
+      return { values: values, count: count };
     }
     function mapperChanged(previous, current) {
-      for (var code in previous) {
-        if (previous[code] !== current[code]) return true;
-      }
+      // A missing mapping and an explicit undefined both release the action.
+      var remaining = previous.count;
       for (var code in current) {
-        if (previous[code] !== current[code]) return true;
+        var value = current[code];
+        if (previous.values[code] !== value) return true;
+        if (value !== undefined) remaining--;
       }
-      return false;
+      return remaining !== 0;
     }
     var consumedSnapshot;
     function activeKeys() {
@@ -93,8 +100,8 @@
           // Keep pad history so unchanged buttons don't synthesize releases.
           // Recheck affected actions after polling in case a pad disconnected.
           remapped = Object.create(null);
-          collectRemaps(previousKeys, this.keyMapper, remapped);
-          collectRemaps(previousButtons, this.gamepadMapper, remapped);
+          collectRemaps(previousKeys.values, this.keyMapper, remapped);
+          collectRemaps(previousButtons.values, this.gamepadMapper, remapped);
           for (var action in remapped) this._currentState[action] = actionHeld(this, action, keys);
         }
         previousKeys = copyMapper(this.keyMapper);

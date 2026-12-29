@@ -279,6 +279,21 @@ test('remapping one of two held keys preserves their shared old action', () => {
   assert.equal(ctx.Input.isPressed('tag'), true);
 });
 
+test('deleting a held mapping still releases it when an undefined entry replaces its slot', () => {
+  const { context: ctx } = setup();
+  ctx.sendInput(snapshot([90], [90], [key(90, true)]));
+  ctx.Input.update();
+  assert.equal(ctx.Input.isPressed('ok'), true);
+  delete ctx.Input.keyMapper[90];
+  ctx.Input.keyMapper[91] = undefined;
+  ctx.sendInput(snapshot([90]));
+  ctx.Input.update();
+  assert.equal(ctx.Input.isPressed('ok'), false);
+  ctx.Input.keyMapper[90] = 'tag';
+  ctx.Input.update();
+  assert.equal(ctx.Input.isPressed('tag'), true);
+});
+
 test('gamepad remap preserves an action held by the keyboard', () => {
   const { context: ctx } = setup();
   ctx.Input.gamepadMapper[3] = 'ok';
