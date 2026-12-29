@@ -18,6 +18,8 @@
     "event-mini-label.js",
     "map-prefetch.js",
     "battle-images.js",
+    "battle-status.js",
+    "battle-windows.js",
     "movement-routes.js",
     "map-windows.js",
     "map-cache.js",
