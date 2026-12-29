@@ -2,8 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const hostProcess = process;
-const { createHash } = require('node:crypto');
+const { createHash, randomBytes } = require('node:crypto');
 const readerFinalizer = new FinalizationRegistry(descriptor => fs.closeSync(descriptor));
 
 function fileHandle(filename, flags, mode, changed = () => {}) {
@@ -35,7 +34,6 @@ function createStorage(root) {
   const saveRoot = path.resolve(root);
   makeDirectory(saveRoot);
   const canonicalRoot = fs.realpathSync(saveRoot);
-  let temporaryId = 0;
   // Advance before mutation attempts, including failures after partial changes.
   let mutationGeneration = 0;
 
@@ -210,10 +208,9 @@ function createStorage(root) {
         return;
       }
       if (flag !== 'w') throw Object.assign(new Error(`unsupported write flag: ${flag}`), { code: 'EINVAL' });
-      const temporary = `${destination}.tmp-${hostProcess.pid}-${++temporaryId}`;
-      let descriptor;
+      const temporary = destination + '.tmp-' + randomBytes(8).toString('hex');
+      let descriptor = fs.openSync(temporary, 'wx', 0o600);
       try {
-        descriptor = fs.openSync(temporary, 'wx', 0o600);
         fs.writeFileSync(descriptor, contents);
         fs.fsyncSync(descriptor);
         fs.closeSync(descriptor);
@@ -249,10 +246,9 @@ function createStorage(root) {
           if (current === path.dirname(first)) break;
         }
       }
-      const temporary = `${destination}.tmp-${hostProcess.pid}-${++temporaryId}`;
-      let handle;
+      const temporary = destination + '.tmp-' + randomBytes(8).toString('hex');
+      let handle = await fs.promises.open(temporary, 'wx', 0o600);
       try {
-        handle = await fs.promises.open(temporary, 'wx', 0o600);
         await handle.writeFile(String(contents), 'utf8');
         await handle.sync();
         await handle.close();

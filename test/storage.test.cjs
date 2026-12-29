@@ -64,6 +64,20 @@ test('asynchronous storage replacement persists and rejects paths outside its ro
   await assert.rejects(storage.writeTextAsync('../escape', 'bad'), /invalid save path/);
 });
 
+test('overlapping storage writers keep their own temporary files', async t => {
+  const root = temporaryDirectory('pmjs-overlap-');
+  const first = createStorage(root), second = createStorage(root);
+  const rename = fs.promises.rename;
+  t.mock.method(fs.promises, 'rename', async (from, to) => {
+    second.writeText('settings.json', 'second');
+    assert.equal(second.readText('settings.json'), 'second');
+    return rename(from, to);
+  });
+  await first.writeTextAsync('settings.json', 'first');
+  assert.equal(first.readText('settings.json'), 'first');
+  assert.deepEqual(fs.readdirSync(root), ['settings.json']);
+});
+
 test('save readers capture files, read bounded bytes and release their descriptor', () => {
   const root = temporaryDirectory('pmjs-save-reader-'), storage = createStorage(root);
   const files = () => fs.readdirSync('/proc/self/fd').length;
