@@ -136,27 +136,29 @@
     values.length = cursor;
   }
 
-  function cell(map, layer, x, y) {
-    var width = map._mapWidth, height = map._mapHeight;
-    if (map.horizontalWrap) x = ((x % width) + width) % width;
-    if (map.verticalWrap) y = ((y % height) + height) % height;
-    return x < 0 || y < 0 || x >= width || y >= height ? 0 : layer.data[y * width + x] || 0;
+  // Positions along one axis for `count` cells from `start`: wrapped into the map, or -1 outside it.
+  function axis(start, count, length, wrap, result) {
+    result.length = count;
+    for (var index = 0; index < count; index++) {
+      var at = start + index;
+      if (wrap) at = ((at % length) + length) % length;
+      result[index] = at < 0 || at >= length ? -1 : at;
+    }
+    return result;
   }
 
-  // The window's cells of one tile layer, row by row, with cell()'s values. Without wrapping this
-  // reads layer.data directly: the check runs on every frame for every visible cell.
-  var cellScratch = [];
+  // The window's cells of one tile layer, row by row; 0 outside the map. This runs on every frame
+  // for every visible cell, so positions are worked out once per row and column.
+  var cellScratch = [], columnScratch = [], rowScratch = [];
   function readCells(map, layer, x, y, size, expected, offset) {
-    var width = map._mapWidth, height = map._mapHeight, data = layer.data, count = 0;
-    var wraps = map.horizontalWrap || map.verticalWrap;
-    var same = true;
+    var width = map._mapWidth, data = layer.data, count = 0, same = true;
+    var columns = axis(x, size[0], width, map.horizontalWrap, columnScratch);
+    var rows = axis(y, size[1], map._mapHeight, map.verticalWrap, rowScratch);
     if (!expected) cellScratch.length = size[0] * size[1];
     for (var row = 0; row < size[1]; row++) {
-      var cy = y + row, inside = cy >= 0 && cy < height, base = cy * width;
+      var outside = rows[row] < 0, base = rows[row] * width;
       for (var column = 0; column < size[0]; column++) {
-        var cx = x + column;
-        var value = wraps ? cell(map, layer, cx, cy) :
-          inside && cx >= 0 && cx < width ? data[base + cx] || 0 : 0;
+        var value = outside || columns[column] < 0 ? 0 : data[base + columns[column]] || 0;
         if (expected) {
           if (expected[offset + count] !== value) same = false;
         } else cellScratch[count] = value;
@@ -214,14 +216,10 @@
       var grid = state.grid && (state.grid[i] = new Array(size[0] * size[1]));
       if (meta.type !== 'tilelayer' || !meta.visible) continue;
       var priority = map._isPriorityTile(layer.layerId);
-      var width = map._mapWidth, height = map._mapHeight, data = meta.data;
-      var wraps = map.horizontalWrap || map.verticalWrap;
+      var cells = readCells(map, meta, x, y, size);
       for (var row = 0; row < size[1]; row++) {
-        var cy = y + row, outsideY = cy < 0 || cy >= height, base = cy * width;
         for (var column = 0; column < size[0]; column++) {
-          var cx = x + column;
-          var gid = wraps ? cell(map, meta, cx, cy) :
-            outsideY || cx < 0 || cx >= width ? 0 : data[base + cx] || 0;
+          var gid = cells[row * size[0] + column];
           if (!gid) continue;
           var retained = null;
           if (reuse && previous.grid[i] && !priority) {
