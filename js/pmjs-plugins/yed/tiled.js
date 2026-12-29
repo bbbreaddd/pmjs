@@ -275,11 +275,15 @@
           return result;
         };
       }
+      function hasHorrorFilter(target) {
+        var filters = target._horrorFilters;
+        return !!(filters && (filters.noiseFilter || filters.glitchFilter || filters.tvFilter));
+      }
       function effectPending(state, character) {
         var request = requests.get(character);
         return request && request.map === state.map && request.id === state.mapId ||
           character._balloonId > 0 || character._animationId > 0 ||
-          character._balloonPlaying || character._animationPlaying;
+          character._balloonPlaying || character._animationPlaying || hasHorrorFilter(character);
       }
       var stats = { captured: false, deferred: 0, restored: 0, effectsWithoutMirror: 0 };
       function mapId(map) { return typeof map.mapId === 'function' ? map.mapId() : undefined; }
@@ -331,7 +335,8 @@
           var park = inactive && character && character === entry.character && !effect &&
             sprite.update === entry.update && sprite.updateReflect === entry.reflect &&
             sprite.updatePosition === entry.position && character.updateReflection === model &&
-            !sprite._balloonSprite && !(sprite._animationSprites && sprite._animationSprites.length);
+            !sprite._balloonSprite && !(sprite._animationSprites && sprite._animationSprites.length) &&
+            !hasHorrorFilter(sprite);
           if (park && parent === spriteset._tilemap) state.holder.addChild(sprite);
           else if (!park && (parent === state.holder)) {
             restore(spriteset._tilemap, entry, effect);
@@ -428,11 +433,12 @@
         var balloon = character._balloonId > 0, animation = character._animationId > 0;
         if (balloon === animation || character._balloonPlaying || character._animationPlaying ||
             character._eventIndex > 0 || character._eventconPlaying || character._inputIcon ||
-            character._shadow || character._horrorFilters &&
-              Object.keys(character._horrorFilters).some(function(key) { return !!character._horrorFilters[key]; }) ||
-            !peer || peer.constructor !== Sprite_Character || peer._character !== character ||
+            character._shadow || !peer || peer.constructor !== Sprite_Character || peer._character !== character ||
             peer.parent !== state.tilemap || Object.hasOwn(peer, 'update') ||
             !(balloon ? !peer._balloonSprite : peer._animationSprites && !peer._animationSprites.length)) return;
+        for (var key in character._horrorFilters) {
+          if (character._horrorFilters[key]) return;
+        }
         if (!spriteEffectMethods.every(function(name, i) { return peer[name] === effectMethods[i]; }) ||
             !modelEffectMethods.every(function(name, i) {
               return character[name] === effectMethods[spriteEffectMethods.length + i];

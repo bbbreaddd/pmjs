@@ -116,7 +116,7 @@ test('unknown methods, unknown reflection state and replacement maps retain upda
   assert.equal(h.refused(), true); assert.equal(h.scene._characterSprites[1].ticks, 1);
 });
 
-function creationFixture({ enabled = true, recognized = true } = {}) {
+function creationFixture({ enabled = true, recognized = true, updateEffects } = {}) {
   class Container {
     constructor() { this.children = []; }
     addChild(child) { if(child.parent)child.parent.removeChild(child);this.children.push(child);child.parent=this; }
@@ -156,6 +156,7 @@ function creationFixture({ enabled = true, recognized = true } = {}) {
       this._animationSprites=[];this.z=0;this.y=0;
     }
     update(){
+      if (updateEffects) updateEffects(this);
       this._character.updateReflection();
       this.ticks=(this.ticks||0)+1;
       this.updateAnimation();
@@ -327,6 +328,60 @@ test('a request restores deferred reflections before traversal and updates only 
   assert.equal(h.Sprite._counter, counter);
 });
 
+
+test('hidden reflections preserve filter draws in sprite order through cleanup and reactivation', () => {
+  function run(recognized, deferred) {
+    const draws = [];
+    let seed = 42;
+    const h = creationFixture({ recognized, updateEffects(sprite) {
+      sprite._horrorFilters = { ...sprite._character._horrorFilters };
+      if (sprite._horrorFilters.noiseFilter || sprite._horrorFilters.glitchFilter) {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        draws.push([sprite.spriteId, seed]);
+      }
+    } });
+    const scene = deferred ? new h.Spriteset() : h.initial;
+    if (deferred) scene.createCharacters();
+    const filters = h.models[0]._horrorFilters = { noiseFilter: {} };
+    scene.update();
+    const mirror = scene._characterSprites[3];
+    assert.equal(mirror?.ticks, 1);
+    if (recognized) {
+      assert.equal(scene._tilemap.children.length, 4);
+      assert.equal(h.policy.diagnostics().restored, deferred ? 1 : 0);
+    }
+    scene.update();
+    filters.noiseFilter = undefined;
+    scene.update();
+    assert.equal(mirror._horrorFilters.noiseFilter, undefined);
+    scene.update();
+    if (recognized) assert.equal(mirror.ticks, 3);
+    h.models[0]._horrorFilters = { glitchFilter: {} };
+    scene.update();
+    assert.equal(scene._characterSprites[3], mirror);
+    assert.equal(mirror.parent, scene._tilemap);
+    assert.equal(scene._tilemap.children[3], mirror);
+    return draws;
+  }
+  for (const deferred of [false, true]) {
+    assert.deepEqual(run(true, deferred), run(false, deferred));
+  }
+});
+
+test('an active TV filter requires a real mirror even with an adjacent effect request', () => {
+  for (const [request, flag] of [['requestBalloon', '_balloonPlaying'], ['requestAnimation', '_animationPlaying']]) {
+    const h = creationFixture(), scene = new h.Spriteset();
+    scene.createCharacters();
+    h.player._horrorFilters = { tvFilter: {} };
+    h.player[request](1);
+    scene.update();
+    assert.equal(h.player[flag], false);
+    assert.equal(h.policy.diagnostics().effectsWithoutMirror, 0);
+    const mirror = scene._characterSprites[3];
+    scene.update();
+    assert.equal(mirror.ticks, 2);
+  }
+});
 
 test('a pending mirror from a replaced tilemap stays with its original owner', () => {
   const { scene } = fixture();
