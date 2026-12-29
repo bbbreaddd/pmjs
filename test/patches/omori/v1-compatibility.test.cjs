@@ -162,7 +162,11 @@ test('six-row options route text, battle speed and movement to their own setting
 test('legacy title creates one hint sprite and refreshes localized labels and icons', () => {
   const f = fixture(), draws = [], children = [];
   f.scope.Scene_OmoriTitleScreen = function() {};
-  f.scope.Scene_OmoriTitleScreen.prototype.create = function() { this.created = true; return 42; };
+  f.scope.Scene_OmoriTitleScreen.prototype.create = function() {
+    this.created = true;
+    this._controlOptionsWindow = { _keyPromptWindow: { close() { draws.push('close'); } } };
+    return 42;
+  };
   f.scope.Scene_OmoriTitleScreen.prototype.addChild = child => children.push(child);
   f.scope.Graphics = { boxWidth: 640, boxHeight: 480 };
   f.scope.Bitmap = function(width, height) { this.width = width; this.height = height; };
@@ -182,6 +186,8 @@ test('legacy title creates one hint sprite and refreshes localized labels and ic
   assert.equal(title._commandHints.position.x, 640 - title._commandHints.width);
   assert.equal(f.scope.PMJS.omori.backports.titleCommandHints, true);
   f.scope.SceneManager = { _scene: title };
+  title._controlOptionsWindow._keyPromptWindow.close();
+  assert.deepEqual(draws.slice(-6), ['close', 'clear', 'ok', 'VALIDER', 'escape', 'CANCEL']);
   f.scope.Window_OmoMenuOptionsGeneral = function() {};
   f.scope.Window_OmoMenuOptionsGeneral.prototype.processOptionCommand = function() {};
   f.loaded.get('Omori Main Menu - Scene Options')();

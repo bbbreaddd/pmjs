@@ -61,15 +61,13 @@
     }
   }
 
-  function applyDefaultGamepadTips() {
+  function applyDefaultGamepadTips(refresh) {
     if (hasSavedPreference || manualPreference !== null) return;
     var pad = activeGamepad(globalThis.Input && Input._lastGamepad);
-    if (pad) {
-      if (globalThis.Input && pad.index !== undefined && Input._lastGamepad !== pad.index) {
-        Input._lastGamepad = pad.index;
-      }
-      setGamepadTips(true);
+    if (pad && globalThis.Input && pad.index !== undefined && Input._lastGamepad !== pad.index) {
+      Input._lastGamepad = pad.index;
     }
+    if (pad || refresh) setGamepadTips(!!pad, refresh);
   }
 
   PMJS.plugins.onLoaded('Omori BASE', 'port.omori.gamepad-tips', function() {
@@ -87,10 +85,11 @@
       if (typeof ConfigManager.restoreDefaultConfig === 'function') {
         var restore = ConfigManager.restoreDefaultConfig;
         ConfigManager.restoreDefaultConfig = function() {
+          // The reset calls applyData on the defaults as if they were saved settings.
+          var result = restore.apply(this, arguments);
           manualPreference = null;
           hasSavedPreference = false;
-          var result = restore.apply(this, arguments);
-          applyDefaultGamepadTips();
+          applyDefaultGamepadTips(true);
           return result;
         };
       }

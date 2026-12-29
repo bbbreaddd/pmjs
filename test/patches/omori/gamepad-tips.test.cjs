@@ -50,7 +50,10 @@ function createFixture(options = {}) {
     ConfigManager: {
       gamepadTips: false,
       applyData(config) { this.gamepadTips = (config && config.gamepadTips) || false; },
-      restoreDefaultConfig() { this.gamepadTips = false; }
+      restoreDefaultConfig() {
+        this.gamepadTips = false;
+        this.applyData(this);
+      }
     },
     Bitmap,
     Input: {
@@ -142,8 +145,19 @@ test('resolves connected vendor icon slot when slot 0 is empty and preserves man
 
   fixture.scope.ConfigManager.restoreDefaultConfig();
   assert.equal(fixture.scope.ConfigManager.gamepadTips, true);
+  fixture.scope.Input._onKeyDown({ keyCode: 90 });
+  assert.equal(fixture.scope.ConfigManager.gamepadTips, false);
+  fixture.scope.Input._updateGamepadState({ index: 1, axes: [0.9, 0] });
+  assert.equal(fixture.scope.ConfigManager.gamepadTips, true);
 });
 
+test('restoring defaults without a controller repaints cached keyboard hints', () => {
+  const f = createFixture();
+  f.scope.ConfigManager.applyData({ gamepadTips: true });
+  f.scope.ConfigManager.restoreDefaultConfig();
+  assert.equal(f.scope.ConfigManager.gamepadTips, false);
+  assert.equal(f.getHintRefreshes(), 1);
+});
 
 test('saved ON and OFF survive input changes and controller reconnection', () => {
   for (const enabled of [false, true]) {

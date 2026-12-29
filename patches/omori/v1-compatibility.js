@@ -145,6 +145,16 @@
     prototype.create = function() {
       var result = create.apply(this, arguments);
       this.createCommandHints();
+      var prompt = this._controlOptionsWindow?._keyPromptWindow;
+      if (prompt) {
+        var close = prompt.close;
+        var title = this;
+        prompt.close = function() {
+          var result = close.apply(this, arguments);
+          title.refreshCommandHints();
+          return result;
+        };
+      }
       return result;
     };
     applied('titleCommandHints');
