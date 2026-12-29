@@ -12,6 +12,7 @@ try {
   for(const file of ['optimizations','compatibility'])runModule(c,'js/pmjs-core/'+file+'.js');
   vm.runInContext(fs.readFileSync(process.argv[4],'utf8'),c,{filename:'pixi.js'});
   c.Tilemap=class Tilemap {};
+  c.Sprite=class Sprite extends c.PIXI.Sprite {};
   c.nativeBootPhase=()=>{};c.NativeHost.runtime.loadScript=()=>{};
   const setup=fs.readFileSync(path.resolve(__dirname,'../js/pmjs-pixi4/setup.js'),'utf8');
   vm.runInContext(setup.slice(0,setup.indexOf("NativeHost.runtime.loadScript('js/libs/pixi-picture.js')")),c);
@@ -64,6 +65,43 @@ try {
   function frame(stage,skipUpdateTransform=false) {
     native.beginFrame();renderer.render(stage,null,true,null,skipUpdateTransform);native.renderScene();
     return Buffer.from(native.canvas.captureSceneRawPremultiplied());
+  }
+  {
+    let before,after;
+    c.PMJS.plugins={
+      onLoading(name,owner,fn){ if(name==='FixImageLoading') before=fn; },
+      onLoaded(name,owner,fn){ if(name==='FixImageLoading') after=fn; }
+    };
+    function renderWhileLoading() {}
+    function isLoading() { return !this.bitmap.isReady(); }
+    c.PMJS.methods={matchesSource:fn=>fn===renderWhileLoading||fn===isLoading};
+    runModule(c,'js/pmjs-plugins/fix-image-loading/sprites.js');
+    before();
+    c.Sprite.prototype._renderWebGL=renderWhileLoading;
+    c.Sprite.prototype.isExistLoadingBitmap=isLoading;
+    after();
+    const scene=new c.PIXI.Container();
+    const sprite=scene.addChild(new c.Sprite(c.PIXI.Texture.WHITE));
+    let ready=true;
+    sprite.bitmap={touch(){},isReady:()=>ready};
+    const original=frame(scene);
+    assert.ok(original.some(Boolean));
+    ready=false;
+    sprite.x=16;
+    assert.deepEqual(frame(scene),original,'loading draws the last calculated vertices');
+    const child=sprite.addChild(new c.PIXI.Sprite(c.PIXI.Texture.WHITE));
+    const both=frame(scene);
+    sprite._isPicture=true;
+    sprite.isVideoPicture=()=>true;
+    const moved=frame(scene);
+    assert.notDeepEqual(moved,original);
+    assert.notDeepEqual(moved,both);
+    sprite.removeChild(child);
+    assert.ok(!frame(scene).some(Boolean),'a pending video does not replay the old image');
+    ready=true;
+    assert.deepEqual(frame(scene),moved,'the child followed the new transform while the parent was loading');
+    sprite.isExistLoadingBitmap=()=>false;
+    assert.throws(()=>frame(scene),/render.render-method/);
   }
   const liveStage=new c.PIXI.Container();
   const first=liveStage.addChild(new c.PIXI.Sprite(c.PIXI.Texture.WHITE));

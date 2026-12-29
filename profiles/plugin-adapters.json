@@ -2,6 +2,14 @@
   "adapters": [
     {
       "plugins": [
+        "FixImageLoading"
+      ],
+      "modules": [
+        "js/pmjs-plugins/fix-image-loading/sprites.js"
+      ]
+    },
+    {
+      "plugins": [
         "UltraMode7"
       ],
       "modules": [

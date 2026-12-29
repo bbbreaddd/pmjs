@@ -183,11 +183,13 @@ function nativeParticleValues(context, node, childIndex) {
   return value;
 }
 
-function nativeSpriteVertices(node, nodeIndex, presentation) {
-  if (!nativeSceneUsePixiWorldState || node.children && node.children.length ||
-      typeof node.calculateVertices !== 'function') return;
+function nativeSpriteVertices(node, nodeIndex, presentation, spriteMode) {
+  if (!nativeSceneUsePixiWorldState || typeof node.calculateVertices !== 'function') return;
+  if (node.children && node.children.length && !spriteMode) return;
   var vertices;
-  if (presentation) {
+  if (spriteMode === 'retained') {
+    vertices = node.vertexData;
+  } else if (presentation) {
     var world = node.worldTransform;
     var offset = nodeIndex * nativeSceneValueStride;
     var left = nativeSceneValues[offset + 7], top = nativeSceneValues[offset + 8];
@@ -280,7 +282,7 @@ function nativePlainSpriteBinding(node) {
     return null;
   }
   var producer = pmjsPixiRenderPreflight.producer(node);
-  if (producer.filterAccess !== 'backing' ||
+  if (producer.filterAccess !== 'backing' || producer.spriteRenderer ||
       pmjsPixiRenderPreflight.unsupportedMethod(node, producer)) return null;
   var filters = node._filters;
   // Leave every advanced dispatch to its render turn, including empty arrays.
@@ -676,7 +678,7 @@ function writeNativeSceneNode(node, parentIndex, forcedClip, forcedMask,
     }
   }
   if (producer) {
-    pmjsPixiRenderPreflight.checkLeaf(node, producer);
+    var spriteMode = pmjsPixiRenderPreflight.checkLeaf(node, producer);
     if (!producer.prepareBeforeFilters) {
       PMJS.pixi4.scenePreparation.prepare(node, nativeSceneFilterResolution, nativeSceneTransformsPrepared);
     }
@@ -730,7 +732,7 @@ function writeNativeSceneNode(node, parentIndex, forcedClip, forcedMask,
     tint = nativeMultiplyTint(tint, particleContext.container.tint);
   }
 
-  var pipeType = particleValues ? 'sprite' : nativeNodeRenderType(node);
+  var pipeType = particleValues ? 'sprite' : spriteMode === 'skip' ? 'container' : nativeNodeRenderType(node);
   var pipeKind = particleValues ? PMJS_SCENE_KIND.SPRITE :
     nativeSceneKindForType(pipeType);
   if (pipeKind === PMJS_SCENE_KIND.CONTAINER &&
@@ -743,7 +745,7 @@ function writeNativeSceneNode(node, parentIndex, forcedClip, forcedMask,
 
   if (!nativeSceneEmission) nativeSceneEmission = PMJS.pixi4.sceneEncoding.createEmission();
   PMJS.pixi4.sceneEncoding.encode(pipeKind, node, pipeType, particleContext,
-    particleValues, nativeSceneEmission, tint);
+    particleValues, nativeSceneEmission, tint, spriteMode);
   var kind = nativeSceneEmission.kind;
   var resource = nativeSceneEmission.resource;
   tint = nativeSceneEmission.tint;
@@ -820,7 +822,7 @@ function writeNativeSceneNode(node, parentIndex, forcedClip, forcedMask,
       nativeSceneMetadata[flagsOffset] |= nativeSceneFlags.floatSpriteUv;
     }
     if (!particleContext && forcedAlpha === undefined) nativePackSpriteColor(node, nodeIndex, tint);
-    if (!particleContext) nativeSpriteVertices(node, nodeIndex, nativeSceneEmission.presentation);
+    if (!particleContext) nativeSpriteVertices(node, nodeIndex, nativeSceneEmission.presentation, spriteMode);
     if (texture && texture.__pmjsStandaloneBitmapRegion)
       nativeSceneMetadata[flagsOffset] |= nativeSceneFlags.standaloneBitmapRegion;
     textureRotation = ((Number(texture && texture.rotate) || 0) % 16 + 16) % 16;
@@ -959,6 +961,11 @@ function writeNativeSceneNode(node, parentIndex, forcedClip, forcedMask,
     return;
   }
 
+  if (spriteMode === 'retained' && node.children && node.children.length &&
+      (nativeSceneMetadata[flagsOffset] & nativeSceneFlags.spriteWorldVertices)) {
+    nodeIndex = nativeSceneRecord(parentIndex, 0, 0, 0xffffff, 0, local, node.alpha, nativeClip, 0, null);
+    nativePreparedWorldRecord(node, nodeIndex, forcedAlpha);
+  }
   if (!node.children) {
     closeNativeSceneFilters(filterGroups.length, parentIndex, nativeClip);
     return;

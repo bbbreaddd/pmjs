@@ -28,11 +28,11 @@ function resetEmission(scratch, tint) {
 }
 
 function writeNativeSceneSprite(node, type, particleContext, particleValues,
-    scratch) {
+    scratch, spriteMode) {
 
   scratch.roundPixelsEligible = type === 'sprite' || type === 'picture';
   var texture = particleValues ? particleValues.texture : node.texture;
-  var presentation = !particleValues && PMJS.pixi4.bitmapPresentation &&
+  var presentation = !spriteMode && !particleValues && PMJS.pixi4.bitmapPresentation &&
     PMJS.pixi4.bitmapPresentation.get(node);
   if (presentation) texture = presentation.texture;
   scratch.presentation = presentation;
@@ -170,10 +170,10 @@ nativeSceneEncoders[PMJS_SCENE_KIND.TILING_SPRITE] = writeNativeSceneTilingSprit
 nativeSceneEncoders[PMJS_SCENE_KIND.GRAPHICS] = writeNativeSceneGraphics;
 nativeSceneEncoders[PMJS_SCENE_KIND.MESH] = writeNativeSceneMesh;
 
-function encode(kind, node, type, particleContext, particleValues, scratch, tint) {
+function encode(kind, node, type, particleContext, particleValues, scratch, tint, spriteMode) {
   resetEmission(scratch, tint);
   if (kind !== PMJS_SCENE_KIND.CONTAINER) {
-    nativeSceneEncoders[kind](node, type, particleContext, particleValues, scratch);
+    nativeSceneEncoders[kind](node, type, particleContext, particleValues, scratch, spriteMode);
   }
 }
 return { createEmission: createEmission, encode: encode };

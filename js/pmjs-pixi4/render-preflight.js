@@ -131,6 +131,12 @@
     baseline.delegates = delegates;
   }
 
+  function registerSpriteRenderer(proto, method, predecessor, prepare) {
+    var baseline = baselineWebGLMethods.get(proto);
+    if (!baseline || typeof predecessor !== 'function' || baseline._renderWebGL !== predecessor) return;
+    baseline.spriteRenderer = { method: method, prepare: prepare };
+  }
+
   function unsupportedMethod(node, baseline, entryOnly) {
     baseline = baseline || producer(node);
     var renderWebGL = node.renderWebGL;
@@ -146,7 +152,8 @@
     if (baseline.filterAccess === 'backing' && (node._mask || node._filters) &&
         node.renderAdvancedWebGL !== baseline.renderAdvancedWebGL) return 'renderAdvancedWebGL';
     if (baseline.callsLeaf !== false &&
-        node._renderWebGL !== baseline._renderWebGL) return '_renderWebGL';
+        node._renderWebGL !== baseline._renderWebGL &&
+        (!baseline.spriteRenderer || node._renderWebGL !== baseline.spriteRenderer.method)) return '_renderWebGL';
     return null;
   }
 
@@ -176,9 +183,13 @@
   }
 
   function checkLeaf(node, baseline) {
-    if (baseline.callsLeaf !== false && node._renderWebGL !== baseline._renderWebGL) {
-      reject(node, '_renderWebGL');
+    if (baseline.callsLeaf === false || node._renderWebGL === baseline._renderWebGL) return;
+    var sprite = baseline.spriteRenderer;
+    if (sprite && node._renderWebGL === sprite.method) {
+      var mode = sprite.prepare(node);
+      if (mode) return mode;
     }
+    reject(node, '_renderWebGL');
   }
 
   function transformPlan(stage) {
@@ -279,6 +290,7 @@
   globalThis.pmjsPixiRenderPreflight = { scan: scan, report: report,
     unsupportedMethod: unsupportedMethod, producer: producer, check: check,
     filters: filters, checkLeaf: checkLeaf, registerRenderDelegate: registerRenderDelegate,
+    registerSpriteRenderer: registerSpriteRenderer,
     transformPlan: transformPlan, registerTransformEquivalent: registerTransformEquivalent,
     registerTransformPreparation: registerTransformPreparation,
     registerGuestMapTransforms: registerGuestMapTransforms, usesGuestMapTransforms: usesGuestMapTransforms };
