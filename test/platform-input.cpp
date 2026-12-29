@@ -42,12 +42,12 @@ int main(int argc, char** argv) {
       return 1;
     }
   }
-  if (!platform.fullscreen()) return 1;
-  platform.setFullscreen(false);
-  if (platform.fullscreen()) return 1;
+  if (platform.fullscreen() || platform.windowWidth() != 64 || platform.windowHeight() != 64) return 1;
+  platform.windowCommand("resize", 128, 128);
   platform.setFullscreen(true);
   if (!platform.fullscreen()) return 1;
   platform.setFullscreen(false);
+  if (platform.fullscreen() || platform.windowWidth() != 128 || platform.windowHeight() != 128) return 1;
   SDL_Window* window = SDL_GetWindowFromID(platform.windowId());
   SDL_SetWindowSize(window, 80, 48);
   if (!platform.pollEvents()) return 1;

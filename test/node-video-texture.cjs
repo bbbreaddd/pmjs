@@ -2,6 +2,7 @@
 
 const path = require('node:path');
 const assert = require('node:assert/strict');
+process.env.PMJS_WINDOW_SIZE = '640x512';
 const native = require(path.resolve(process.argv[2]));
 const root = path.resolve(process.argv[3]);
 native.initialize({

@@ -23,6 +23,7 @@ native.initialize({
   height: gameHeight,
   windowTitle: 'pmjs presentation test',
 });
+if (!process.env.PMJS_WINDOW_SIZE) native.runtime.setFullscreen(true);
 
 native.beginFrame();
 native.render.quad(0, 0, gameWidth, gameHeight, 1, 1, 1, 1);

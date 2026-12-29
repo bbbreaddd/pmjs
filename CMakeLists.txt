@@ -170,6 +170,9 @@ string(REPLACE "]" "}" PMJS_FALLBACK_GLYPHS "${PMJS_FALLBACK_GLYPHS}")
 configure_file(src/fallback_font.hpp.in generated/fallback_font.hpp @ONLY)
 
 add_library(pmjs_runtime STATIC ${PMJS_RUNTIME_SOURCES})
+if(PMJS_LINUX_ARM64_BUILD)
+  target_compile_definitions(pmjs_runtime PRIVATE PMJS_DEFAULT_FULLSCREEN)
+endif()
 target_include_directories(pmjs_runtime PUBLIC src PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_options(pmjs_runtime PRIVATE ${PMJS_BASE_COMPILE_OPTIONS})
 target_link_libraries(pmjs_runtime PUBLIC ${PMJS_PLATFORM_LIBS} PkgConfig::PNG PkgConfig::WEBP PkgConfig::ZLIB pmjs_lz4 pmjs_astcenc

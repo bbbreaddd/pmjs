@@ -365,8 +365,13 @@ Platform::Platform(int width, int height, std::string title) {
     displayWidth_ = width;
     displayHeight_ = height;
   }
-  std::pair<int, int> windowSize = {displayWidth_, displayHeight_};
   const char* sizeOverride = std::getenv("PMJS_WINDOW_SIZE");
+  bool windowed = sizeOverride && *sizeOverride;
+#ifndef PMJS_DEFAULT_FULLSCREEN
+  const char* driver = SDL_GetCurrentVideoDriver();
+  if (driver && (!SDL_strcmp(driver, "x11") || !SDL_strcmp(driver, "wayland"))) windowed = true;
+#endif
+  auto windowSize = windowed ? std::pair{width, height} : std::pair{displayWidth_, displayHeight_};
   if (sizeOverride && *sizeOverride) {
     int overrideWidth = 0, overrideHeight = 0;
     char extra = '\0';
@@ -409,7 +414,7 @@ Platform::Platform(int width, int height, std::string title) {
     window_ = SDL_CreateWindow(title.c_str(), SDL_WINDOWPOS_CENTERED,
                                SDL_WINDOWPOS_CENTERED, windowWidth_, windowHeight_,
                                SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN |
-                                 (sizeOverride && *sizeOverride ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP));
+                                 (windowed ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP));
     if (window_) {
       Log() << "[pmjs-platform] stage=create-context begin rgb="
             << rgb[0] << rgb[1] << rgb[2] << '\n';
@@ -516,8 +521,11 @@ void Platform::windowCommand(const std::string& command, int x, int y) {
   if (command == "move") SDL_SetWindowPosition(window_, x, y);
   else if (command == "resize") {
     if (x < 1 || y < 1 || x > 16384 || y > 16384) throw std::runtime_error("invalid window dimensions");
+    const auto previous = drawableSize();
     SDL_SetWindowSize(window_, x, y);
     SDL_GetWindowSize(window_, &windowWidth_, &windowHeight_);
+    // X11 EGL can keep the old back buffer until the next swap.
+    if (drawableSize() != previous) SDL_GL_SwapWindow(window_);
   } else if (command == "show") SDL_ShowWindow(window_);
   else if (command == "hide") SDL_HideWindow(window_);
   else if (command == "focus") SDL_RaiseWindow(window_);
