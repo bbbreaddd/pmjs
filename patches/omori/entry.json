@@ -15,6 +15,7 @@
     "tile-point-revisions.js",
     "static-tile-windows.js",
     "autorun-index.js",
+    "event-page-refresh.js",
     "event-mini-label.js",
     "map-prefetch.js",
     "battle-images.js",
