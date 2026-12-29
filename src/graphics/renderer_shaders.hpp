@@ -81,7 +81,11 @@ constexpr const char* vertexSource = R"(#version 300 es
   out vec2 vertexUv;
   out vec2 filterCoord;
   out vec4 vertexColor;
+#ifdef PMJS_SOLID_BLEND
+  flat out vec4 vertexUvClamp;
+#else
   out vec4 vertexUvClamp;
+#endif
   void main() {
     gl_Position = vec4(spriteWorldVertices ? (spriteProjection * vec3(position, 1.0)).xy : position, 0.0, 1.0);
     if (targetYDown && !spriteWorldVertices) gl_Position.y = -gl_Position.y;
@@ -1299,6 +1303,38 @@ constexpr const char* simpleFragmentSource = R"(#version 300 es
     }
     outputColor = sampleColor * vertexColor;
     outputColor.rgb *= pixiSpritePacking ? (texturePremultiplied ? 1.0 : sampleColor.a) : (texturePremultiplied ? vertexColor.a : outputColor.a);
+  }
+)";
+// Nearest full-frame bitmap blend, zero tone, unit blend alpha.
+// Preserve the direct shader's byte math before applying the packed color.
+constexpr const char* multiBlendFragmentSource = R"(#version 300 es
+  precision mediump float;
+  precision highp int;
+  uniform highp sampler2D image0, image1, image2, image3;
+  in highp vec2 vertexUv;
+  in highp vec4 vertexColor;
+  flat in highp vec4 vertexUvClamp;
+  out highp vec4 outputColor;
+  highp float readAlpha(highp sampler2D source) {
+    highp vec2 size = vec2(textureSize(source, 0));
+    highp vec2 position = vertexUv * size - vec2(0.5);
+    highp vec2 pixel = clamp(floor(position + vec2(0.5)), vec2(0.0), size - vec2(1.0));
+    return texelFetch(source, ivec2(pixel), 0).a;
+  }
+  void main() {
+    highp float slot = vertexUvClamp.x;
+    highp float a;
+    if (slot < 0.5) a = readAlpha(image0);
+    else if (slot < 1.5) a = readAlpha(image1);
+    else if (slot < 2.5) a = readAlpha(image2);
+    else a = readAlpha(image3);
+    vec3 rgb = vertexUvClamp.yzw;
+    highp ivec3 bytes = ivec3(floor(rgb * 255.0 + 0.5));
+    highp int alpha = int(floor(a * 255.0 + 0.5));
+    highp vec3 scaled = vec3((bytes * (alpha + 1)) / 256) / 255.0;
+    highp vec4 sampleColor = vec4(a > 0.0 ? scaled / a : vec3(0.0), a);
+    outputColor = sampleColor * vertexColor;
+    outputColor.rgb *= sampleColor.a;
   }
 )";
 constexpr const char* multiTextureSpriteFragmentSource = R"(#version 300 es

@@ -1070,10 +1070,24 @@ void Renderer::renderScene() {
     const auto sampleBounds = vertexBitmapFrame ? std::array<float, 4>{
       command.source[0], command.source[1], command.source[0] + command.source[2] - 1,
       command.source[1] + command.source[3] - 1} : std::array<float, 4>{u0, v0, u1, v1};
+    // The color shader fetches an alpha texel directly. Fractional or
+    // transformed quads can select a neighbor and must use ordinary sampling.
+    if (appliesSpriteColor && blendFrame && !program_) ensurePixiPrograms();
+    const bool batchBlend = multiBlend_.program && appliesSpriteColor && blendFrame &&
+        wholeSource && !derived && command.pixiSpritePacking && texturePremultiplied &&
+        command.blendColor[3] == 1.0F && command.textureRotation == 0 && command.nearest &&
+        command.blendMode == BlendMode::normal &&
+        sceneProjection_ == std::array<float, 6>{1, 0, 0, 1, 0, 0} &&
+        viewportMapping == std::array<float, 4>{1, 1, 0, 0} && splitUvs.find(&command) == splitUvs.end() &&
+        p0[0] == std::floor(p0[0]) && p0[1] == std::floor(p0[1]) &&
+        p1[0] == p0[0] + textureWidth && p1[1] == p0[1] &&
+        p2[0] == p1[0] && p2[1] == p0[1] + textureHeight &&
+        p3[0] == p0[0] && p3[1] == p2[1] &&
+        (preparingFilterDepth == 0 || (preparingFilterDepth == 1 && rootAlphaIsolation));
     const bool multiTextureSprite = command.primitive == RenderCommand::Primitive::sprite &&
         !command.repeat && !command.mipmap && !command.clampedTilingSampling &&
         !command.atlasTilingSampling && !command.maskImage && command.blur <= 0 &&
-        !appliesSpriteColor && !command.appliesColorMatrix &&
+        (!appliesSpriteColor || batchBlend) && !command.appliesColorMatrix &&
         !command.appliesMeshPostTintOverlay && !standaloneBitmapRegion &&
         !inlineMatrix && !paletteTable && !derivedImage && !block;
     if (diagnostics_ && command.primitive == RenderCommand::Primitive::sprite) {
@@ -1100,6 +1114,7 @@ void Renderer::renderScene() {
                                            command.clip;
     const bool multiTextureStateMatches = multiTextureSprite && !operations.empty() &&
         operations.back().multiTextureSprite &&
+        operations.back().appliesSpriteColor == appliesSpriteColor &&
         operations.back().blendMode == command.blendMode &&
         operations.back().pixiSpritePacking == command.pixiSpritePacking &&
         operations.back().spriteWorldVertices == worldVertices &&
@@ -1221,10 +1236,14 @@ void Renderer::renderScene() {
       }
       const auto vertexStart = vertices_.size() - 72U;
       for (std::size_t vertex = 0; vertex < 6; ++vertex) {
-        vertices_[vertexStart + vertex * 12U + 8U] = static_cast<float>(multiTextureSlot);
-        vertices_[vertexStart + vertex * 12U + 9U] = texturePremultiplied ? 1.0F : 0.0F;
-        vertices_[vertexStart + vertex * 12U + 10U] = 0;
-        vertices_[vertexStart + vertex * 12U + 11U] = 0;
+        auto* slot = &vertices_[vertexStart + vertex * 12U + 8U];
+        slot[0] = static_cast<float>(multiTextureSlot);
+        if (batchBlend) {
+          std::copy_n(command.blendColor.begin(), 3, slot + 1);
+        } else {
+          slot[1] = texturePremultiplied ? 1.0F : 0.0F;
+          slot[2] = slot[3] = 0;
+        }
       }
     }
     operation.lastTexture = texture;
@@ -2274,9 +2293,10 @@ void Renderer::renderScene() {
     if (diagnostics_ && clampedTiling) ++stats_.clampedTilingDrawCalls;
     const bool directSpriteColor = directEligible && !operation.paletteTable && operation.appliesSpriteColor;
     const bool simpleSprite = unfilteredSprite && !directSprite;
-    if (operation.multiTextureSprite && (operation.textureCount > 1 || operation.mixedPremultiplication)) {
+    if (operation.multiTextureSprite && (operation.textureCount > 1 || operation.mixedPremultiplication ||
+        (operation.appliesSpriteColor && operation.count > 6))) {
       ensurePixiPrograms();
-      const auto& program = multiTextureSprite_;
+      const auto& program = operation.appliesSpriteColor ? multiBlend_ : multiTextureSprite_;
       if (activeProgram != program.program) {
         glUseProgram(program.program);
         glBindVertexArray(vertexArray_);

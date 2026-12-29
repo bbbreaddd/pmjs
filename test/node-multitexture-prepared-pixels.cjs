@@ -28,8 +28,10 @@ function draw(sprites, separate = false, position = 0) {
     const tint = sprite.packed ? 0xb57189a7 : 0xa1c5ef;
     metadata.set([1,0xffffffff,sprite.image.handle,tint,sprite.blendMode || 0,flags,0], index * schema.metadataStride);
     const at = index * schema.valueStride;
-    values.set([1.37,0.13,-0.11,1.19,5 + index * 9 + position,8 + index * 3,0.71], at);
-    values.set([16 * (sprite.frame || 0),0,16,16,16,16], at + 9);
+    const matrix = sprite.aligned ? [1,0,0,1] : [1.37,0.13,-0.11,1.19];
+    const width = sprite.full ? 32 : 16;
+    values.set([...matrix,5 + index * 9 + position,8 + index * 3,0.71], at);
+    values.set([16 * (sprite.frame || 0),0,width,16,width,16], at + 9);
     if (clip) values.set(clip, at + 17);
     if (sprite.tone) values.set(sprite.tone, at + 33);
     if (sprite.blend) values.set(sprite.blend, at + 37);
@@ -40,8 +42,8 @@ function draw(sprites, separate = false, position = 0) {
   return {pixels:Buffer.from(native.canvas.captureSceneRawPremultiplied()),
     draws:native.render.stats().drawCalls - before.drawCalls};
 }
-function compare(sprites, draws, label) {
-  for (const position of [0.25, 1.73]) {
+function compare(sprites, draws, label, positions = [0.25, 1.73]) {
+  for (const position of positions) {
     const reference = draw(sprites, true, position), actual = draw(sprites, false, position);
     assert.equal(actual.draws, draws, label);
     assert.ok(actual.pixels.equals(reference.pixels), label + ': batched pixels preserve order and alpha');
@@ -60,6 +62,21 @@ async function main() {
       prepared.push(await native.images.loadAsync(name)); owners.push(prepared.at(-1));
       assert.equal(native.images.prepareGrayFrames(prepared.at(-1).handle,[[0,0,16,16]],-17),1);
     }
+    // Alternating full-screen clips force the single-sprite reference path.
+    const colored = straight.map((image,i) => ({
+      image, packed:true, premultiplied:true, nearest:true, aligned:true, full:true,
+      blend:[i / 4, 101 / 255, 1 - i / 4, 1]
+    }));
+    compare(colored, 2, 'four solid-color sprites batch before the fifth texture', [0]);
+    compare(colored.map(s => ({...s, image:straight[0]})), 1, 'one texture with different colors', [0]);
+    compare(colored, 5, 'fractional placement retains individual sampling', [0.25]);
+    compare([colored[0], {...colored[1],blend:[1,0,0,0.5]}, ...colored.slice(2)], 3,
+      'partial blend separates adjacent solid colors', [0]);
+    compare([colored[0], {...colored[1],full:false}, ...colored.slice(2)], 3,
+      'source crop separates adjacent solid colors', [0]);
+    compare([colored[0], {...colored[1],blend:null}, ...colored.slice(2)], 3,
+      'regular and solid-color sprites retain their draw order', [0]);
+
     const gray = prepared.slice(0,4).map(image => ({image,tone:[-17/255,-17/255,-17/255,1]}));
     compare(gray, 1, 'four private RG8 grayscale frames share one draw');
     compare(gray.map(sprite => ({...sprite,packed:true})),1,'packed vertex alpha survives batching');

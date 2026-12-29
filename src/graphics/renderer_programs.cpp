@@ -426,7 +426,7 @@ void Renderer::createPixiPrograms(const std::string& precision) {
   GLuint filter = 0;
   GLuint displacement = 0;
   GLuint simple = 0;
-  GLuint multiTextureSprite = 0;
+  GLuint multiTextureSprite = 0, multiBlend = 0;
   GLuint tile = 0, fourTile = 0;
   GLuint nearestTile = 0, nearestFourTile = 0;
   GLuint meshOverlay = 0;
@@ -442,6 +442,13 @@ void Renderer::createPixiPrograms(const std::string& precision) {
     simple = linkPixiProgram(vertexSource, simpleFragmentSource);
     multiTextureSprite = linkPixiProgram(vertexSource,
       multiTextureSpriteFragmentSource);
+    try {
+      std::string vertex(vertexSource);
+      vertex.insert(vertex.find('\n') + 1, "#define PMJS_SOLID_BLEND\n");
+      multiBlend = linkPixiProgram(vertex.c_str(), multiBlendFragmentSource);
+    } catch (const std::exception& error) {
+      Log(LogLevel::Warning) << "[pmjs-renderer] solid blend batching unavailable: " << error.what();
+    }
     tile = linkPixiProgram(tileVertexSource, tileFragmentSource);
     if (fourTileTextures_) {
       std::string vertex(tileVertexSource), fragment(tileFragmentSource);
@@ -478,6 +485,7 @@ void Renderer::createPixiPrograms(const std::string& precision) {
     if (displacement) glDeleteProgram(displacement);
     if (simple) glDeleteProgram(simple);
     if (multiTextureSprite) glDeleteProgram(multiTextureSprite);
+    if (multiBlend) glDeleteProgram(multiBlend);
     if (tile) glDeleteProgram(tile);
     if (fourTile) glDeleteProgram(fourTile);
     if (nearestTile) glDeleteProgram(nearestTile);
@@ -490,6 +498,7 @@ void Renderer::createPixiPrograms(const std::string& precision) {
   if (displacement_.program) glDeleteProgram(displacement_.program);
   if (simpleProgram_) glDeleteProgram(simpleProgram_);
   if (multiTextureSprite_.program) glDeleteProgram(multiTextureSprite_.program);
+  if (multiBlend_.program) glDeleteProgram(multiBlend_.program);
   if (tileProgram_) glDeleteProgram(tileProgram_);
   if (fourTileProgram_) glDeleteProgram(fourTileProgram_);
   if (nearestTileProgram_) glDeleteProgram(nearestTileProgram_);
@@ -513,17 +522,22 @@ void Renderer::createPixiPrograms(const std::string& precision) {
     displacement_.displacementImage = displacement_.bounds = displacement_.scale = -1;
   }
   simpleProgram_ = simple;
-  multiTextureSprite_.program = multiTextureSprite;
-  multiTextureSprite_.projection = glGetUniformLocation(multiTextureSprite, "spriteProjection");
-  multiTextureSprite_.targetYDown = glGetUniformLocation(multiTextureSprite, "targetYDown");
-  multiTextureSprite_.vertices = glGetUniformLocation(multiTextureSprite, "spriteWorldVertices");
-  multiTextureSprite_.packing = glGetUniformLocation(multiTextureSprite, "pixiSpritePacking");
-  glUseProgram(multiTextureSprite);
-  for (std::size_t slot = 0; slot < multiTextureSprite_.images.size(); ++slot) {
-    const std::string name = "image" + std::to_string(slot);
-    multiTextureSprite_.images[slot] = glGetUniformLocation(multiTextureSprite, name.c_str());
-    glUniform1i(multiTextureSprite_.images[slot], static_cast<GLint>(slot));
-  }
+  const auto configureBatch = [](MultiTextureSpriteProgram& batch, GLuint program) {
+    batch.program = program;
+    if (!program) return;
+    batch.projection = glGetUniformLocation(program, "spriteProjection");
+    batch.targetYDown = glGetUniformLocation(program, "targetYDown");
+    batch.vertices = glGetUniformLocation(program, "spriteWorldVertices");
+    batch.packing = glGetUniformLocation(program, "pixiSpritePacking");
+    glUseProgram(program);
+    for (std::size_t slot = 0; slot < batch.images.size(); ++slot) {
+      const std::string name = "image" + std::to_string(slot);
+      batch.images[slot] = glGetUniformLocation(program, name.c_str());
+      glUniform1i(batch.images[slot], static_cast<GLint>(slot));
+    }
+  };
+  configureBatch(multiTextureSprite_, multiTextureSprite);
+  configureBatch(multiBlend_, multiBlend);
   filterTargetYDownUniform_ = glGetUniformLocation(program_, "targetYDown");
   filterImageYDownUniform_ = glGetUniformLocation(program_, "imageYDown");
   simpleTargetYDownUniform_ = glGetUniformLocation(simpleProgram_, "targetYDown");
@@ -838,6 +852,7 @@ void Renderer::releaseResources(bool constructorFailure) {
   if (displacement_.program) glDeleteProgram(displacement_.program);
   if (simpleProgram_) glDeleteProgram(simpleProgram_);
   if (multiTextureSprite_.program) glDeleteProgram(multiTextureSprite_.program);
+  if (multiBlend_.program) glDeleteProgram(multiBlend_.program);
   if (generatedTextureProgram_) glDeleteProgram(generatedTextureProgram_);
   if (presentationProgram_) glDeleteProgram(presentationProgram_);
   if (spriteEffect_.program) glDeleteProgram(spriteEffect_.program);

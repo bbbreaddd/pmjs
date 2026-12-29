@@ -580,7 +580,7 @@ class Renderer {
     int packing = -1;
     std::array<int, 4> images{-1, -1, -1, -1};
   };
-  MultiTextureSpriteProgram multiTextureSprite_;
+  MultiTextureSpriteProgram multiTextureSprite_, multiBlend_;
   int simplePaletteUniform_ = -1;
   int simpleDerivedImageUniform_ = -1;
   int simpleDerivedNearestUniform_ = -1;
