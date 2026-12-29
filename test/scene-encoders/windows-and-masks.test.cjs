@@ -65,6 +65,52 @@ test('WindowLayer invokes effective masks and composites before non-window child
   assert.equal(packet.values[5 * 41 + 7], 32);
 });
 
+test('offscreen windows retain their clear and resume drawing when a child enters view', () => {
+  const { sandbox, sprite, submitted } = preparedHarness();
+  const stage = new sandbox.PIXI.Container();
+  const layer = stage.addChild(new sandbox.WindowLayer());
+  layer.filterArea = { x: 0, y: 0, width: 640, height: 480 };
+  layer._maskWindow = function(win) {
+    this._windowRect = { x: 0, y: win.y, width: 120, height: 40 };
+  };
+  const win = layer.addChild(new sandbox.Window());
+  Object.assign(win, { _isWindow: true, _openness: 255, y: 480 });
+  const filter = new sandbox.PIXI.filters.BlurFilter(2, 1);
+  filter.enabled = false;
+  win.filters = [filter];
+  const cursor = win.addChild(sprite());
+  cursor.pluginName = 'sprite';
+  sandbox.PIXI.Sprite.prototype.calculateVertices = function() {
+    const y = this.worldTransform.ty;
+    this.vertexData = [0, y, 32, y, 32, y + 32, 0, y + 32];
+  };
+  const options = { worldState: 'pixi', canCullWindow: child => child === win };
+  sandbox.PMJS.pixi4.setStageRenderOptions(stage, options);
+  function render(screen = true) {
+    sandbox.renderNativeStage(stage, undefined, 1, false, false, null, {
+      ...options, screen, renderer: { screen: { height: 480 }, bindTexture() {} }
+    });
+    const kinds = submitted.at(-1).metadata.filter((_, i) => i % 7 === 0);
+    assert.ok(kinds.includes(10));
+    return kinds.includes(1);
+  }
+  assert.equal(render(), false);
+  assert.equal(cursor.vertexData[1], 480);
+  cursor.y = -1;
+  assert.equal(render(), true);
+  cursor.y = 0;
+  assert.equal(render(false), true);
+  assert.equal(render(), false);
+  filter.enabled = true;
+  assert.equal(render(), true);
+  filter.enabled = false;
+  cursor._renderWebGL = function() {};
+  assert.throws(() => render(), /unsupported native capability: render\.render-method/);
+  delete cursor._renderWebGL;
+  sandbox.PMJS.pixi4.setStageRenderOptions(stage, null);
+  assert.equal(render(), true);
+});
+
 test('WindowLayer rejects filter depth overflow before submitting partial drawing', () => {
   const harness = makeHarness(), { sandbox, sprite } = harness;
   const layer = new sandbox.WindowLayer();

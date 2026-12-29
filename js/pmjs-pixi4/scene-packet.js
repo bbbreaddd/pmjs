@@ -595,6 +595,40 @@ function writeNativeSnapshotRows(sprite, parentIndex, start, end) {
   nativeSceneValues[offset + 12] = nativeSceneValues[offset + 14] = height;
 }
 
+// A window may have a portrait or cursor above its frame. Only skip a
+// prepared subtree when every drawable leaf is below the screen too.
+function nativeWindowBelowScreen(node, bottom) {
+  if (nativeIsRectTileLayer(node)) return false;
+  if (nativeSceneNodeRejected(node, null)) return true;
+  if (node._cacheAsBitmap || node.mask || node.shader || node._pmjsType ||
+      PMJS.pixi4.scenePreparation.forNode(node) ||
+      pmjsPixiRenderPreflight.unsupportedMethod(node)) return false;
+  var filters = node._filters;
+  if (filters) {
+    for (var f = 0; f < filters.length; f++) {
+      if (filters[f] && filters[f].enabled !== false) return false;
+    }
+  }
+  if (node instanceof PIXI.Sprite) {
+    if (node.pluginName !== 'sprite' || nativeScenePictureBlend(node) >= 0 ||
+        PMJS.pixi4.bitmapPresentation?.has(node)) return false;
+    var texture = node.texture, frame = texture && texture._frame;
+    if (!frame || !texture.baseTexture) return false;
+    if (frame.width > 0 && frame.height > 0 && texture.baseTexture.source) {
+      if (node.children.length || node.calculateVertices !== PIXI.Sprite.prototype.calculateVertices ||
+          typeof node.calculateVertices !== 'function') return false;
+      node.calculateVertices();
+      var v = node.vertexData;
+      if (!v || v.length !== 8 ||
+          !(v[1] >= bottom && v[3] >= bottom && v[5] >= bottom && v[7] >= bottom)) return false;
+    }
+  } else if (node.pluginName || !(node instanceof Window) && node.constructor !== PIXI.Container) return false;
+  for (var i = 0; i < node.children.length; i++) {
+    if (!nativeWindowBelowScreen(node.children[i], bottom)) return false;
+  }
+  return true;
+}
+
 function writeNativeSpriteFields(node, nodeIndex, tint, texture, frame,
     particleContext, sampledBaseTexture, forcedAlpha, spriteMode) {
   var flagsOffset = nodeIndex * nativeSceneMetadataStride + 5;
@@ -1043,6 +1077,11 @@ function writeNativeSceneNode(node, parentIndex, forcedClip, forcedMask,
     return;
   }
   if (typeof WindowLayer === 'function' && node instanceof WindowLayer) {
+    var policy = nativeSceneScreen && windowLayer && nativeSceneFilterResolution === 1 &&
+      nativeSceneFilterDepth === 1 && filterGroups.length === 1 && filterGroups[0].kind === 20 &&
+      PMJS.pixi4.scenePreparation.prepare === nativePlainSpritePreparation &&
+      PMJS.pixi4.getStageRenderOptions(node.parent);
+    var bottom = policy && policy.canCullWindow && nativeSceneRenderer?.screen?.height;
     for (var windowIndex = 0; windowIndex < node.children.length; windowIndex++) {
       var windowChild = node.children[windowIndex];
       if (windowChild && windowChild._isWindow && windowChild.visible &&
@@ -1070,6 +1109,8 @@ function writeNativeSceneNode(node, parentIndex, forcedClip, forcedMask,
             nativeSceneValues[clearOffset + 33] = (clearRenderer && clearRenderer.resolution || 1) / clearScale;
           }
         }
+        if (bottom && windowChild.worldTransform.ty >= bottom && policy.canCullWindow(windowChild) &&
+            nativeWindowBelowScreen(windowChild, bottom)) continue;
         writeNativeSceneNode(windowChild, nodeIndex);
       }
     }
