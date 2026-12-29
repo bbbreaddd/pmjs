@@ -161,6 +161,21 @@ test('preserves corrupt input and rebuilds a valid file', () => {
   assert.ok(JSON.parse(h.files.get('achievements.json')).achievements.RECOVERED);
 });
 
+test('OMORI counts the full catalog before unlocking the completion achievement', () => {
+  const previous = harness();
+  previous.store.initialize();
+  previous.store.setUnlocked('WELCOME_HOME', true);
+  const config = require('../patches/omori/config.json');
+  const { store } = harness(Object.fromEntries(previous.files), config.achievements?.catalog);
+  store.initialize();
+  const names = Array.from(store.names());
+  assert.equal(names.length, 84);
+  assert.ok(names.includes('IT_IS_ALL_A_DREAM'));
+  assert.equal(store.isUnlocked('IT_IS_ALL_A_DREAM'), false);
+  assert.ok(names.includes('ONE_FOR_THE_ROAD'));
+  assert.equal(store.isUnlocked('WELCOME_HOME'), true);
+});
+
 test('Greenworks and steamworks.js adapters share the portable store', () => {
   const h = harness({}, [{ id: 'ONE' }, { id: 'TWO' }]);
   const modules = {};
