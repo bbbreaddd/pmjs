@@ -215,6 +215,17 @@ test('keyboard and pointer input are released on capture and held controls stay 
   assert.deepEqual(filter({ keysDown: [65], keysPressed: [65], keyEvents: [key], gamepads: [] }, false).keyEvents, [key]);
 });
 
+test('a fresh key press after a suppressed release survives the same input snapshot', () => {
+  const filter = createInputFilter();
+  const key = { keyCode: 65, down: true };
+  filter({ keysDown: [65], keyEvents: [key] }, true);
+  const fresh = filter({ keysDown: [65], keysPressed: [65],
+    keyEvents: [{ ...key, down: false }, key] }, false);
+  assert.deepEqual(fresh.keyEvents, [key]);
+  assert.deepEqual(fresh.keysPressed, [65]);
+  assert.deepEqual(fresh.keysDown, [65]);
+});
+
 test('Home is reserved and controller controls held at dismissal release independently', () => {
   const filter = createInputFilter();
   const pad = (index, instance, buttonsDown, buttonsPressed, axes) => ({
@@ -224,18 +235,27 @@ test('Home is reserved and controller controls held at dismissal release indepen
   assert.deepEqual(home.gamepads[0].buttonsDown, []);
   assert.deepEqual(home.gamepads[0].buttonsPressed, []);
   filter({ gamepads: [pad(0, 10, [0, 14], [0], [0.8, 0]), pad(1, 20, [1], [], [0, 0])] }, true);
-  const after = filter({ gamepads: [pad(0, 10, [0, 14, 13], [0, 13], [0.8, 0.5]),
+  const after = filter({ gamepads: [pad(0, 10, [0, 14, 13], [13], [0.8, 0.5]),
     pad(1, 20, [1, 15], [15], [0, 0])] }, false);
   assert.deepEqual(after.gamepads[0].buttonsDown, [13]);
   assert.deepEqual(after.gamepads[0].buttonsPressed, [13]);
   assert.deepEqual(after.gamepads[0].axes, [0, 0.5]);
   assert.deepEqual(after.gamepads[1].buttonsDown, [15]);
-  const released = filter({ gamepads: [pad(0, 10, [13], [0], [0, 0.5]), pad(1, 20, [], [], [0, 0])] }, false);
+  const released = filter({ gamepads: [pad(0, 10, [13], [], [0, 0.5]), pad(1, 20, [], [], [0, 0])] }, false);
   assert.deepEqual(released.gamepads[0].buttonsPressed, []);
   const fresh = filter({ gamepads: [pad(0, 10, [0, 13], [0], [0.7, 0.5])] }, false);
   assert.deepEqual(fresh.gamepads[0].buttonsDown, [0, 13]);
   assert.deepEqual(fresh.gamepads[0].buttonsPressed, [0]);
   assert.deepEqual(fresh.gamepads[0].axes, [0.7, 0.5]);
+});
+
+test('a new controller press following dismissal survives without an intervening neutral poll', () => {
+  const filter = createInputFilter();
+  filter(input([0, 14], [0]), true);
+  const [pad] = filter(input([0, 14], [0]), false).gamepads;
+  assert.deepEqual(pad.buttonsDown, [0]);
+  assert.deepEqual(pad.buttonsPressed, [0]);
+  assert.deepEqual(filter(input([0, 14]), false).gamepads[0].buttonsDown, [0]);
 });
 
 test('Home then A opens settings without forwarding either shortcut button', () => {

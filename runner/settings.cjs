@@ -188,6 +188,8 @@ function createInputFilter() {
       const key = `${pad.index}:${pad.instance}`;
       connected.add(key);
       const blocked = suppressedPads.get(key);
+      // Captured presses were consumed. A new press implies an intervening release.
+      if (blocked) for (const button of pad.buttonsPressed || []) blocked.buttons.delete(button);
       const buttonsDown = (pad.buttonsDown || []).filter(button => button !== 16 && !blocked?.buttons.has(button));
       const buttonsPressed = (pad.buttonsPressed || []).filter(button => button !== 16 && !blocked?.buttons.has(button));
       const axes = (pad.axes || []).map((value, index) => blocked?.axes.has(index) ? 0 : value);
@@ -199,7 +201,11 @@ function createInputFilter() {
       return { ...pad, buttonsDown, buttonsPressed, axes };
     });
     for (const key of suppressedPads.keys()) if (!connected.has(key)) suppressedPads.delete(key);
-    const keyEvents = (input.keyEvents || []).filter(event => !suppressedKeys.has(event.keyCode));
+    const keyEvents = (input.keyEvents || []).filter(event => {
+      if (!suppressedKeys.has(event.keyCode)) return true;
+      if (!event.down && event.text === undefined) suppressedKeys.delete(event.keyCode);
+      return false;
+    });
     const keysDown = down.filter(key => !suppressedKeys.has(key));
     const keysPressed = (input.keysPressed || []).filter(key => !suppressedKeys.has(key));
     for (const key of suppressedKeys) if (!down.includes(key)) suppressedKeys.delete(key);
