@@ -497,6 +497,12 @@
       "license": "MIT",
       "notice": "LICENSE"
     },
+    "js/pmjs-plugins/yanfly/passive-auras.js": {
+      "origin": "compatibility",
+      "source": "PMJS",
+      "license": "MIT",
+      "notice": "LICENSE"
+    },
     "js/pmjs-plugins/olivia/animated-pictures.js": {
       "origin": "compatibility",
       "source": "PMJS",
