@@ -233,7 +233,7 @@ void completeVideoLoad(napi_env env, napi_status status, void* opaque) {
     value->videos.emplace(videoHandle, std::move(video));
     videoStored = true;
     audioHandle = load->audio
-      ? value->core.media().installAudioDecoder(std::move(load->audio)) : 0;
+      ? value->core.media().installVideoAudio(std::move(load->audio)) : 0;
 
     napi_value result;
     napi_create_object(env, &result);

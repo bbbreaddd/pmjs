@@ -400,9 +400,11 @@ std::uint32_t MediaService::loadAudio(const std::string& path, std::string* erro
   return impl_->loadDecoder(std::move(decoder), key, options.intent, error,
     impl_->diagnostics ? std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - opened).count() : 0);
 }
-std::uint32_t MediaService::installAudioDecoder(std::unique_ptr<AudioDecoderSession> decoder) {
+std::uint32_t MediaService::installVideoAudio(std::unique_ptr<AudioDecoderSession> decoder) {
   if (!decoder) return 0;
-  return impl_->installVoice(std::make_shared<Impl::Voice>(std::move(decoder)));
+  auto voice = std::make_shared<Impl::Voice>(std::move(decoder));
+  voice->mix.isVideoTrack = true;
+  return impl_->installVoice(std::move(voice));
 }
 std::uint32_t MediaService::loadAudioBytes(std::vector<std::uint8_t> bytes,
     std::string* error, const AudioLoadOptions& options) {

@@ -46,7 +46,7 @@ class MediaService {
 
   std::uint32_t loadAudio(const std::string& path, std::string* error = nullptr,
                           const AudioLoadOptions& options = {});
-  std::uint32_t installAudioDecoder(
+  std::uint32_t installVideoAudio(
       std::unique_ptr<AudioDecoderSession> decoder);
   std::uint32_t loadAudioBytes(std::vector<std::uint8_t> bytes,
                                std::string* error = nullptr,

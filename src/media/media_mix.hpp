@@ -31,7 +31,7 @@ struct VoiceMixState {
   double gain = 1, targetGain = 1, gainStep = 0;
   bool absoluteGainEnvelope = false;
   bool stopAfterFade = false, playing = false, loop = false, eof = false;
-  bool suspended = false;
+  bool suspended = false, isVideoTrack = false;
   std::uint64_t loopStart = 0, loopEnd = 0;
   double duration = 0;
 };
@@ -59,6 +59,7 @@ inline std::array<float, 4> equalPowerPanMatrix(int channels, float position) {
 inline void mixVoiceInto(VoiceMixState& voice, float* output, int frames,
                          float master, std::uint64_t contextFrame = 0) {
   if (!voice.playing || voice.suspended) return;
+  if (voice.isVideoTrack) master = 1.0F;
   const auto* gains = voice.automation ? &voice.automation->renderBlock(contextFrame, frames) : nullptr;
   const auto advanceGain = [&voice]() {
     if (voice.gainStep != 0) {

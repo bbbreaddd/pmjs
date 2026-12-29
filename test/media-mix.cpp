@@ -48,6 +48,14 @@ void testVolumeAndMaster() {
   pmjs::mixVoiceInto(master, masterOut.data(), 1, 0.65F);
   CHECK(near(masterOut[0], 0.325F) && near(masterOut[1], 0.325F),
         "master volume scales mixed samples");
+
+  auto movie = constantVoice(8, 0.5F, -0.5F);
+  movie.isVideoTrack = true;
+  movie.volume = 0.5F;
+  float movieOut[2]{};
+  pmjs::mixVoiceInto(movie, movieOut, 1, 0.5F);
+  CHECK(near(movieOut[0], 0.25F) && near(movieOut[1], -0.25F),
+        "movie volume is independent of the Web Audio master gain");
 }
 
 void testStereoBalance() {
