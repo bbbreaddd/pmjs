@@ -5,6 +5,7 @@ if (!nativeSceneFlags) {
 var nativeSceneEmission = null;
 var nativeSceneEncodingDepth = 0;
 var nativeSceneScreen = false;
+var nativeStockSpriteVertices = PIXI.Sprite.prototype.calculateVertices;
 
 function writeNativeSceneRectTileLayer(node, parentIndex) {
   writeNativeSceneTilePart(node, parentIndex);
@@ -82,12 +83,12 @@ function nativeMultiplyTint(left, right) {
     Math.round((left & 255) * (right & 255) / 255);
 }
 
-function nativeSceneNodeRejected(node, particleContext) {
+function nativeSceneNodeRejected(node, particleContext, useWorldAlpha = nativeSceneUsePixiWorldState) {
   if (!node) return true;
 
   if (particleContext) return false;
   return (!node.visible || !node.renderable) ||
-    node.alpha <= 0 ||
+    (useWorldAlpha && node.worldAlpha !== undefined ? node.worldAlpha : node.alpha) <= 0 ||
     typeof node._openness === 'number' && node._openness <= 0;
 }
 
@@ -198,6 +199,8 @@ function nativeSpriteVertices(node, nodeIndex, presentation) {
       world.a * left + world.c * bottom + world.tx, world.b * left + world.d * bottom + world.ty]);
   } else {
     node.calculateVertices();
+    // A hook that attached children needs the same transform as any other parent.
+    if (node.children && node.children.length) return;
     vertices = node.vertexData;
   }
   if (!vertices || vertices.length !== 8) return;
@@ -266,7 +269,9 @@ function nativePreparedWorldRecord(node, nodeIndex, forcedAlpha) {
 var nativeSceneEmptySpriteBinding = {};
 
 function nativePlainSpriteBinding(node) {
-  if (PMJS.pixi4.scenePreparation.prepare !== nativePlainSpritePreparation ||
+  // A custom vertex hook can change later siblings before their render turn.
+  if ((nativeSceneUsePixiWorldState && node.calculateVertices !== nativeStockSpriteVertices) ||
+      PMJS.pixi4.scenePreparation.prepare !== nativePlainSpritePreparation ||
       nativeSceneNodeRejected(node, null) || node.children && node.children.length ||
       node._cacheAsBitmap || PMJS.pixi4.bitmapPresentation && PMJS.pixi4.bitmapPresentation.has(node) ||
       node.shader || node.mask ||
@@ -421,7 +426,7 @@ PMJS.pixi4.prepareFlooredSprites = function(node, firstIndex, method) {
   }
   var valid = true, index = 0, offset = 0;
   var presentation = PMJS.pixi4.bitmapPresentation, floor = Math.floor;
-  var proto = policy.spritePrototype, calculate = PIXI.Sprite.prototype.calculateVertices;
+  var proto = policy.spritePrototype, calculate = nativeStockSpriteVertices;
   for (var i = firstIndex, n = children.length; i < n; i++) {
     var sprite = children[i];
     if (!sprite.visible) continue;
@@ -615,6 +620,7 @@ function writeNativeSceneNode(node, parentIndex, forcedClip, forcedMask,
         cachedLocal, parentIndex === 0xffffffff &&
           nativeSceneRootUsesWorldTransform ? node.worldAlpha : node.alpha,
         null, 0, null);
+      nativePreparedWorldRecord(node, cacheParent);
       if (gap) {
         nativeSceneRenderer.bindTexture(cachedSprite.texture.baseTexture);
         writeNativeSnapshotRows(cachedSprite, cacheParent, 0, gap.start);
@@ -1105,20 +1111,20 @@ function prepareNativeDeclaredBitmapCaches(stage, renderer, policy, state) {
   return true;
 }
 
-function prepareNativeBitmapCaches(node, renderer, root, policy) {
+function prepareNativeBitmapCaches(node, renderer, root, policy, skipUpdateTransform = false) {
   if (!root && node) {
     var state = nativeStageRenderState(node);
     state.bitmapCacheMode = 'full';
     state.bitmapCacheAdmission = policy === false ? 'offscreen' : 'unconfigured';
-    if (policy && prepareNativeDeclaredBitmapCaches(node, renderer, policy, state)) return;
+    if (!skipUpdateTransform && policy && prepareNativeDeclaredBitmapCaches(node, renderer, policy, state)) return;
   }
-  if (!node || nativeSceneNodeRejected(node, null)) return;
+  if (!node || nativeSceneNodeRejected(node, null, skipUpdateTransform)) return;
   root = root || node;
   if (node._cacheAsBitmap && node._cacheData && node._cacheData.sprite) return;
   var children = node.children;
   if (children) {
     for (var index = 0; index < children.length; index++) {
-      prepareNativeBitmapCaches(children[index], renderer, root);
+      prepareNativeBitmapCaches(children[index], renderer, root, null, skipUpdateTransform);
     }
   }
   prepareNativeBitmapCache(node, renderer, root);

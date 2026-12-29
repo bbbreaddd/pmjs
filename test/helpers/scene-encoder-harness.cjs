@@ -248,8 +248,9 @@ function packetNode(packet, index) {
   };
 }
 
-function preparedHarness() {
+function preparedHarness(calculateVertices) {
   const harness = makeHarness({ beforeWriter(sandbox) {
+    if (calculateVertices) sandbox.PIXI.Sprite.prototype.calculateVertices = calculateVertices;
     const prototype = sandbox.PIXI.Container.prototype;
     Object.defineProperty(prototype, 'worldTransform', {
       get() { return this.transform.worldTransform; }

@@ -342,7 +342,7 @@ function createNativePixiRenderer(width, height, options) {
           try {
             var stageOptions = PMJS.pixi4.getStageRenderOptions(stage);
             prepareNativeBitmapCaches(stage, this, null,
-              renderTexture ? false : stageOptions && stageOptions.bitmapCacheProducers);
+              renderTexture ? false : stageOptions && stageOptions.bitmapCacheProducers, skipUpdateTransform);
           } finally {
             this._pmjsPreparingBitmapCache = false;
           }
@@ -571,7 +571,7 @@ function createNativePixiRenderer(width, height, options) {
       var renderTexture = PIXI.RenderTexture.create(region.width | 0,
         region.height | 0, scaleMode, resolution);
       this.render(displayObject, renderTexture, false,
-        { a: 1, b: 0, c: 0, d: 1, tx: -region.x, ty: -region.y });
+        { a: 1, b: 0, c: 0, d: 1, tx: -region.x, ty: -region.y }, !!displayObject.parent);
       return renderTexture;
     },
     generateTextureGpu: function(displayObject, scaleMode, resolution, region, options) {

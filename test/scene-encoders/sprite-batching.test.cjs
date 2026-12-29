@@ -354,14 +354,13 @@ test('short plain sprite runs before a container keep ordinary packets without r
 });
 
 test('uniform sprite layers preserve each transformed quad and abandon changed members', () => {
-  const {sandbox: c, submitted, makeTexture} = preparedHarness();
+  const {sandbox: c, submitted, makeTexture} = preparedHarness(function() {
+    const {tx, ty} = this.worldTransform;
+    this.vertexData = new Float32Array([tx, ty, tx+2, ty+1, tx-4, ty+100, tx-6, ty+99]);
+  });
   class Layer extends c.PIXI.Container {}
   const root = new Layer(), texture = makeTexture(2, 100);
   const proto = c.PIXI.Sprite.prototype;
-  proto.calculateVertices = function() {
-    const {tx, ty} = this.worldTransform;
-    this.vertexData = new Float32Array([tx, ty, tx+2, ty+1, tx-4, ty+100, tx-6, ty+99]);
-  };
   root.addChild(new c.ScreenSprite());
   for (let i = 0; i < 9; i++) {
     const child = root.addChild(new c.PIXI.Sprite({...texture}));
@@ -403,7 +402,10 @@ test('uniform sprite layers preserve each transformed quad and abandon changed m
 });
 
 test('prepared uniform sprites preserve rounded transforms, alpha and geometry across changes', () => {
-  const {sandbox: c, submitted, makeTexture} = preparedHarness();
+  const {sandbox: c, submitted, makeTexture} = preparedHarness(function() {
+    const {tx, ty} = this.worldTransform;
+    this.vertexData = new Float32Array([tx, ty, tx+2, ty, tx+2, ty+100, tx, ty+100]);
+  });
   const {Container, Sprite} = c.PIXI;
   const layer = {spritePrototype: Sprite.prototype, frames: 0, sprites: 0, prepared: 0};
   const pixi = c.PMJS.pixi4;
@@ -411,10 +413,6 @@ test('prepared uniform sprites preserve rounded transforms, alpha and geometry a
     Container.prototype.updateTransform.call(this);
     this.worldTransform.tx = Math.floor(this.worldTransform.tx);
     this.worldTransform.ty = Math.floor(this.worldTransform.ty);
-  };
-  Sprite.prototype.calculateVertices = function() {
-    const {tx, ty} = this.worldTransform;
-    this.vertexData = new Float32Array([tx, ty, tx+2, ty, tx+2, ty+100, tx, ty+100]);
   };
   class Layer extends Container {
     updateTransform() {

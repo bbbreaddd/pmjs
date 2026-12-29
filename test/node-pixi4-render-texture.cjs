@@ -61,10 +61,44 @@ try {
   const view=new c.PIXI.RenderTexture(target.baseTexture,new c.PIXI.Rectangle(1,1,2,1));
   assert.deepEqual(Array.from(renderer.extract.pixels(view)),[0,0,255,255,0,0,255,255]);view.destroy(false);
   renderer.render(block(0x0000ff),target,true);
-  function frame(stage) {
-    native.beginFrame();renderer.render(stage);native.renderScene();
+  function frame(stage,skipUpdateTransform=false) {
+    native.beginFrame();renderer.render(stage,null,true,null,skipUpdateTransform);native.renderScene();
     return Buffer.from(native.canvas.captureSceneRawPremultiplied());
   }
+  const liveStage=new c.PIXI.Container();
+  const first=liveStage.addChild(new c.PIXI.Sprite(c.PIXI.Texture.WHITE));
+  first.x=20;
+  const generated=renderer.generateTexture(first);
+  assert.equal(first.worldTransform.tx,0,'an attached capture retains the prepared transform');
+  assert.deepEqual(Array.from(renderer.extract.pixels(generated).slice(0,4)),[255,255,255,255]);
+  generated.destroy(true);
+  first.x=0;
+  first.anchor.x=-1;
+  const calculate=first.calculateVertices;
+  first.calculateVertices=function() {
+    calculate.call(this);
+    if (!this.children.length) this.addChild(new c.PIXI.Sprite(c.PIXI.Texture.WHITE));
+  };
+  const attached=frame(liveStage);
+  assert.equal(first.children.length,1);
+  assert.deepEqual(attached,frame(liveStage),'a newly attached child uses the ordinary parent transform');
+  first.removeChildren();
+  first.anchor.x=0;
+  const next=liveStage.addChild(new c.PIXI.Sprite(c.PIXI.Texture.WHITE));
+  next.x=12;
+  for (let i=0;i<2;i++) liveStage.addChild(new c.PIXI.Sprite(c.PIXI.Texture.WHITE));
+  first.calculateVertices=function() { calculate.call(this);next.visible=false; };
+  const hidden=frame(liveStage);
+  delete first.calculateVertices;
+  assert.deepEqual(frame(liveStage),hidden,'vertex hooks run before selecting subsequent siblings');
+  renderer.render(liveStage,target,true);
+  first.alpha=0;
+  liveStage.children[2].visible=liveStage.children[3].visible=false;
+  renderer.render(liveStage,target,true,null,true);
+  assert.deepEqual(pixel(canvas,0,0),[255,255,255,255],'skipped transforms preserve world alpha');
+  renderer.render(liveStage,target,true);
+  assert.deepEqual(pixel(canvas,0,0),[0,0,0,0],'next transform update applies local alpha');
+  renderer.render(block(0x0000ff),target,true);
   const stage=new c.PIXI.Container(), cached=stage.addChild(new c.PIXI.Container());
   cached.x=4;cached.y=3;
   const drawing=cached.addChild(block(0xff0000,0.5));
@@ -74,6 +108,9 @@ try {
   assert.notDeepEqual(shifted,live);
   cached.y--;
   cached.cacheAsBitmap=true;assert.deepEqual(frame(stage),live,'cache pixels match live rendering');
+  cached.alpha=0;
+  assert.deepEqual(frame(stage,true),live,'cached children keep prepared opacity when transforms are skipped');
+  cached.alpha=1;
   cached.y++;
   assert.deepEqual(frame(stage),shifted,'cached vertices follow a one-pixel translation');
   cached.y--;
