@@ -421,9 +421,18 @@ void testContextAutomation() {
   CHECK(near(property.renderBlock(11904, 12097).back(), 0.5, 1e-6),
         "property assignment does not insert an event into the active ramp");
   const auto last = property.value();
+  property.schedule(Kind::set, 0.4, 2, 24001.0 / 48000);
   property.cancel(1);
   CHECK(near(property.renderBlock(24001, 128).back(), last, 1e-6),
-        "cancelling an active endpoint retains the processed intrinsic value");
+        "cancelling an active endpoint and a later event retains the processed intrinsic value");
+  pmjs::GainAutomation shortRamp;
+  shortRamp.schedule(Kind::set, 0, 900.0 / 48000, 0);
+  shortRamp.schedule(Kind::linear, 1, 1100.0 / 48000, 0);
+  const double midway = shortRamp.renderBlock(0, 1024).back();
+  shortRamp.cancel(1100.0 / 48000);
+  CHECK(near(midway, 0.615, 1e-6) &&
+        near(shortRamp.renderBlock(1024, 128).front(), midway, 1e-6),
+        "cancelling a short ramp does not replay its recent anchor");
   pmjs::GainAutomation future;
   future.schedule(Kind::set, 0.5, 2, 0);
   future.schedule(Kind::linear, 0, 1, 0.5);

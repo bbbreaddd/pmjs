@@ -41,25 +41,32 @@ class GainAutomation {
       events_.push_back({Kind::set, now, current_, true});
     }
     pending_ = true;
+    cached_ = false;
     auto position = std::lower_bound(events_.begin(), events_.end(), time,
       [](const Event& event, double timestamp) { return event.time < timestamp; });
+    // Preserve consumed anchors when editing the future of an active ramp.
+    cursor_ = std::min(cursor_, static_cast<std::size_t>(position - events_.begin()));
     for (; position != events_.end() && position->time == time; ++position) {
       if (position->kind == kind) {
         position->value = value;
         position->pending = true;
-        invalidate();
         return true;
       }
     }
     events_.insert(position, {kind, time, value, true});
-    invalidate();
     return true;
   }
   bool cancel(double time) {
     if (!std::isfinite(time) || time < 0) return false;
     const auto first = std::lower_bound(events_.begin(), events_.end(), time,
       [](const Event& event, double timestamp) { return event.time < timestamp; });
-    events_.erase(first, events_.end());
+    // Removing an active ramp must not replay its already consumed start value.
+    if (first != events_.end() && first->kind == Kind::linear &&
+        cursor_ > 0 && first == events_.begin() + cursor_) {
+      events_.clear();
+    } else {
+      events_.erase(first, events_.end());
+    }
     cursor_ = std::min(cursor_, events_.size());
     cached_ = false;
     return true;
@@ -121,7 +128,6 @@ class GainAutomation {
     return block_;
   }
  private:
-  void invalidate() { cached_ = false; cursor_ = 0; }
   void prune(double time) {
     if (events_.empty()) return;
     // Apply elapsed endpoints before dropping their history.
