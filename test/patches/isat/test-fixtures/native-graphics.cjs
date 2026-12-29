@@ -39,7 +39,9 @@ function createGraphics({ disables = [], via = 'config', rendererReady = true, y
       generateTextureGpu(stage, mode, resolution, region) {
         context.capture = { stage, mode, resolution, region };
         if (context.failCapture) throw new Error('capture failed');
-        return { width: region.width, height: region.height, baseTexture: { scaleMode: mode }, destroys: 0,
+        const baseTexture = { scaleMode: mode };
+        if (stage._blendColor?.[3]) baseTexture.bakedColor = stage._blendColor.slice();
+        return { width: region.width, height: region.height, baseTexture, destroys: 0,
           destroy() { this.destroys++; context.released = true; } };
       }
     } },

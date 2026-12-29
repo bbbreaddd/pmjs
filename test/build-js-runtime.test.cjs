@@ -521,8 +521,9 @@ test('portable indexes preserve resolved options and processor identities with o
       const index = JSON.parse(fs.readFileSync(path.join(output, 'asset-index.json')));
       assert.equal(index.width, 320); assert.equal(index.height, 240);
       assert.equal(index.images.length, 1);
-      assert.ok(index.images[0].outputs.length > 0);
-      for (const page of index.images[0].outputs) assert.equal(fs.existsSync(path.join(output, page.path)), includeAssets);
+      const { outputs } = index.images[0].calculated;
+      assert.ok(outputs.length > 0);
+      for (const page of outputs) assert.equal(fs.existsSync(path.join(output, page.path)), includeAssets);
       indexes.push(index);
     }
     assert.deepEqual(indexes[1], indexes[0], 'processor identities, recipes and records must be identical');

@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const vm = require('node:vm');
 const fs = require('node:fs');
+const { loadPmjsRuntime, runModule } = require('../../helpers/runtime-context.cjs');
 const original = require('./test-fixtures/encounter-plugin.cjs');
 const { createGraphics } = require('./test-fixtures/native-graphics.cjs');
 let rewrite;
@@ -147,8 +148,8 @@ test('purchased encounter plugin preserves geometry, randomness, flash and music
     const declarations = {};
     vm.runInNewContext(fs.readFileSync(path.join(referenceGame, 'js/plugins.js'), 'utf8'), declarations);
     const parameters = declarations.$plugins.find(plugin => plugin.name === 'MPP_EncounterEffect').parameters;
-    const qualification = { PMJS: { phases: { on() {} } }, __pmjsBuiltinRequire: require };
-    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../../../patches/isat/source-qualification.js'), 'utf8'), qualification);
+    const qualification = loadPmjsRuntime({ __pmjsBuiltinRequire: require });
+    runModule(qualification, 'patches/isat/source-qualification.js');
     assert.equal(qualification.PMJS.isatSourceMatches('js/plugins/MPP_EncounterEffect.js', source), true);
 
     function reference(native) {
@@ -225,7 +226,11 @@ test('purchased encounter plugin preserves geometry, randomness, flash and music
       }
       assert.deepEqual(plain(pieces(native)), plain(pieces(authored)), 'fragment state at tick ' + tick);
       const colors = authored.scene._encEffContainer.children.map(child => child._blendColor);
-      const accelerated = native.scene.testSprite._items.map(item => item.image._blendColor);
+      const accelerated = native.scene.testSprite._items.map(({ image }) => {
+        const baked = image.texture.baseTexture.bakedColor;
+        if (baked) assert.equal(image._blendColor[3], 0, 'cached flash must not be applied twice');
+        return baked || image._blendColor;
+      });
       assert.deepEqual(plain(accelerated), plain(colors), 'flash at tick ' + tick);
       assert.equal(native.randoms(), authored.randoms());
     }
