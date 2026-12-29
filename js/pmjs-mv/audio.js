@@ -173,6 +173,7 @@ MvNativeWebAudio.prototype._fadeTo = function(volume, duration) {
 };
 
 MvNativeWebAudio.prototype.seek = function() {
+  if (this._voice.pitch === 0 && this._voice.nativePlaying()) return NaN;
   return this._voice.position();
 };
 

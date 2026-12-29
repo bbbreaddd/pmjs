@@ -161,6 +161,10 @@ test('streaming plugin native transport retains guest routing and voice lifecycl
   assert.equal(audio.seek(), 0.75);
   let completion = 0;
   audio.addStopListener(() => completion++);
+  audio.pitch = 0;
+  assert.ok(Number.isNaN(audio.seek()));
+  assert.equal(audio.isPlaying(), true);
+  assert.equal(completion, 0);
   audio.stop();
   assert.equal(audio.isPlaying(), false);
   assert.equal(completion, 1);

@@ -180,6 +180,12 @@ void testPitchAdvancement() {
   CHECK(near(output[0], 1.0F) && near(output[1], -1.0F), "double pitch reads the first frame");
   CHECK(voice.positionFrame == 2, "double pitch advances two frames");
 
+  voice.pitch = 0;
+  float held[6]{};
+  pmjs::mixVoiceInto(voice, held, 3, 1.0F);
+  CHECK(held[0] == 3 && held[5] == -3 && voice.positionFrame == 2 && voice.playing,
+        "zero pitch repeats the current stereo sample");
+
   pmjs::VoiceMixState half;
   half.playing = true;
   half.pitch = 0.5F;

@@ -130,11 +130,14 @@ int main() {
     require(media.play(first, true, 0.025) && media.play(second, true, 0.05), "play samples");
     require(media.stop(first) && !media.isPlaying(first) && media.isPlaying(second),
       "stopping one voice must not stop the other");
+    require(media.setParameters(first, 1, 0, 0) && media.play(first, false, 0), "start zero-rate effect");
     media.setPreparedAudioPolicyForTesting({0, 2 * 1024 * 1024, 256 * 1024});
     stats = media.audioCacheStats();
     require(stats.cacheBytes == 0 && stats.livePcmBytes == 38400 && media.isPlaying(second),
       "eviction must retain voice-owned PCM");
     SDL_Delay(40);
+    require(media.isPlaying(first) && media.position(first) == 0, "zero pitch holds the first sample");
+    require(media.stop(first) && !media.isPlaying(first), "zero-rate effects stop explicitly");
     require(media.isPlaying(second) && media.position(second) != 0.05,
       "evicted sample must continue advancing");
     require(media.audioCacheStats().workerDecodeCalls == 0, "samples must bypass decoder worker");

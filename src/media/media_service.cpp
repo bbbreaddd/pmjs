@@ -547,7 +547,7 @@ bool MediaService::setParameters(std::uint32_t handle, float volume,
   if (!std::isfinite(volume) || !std::isfinite(pitch) || !std::isfinite(pan)) return false;
   auto voice = impl_->voice(handle); if (!voice) return false;
   std::lock_guard lock(voice->mutex); voice->mix.volume = std::max(0.0F, volume);
-  voice->mix.pitch = std::clamp(pitch, 0.05F, 8.0F);
+  voice->mix.pitch = pitch == 0 ? 0 : std::clamp(pitch, 0.05F, 8.0F);
   voice->mix.pan = std::clamp(pan, -1.0F, 1.0F); return true;
 }
 bool MediaService::setEqualPowerPan(std::uint32_t handle, float pan) {
