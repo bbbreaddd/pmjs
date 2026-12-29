@@ -99,7 +99,11 @@
     var initialize = Tilemap.prototype.initialize;
     var installedPrototypes = new WeakSet(), deferred = new WeakMap();
     var parameters = PluginManager.parameters('YED_Tiled');
-    var creationStats = { installed: 0, deferred: 0, grown: 0, omittedSprites: 0 };
+    var creationStats = { installed: 0, deferred: 0, grown: 0, omittedSprites: 0, paintedSlots: 0 };
+    PMJS.yedPriorityUpdates.ensureCapacity = function(map, count) {
+      var grow = deferred.get(map);
+      if (grow) grow(count);
+    };
     function installPool(map) {
       var prototype = Object.getPrototypeOf(map);
       if (installedPrototypes.has(prototype)) return;
@@ -115,9 +119,11 @@
           })) return;
       var priority = prototype._isPriorityTile, getPriority = prototype._getPriority;
       var getZ = prototype._getZIndex;
+      function supported(instance) {
+        return eligible() && instance._isPriorityTile === priority &&
+          instance._getPriority === getPriority && instance._getZIndex === getZ;
+      }
       function noDemand(instance) {
-        if (!eligible() || instance._isPriorityTile !== priority ||
-            instance._getPriority !== getPriority || instance._getZIndex !== getZ) return false;
         var layers = instance.tiledData && instance.tiledData.layers;
         if (!Array.isArray(layers)) return false;
         var playerZ = parseInt(parameters['Z - Player']);
@@ -139,10 +145,14 @@
         var pool = this._priorityTiles, size = parseInt(parameters['Priority Tiles Limit']);
         var zIndex = parseInt(parameters['Z - Player']);
         var descriptor = Object.getOwnPropertyDescriptor(Sprite, '_counter');
-        if (!Array.isArray(pool) || pool.length || !noDemand(this) ||
+        if (!Array.isArray(pool) || pool.length || !supported(this) ||
             !Number.isInteger(size) || size < 0 || size > 65536 || !Number.isFinite(zIndex) ||
             !descriptor || !descriptor.writable || !Number.isSafeInteger(descriptor.value) ||
             !Number.isSafeInteger(descriptor.value + size)) return create.apply(this, arguments);
+        var empty = noDemand(this);
+        if (!empty && !PMJS.optimizations.isEnabled('tilemap.yed-indexed-paint-loops')) {
+          return create.apply(this, arguments);
+        }
         var instance = this, firstId = Sprite._counter, SpriteBase = Sprite_Base;
         Sprite._counter += size;
         creationStats.deferred++;
@@ -153,11 +163,12 @@
             configurable: true, enumerable: true, writable: true, value: value
           });
         }
-        function grow() {
-          assign(pool);
-          var counter = Sprite._counter;
+        function grow(count) {
+          var limit = count === undefined ? size : Math.min(count, size);
+          if (limit === size) assign(pool);
+          var counter = Sprite._counter, start = pool.length;
           // Reconstruct the original pool, even if plugin settings changed while it was deferred.
-          for (var index = 0; index < size; index++) {
+          for (var index = start; index < limit; index++) {
             var sprite = new SpriteBase();
             sprite.spriteId = firstId + index;
             sprite.z = sprite.zIndex = zIndex;
@@ -166,15 +177,17 @@
             instance.addChild(sprite);
             pool.push(sprite);
           }
-          if (Sprite._counter === counter + size) Sprite._counter = counter;
-          creationStats.grown++;
+          if (Sprite._counter === counter + (limit - start)) Sprite._counter = counter;
+          if (limit === size) creationStats.grown++;
+          if (count !== undefined) creationStats.paintedSlots += limit - start;
           return pool;
         }
         deferred.set(instance, grow);
         Object.defineProperty(instance, '_priorityTiles', {
           configurable: true, enumerable: true,
           get: function() {
-            return noDemand(instance) && parseInt(parameters['Priority Tiles Limit']) === size &&
+            return supported(instance) && (empty ? noDemand(instance) : instance._pmjsIndexedPaintLoops) &&
+              parseInt(parameters['Priority Tiles Limit']) === size &&
               parseInt(parameters['Z - Player']) === zIndex ? pool : grow();
           },
           set: assign

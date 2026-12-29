@@ -139,6 +139,7 @@
       PMJS.optimizations.reportFallback(paintingId, reason);
       if (animation) PMJS.optimizations.reportFallback(animationId, reason);
       disabled.add(instance);
+      PMJS.yedPriorityUpdates?.ensureCapacity?.(instance);
       retained.restorePriorityTiles(instance);
       instance._pmjsIndexedAnimation = false;
       instance._pmjsIndexedPaintLoops = false;
@@ -200,6 +201,7 @@
     if (painting) {
       prototype._paintPriorityTile = effective._paintPriorityTile = function() {
         var index = this._priorityTilesCount;
+        if (index === this._priorityTiles.length) PMJS.yedPriorityUpdates?.ensureCapacity?.(this, index + 1);
         var result = original._paintPriorityTile.apply(this, arguments);
         if (this._priorityTilesCount > index) retained.activatePriorityTile(this, this._priorityTiles[index]);
         return result;

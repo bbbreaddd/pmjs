@@ -439,6 +439,20 @@ test('deferred priority sprites join ordinary painting and restore before unsupp
   assert.deepEqual(map.children, [holder, first, second]);
 });
 
+test('ordinary priority paint requests its next slot and fallback restores the remaining pool', () => {
+  const { Guest, context } = fixture({ deferredPool: true, realRetained: true });
+  const map = new Guest();
+  map._priorityTiles = [];
+  map._priorityTilesCount = 0;
+  context.PMJS.yedPriorityUpdates.ensureCapacity = (owner, count = 4) => {
+    while (owner._priorityTiles.length < count) owner._priorityTiles.push({ layerId: -1 });
+  };
+  map._paintPriorityTile();
+  assert.deepEqual(map._priorityTiles.map(sprite => sprite.layerId), [0]);
+  assert.equal(map._pmjsPrepareTiles(), false);
+  assert.deepEqual(map._priorityTiles.map(sprite => sprite.layerId), [0, -1, -1, -1]);
+});
+
 test('half-tile query reuses only unchanged strings and follows live parameter changes', () => {
   function halfTile() { return false; }
   const { context: c } = fixture({ halfTile, reviewHalfTile: true });

@@ -253,6 +253,7 @@
       var record = candidate.record || candidate, material = candidate.material, uv = material.uv, set = material.set;
       record.material = material; record.dx = candidate.dx; record.dy = candidate.dy;
       if (record.priority) {
+        if (active === map._priorityTiles.length) PMJS.yedPriorityUpdates?.ensureCapacity?.(map, active + 1);
         var sprite = map._priorityTiles[active];
         if (!sprite) return;
         active++;

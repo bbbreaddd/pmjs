@@ -138,6 +138,29 @@ test('object groups ignore group visibility and reuse a bounded active pool', ()
   assert.equal(sprites[0].y, 20);
 });
 
+test('repaint grows the priority pool when a second cell becomes visible', () => {
+  const { api, map, sprites, context } = fixture();
+  const data = map.tiledData.layers[0].data;
+  map._isPriorityTile = () => true;
+  data.splice(0, 4, 1, 0, 0, 0);
+  map._priorityTiles = [];
+  map.children = [];
+  context.PMJS.yedPriorityUpdates.ensureCapacity = (owner, count) => {
+    const sprite = sprites[count - 1];
+    sprite.parent = null;
+    owner.addChild(sprite);
+    owner._priorityTiles.push(sprite);
+  };
+  api.prepare(map, 0, 0);
+  assert.deepEqual(map._priorityTiles, [sprites[0]]);
+  data[1] = 2;
+  map._needsRepaint = true;
+  api.prepare(map, 0, 0);
+  assert.deepEqual(map._priorityTiles, sprites);
+  assert.equal(map._pmjsActivePriorityTileCount, 2);
+  assert.equal(sprites[1].visible, true);
+});
+
 test('unsupported flipped gid returns before changing geometry', () => {
   const { api, map, rect } = fixture();
   map.tiledData.layers[0].data[0] = 0x80000001;

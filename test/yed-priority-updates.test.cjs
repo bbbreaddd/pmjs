@@ -278,3 +278,34 @@ test('priority-bearing maps and unrecognized pool producers keep eager construct
     assert.equal(map._priorityTiles.length, 4);assert.equal(h.allocations(), 4);
   }
 });
+
+test('indexed priority sprites consume reserved IDs on demand and retain ownership on fallback', () => {
+  const h = poolFixture({ priority: true });
+  const map = new h.Tiled();
+  map._pmjsIndexedPaintLoops = true;
+  const pool = map._priorityTiles;
+  const ensure = h.context.PMJS.yedPriorityUpdates.ensureCapacity;
+  const character = new h.Sprite();
+  assert.equal(character.spriteId, 14);
+  assert.equal(pool.length, 0);
+  ensure(map, 1);
+  const first = pool[0];
+  ensure(map, 2);
+  assert.deepEqual(pool.map(sprite => sprite.spriteId), [10, 11]);
+  h.validity.valid = false;
+  assert.equal(map._priorityTiles, pool);
+  assert.equal(pool[0], first);
+  assert.deepEqual(pool.map(sprite => sprite.spriteId), [10, 11, 12, 13]);
+  assert.deepEqual(map.children, pool);
+  assert.equal(h.Sprite._counter, 15);
+});
+
+test('indexed priority growth stops at the original limit even when more tiles appear', () => {
+  const h = poolFixture({ priority: true });
+  const map = new h.Tiled();
+  map._pmjsIndexedPaintLoops = true;
+  for (const count of [1, 5, 6]) h.context.PMJS.yedPriorityUpdates.ensureCapacity(map, count);
+  assert.deepEqual(map._priorityTiles.map(sprite => sprite.spriteId), [10, 11, 12, 13]);
+  assert.equal(h.allocations(), 4);
+  assert.equal(new h.Sprite().spriteId, 14);
+});
