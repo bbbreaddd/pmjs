@@ -7,10 +7,33 @@ PMJS.phases.on('afterGuestPlugins', 'pmjs.plugins.yanfly.core-transforms', funct
   // Reviewed YEP_CoreEngine 1.31 wrapper.
   var reviewed = ['866ba21d861bf698e1a5ef3d034a58f8453b55fe618be6596beb29cd6b473429'];
   if (!PMJS.methods.matchesSource(method, reviewed)) return;
-  pmjsPixiRenderPreflight.registerTransformEquivalent(method, predecessor, function(node) {
-    node.worldTransform.tx = Math.floor(node.worldTransform.tx);
-    node.worldTransform.ty = Math.floor(node.worldTransform.ty);
-  }, function() { return Yanfly.Core.Sprite_updateTransform === predecessor; }, true);
+  function round(node) {
+    var world = node.worldTransform;
+    world.tx = Math.floor(world.tx);
+    world.ty = Math.floor(world.ty);
+  }
+  function valid() { return Yanfly.Core.Sprite_updateTransform === predecessor; }
+  pmjsPixiRenderPreflight.registerTransformEquivalent(method, predecessor, round, valid, true);
+  var reviewedContainer = '1a091756d85883232da57aa53141f43968c21abfc58b6b231a46c0faa9014861';
+  if (!PMJS.methods.canReplace(Sprite.prototype, 'updateTransform') ||
+      !PMJS.methods.matchesSource(predecessor, reviewedContainer)) return;
+
+  // Fold the stock Container walk into YEP's wrapper. Children see the
+  // parent's fractional position and can override their own transforms.
+  function updateTransform() {
+    if (!valid()) return method.apply(this, arguments);
+    this._boundsID++;
+    this.transform.updateTransform(this.parent.transform);
+    this.worldAlpha = this.alpha * this.parent.worldAlpha;
+    for (var i = 0, count = this.children.length; i < count; i++) {
+      var child = this.children[i];
+      if (child.visible) child.updateTransform();
+    }
+    round(this);
+  }
+  if (!PMJS.methods.assign(Sprite.prototype, 'updateTransform', updateTransform)) return;
+  PMJS.plugins.yanflySpriteTransform = Object.freeze({ method: updateTransform, original: method });
+  pmjsPixiRenderPreflight.registerTransformEquivalent(updateTransform, predecessor, round, valid, true);
 });
 PMJS.phases.on('afterGuestPlugins', 'pmjs.plugins.yanfly.core-character-presentation', function() {
   var presentation = PMJS.mv && PMJS.mv.characterPresentation;

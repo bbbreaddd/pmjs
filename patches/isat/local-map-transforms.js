@@ -28,7 +28,8 @@
       if (!proto) continue;
       var method = proto.updateTransform, hash = digest(method);
       var valid = reviewed.has(hash) || key === 'Sprite' && PMJS.methods.matchesSource(method,
-        ['866ba21d861bf698e1a5ef3d034a58f8453b55fe618be6596beb29cd6b473429']) &&
+        ['866ba21d861bf698e1a5ef3d034a58f8453b55fe618be6596beb29cd6b473429'],
+        PMJS.plugins?.yanflySpriteTransform) &&
         yepPredecessor === PIXI.Container.prototype.updateTransform;
       if (valid) approved.add(method);
       graph.push({ prototype: proto, method: method });

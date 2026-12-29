@@ -20,7 +20,9 @@
       var tiling = TilingSprite.prototype.updateTransform;
       var mismatch;
       if (!matches(container, '1a091756d85883232da57aa53141f43968c21abfc58b6b231a46c0faa9014861')) mismatch = 'PIXI.Container.updateTransform';
-      else if (!matches(sprite, '866ba21d861bf698e1a5ef3d034a58f8453b55fe618be6596beb29cd6b473429')) mismatch = 'Sprite.updateTransform';
+      else if (!PMJS.methods.matchesSource(sprite,
+          '866ba21d861bf698e1a5ef3d034a58f8453b55fe618be6596beb29cd6b473429',
+          PMJS.plugins?.yanflySpriteTransform)) mismatch = 'Sprite.updateTransform';
       else if (!matches(windowTransform, 'cfcbeacef1f4ca9ed869519fdba23e734e6e70e75bce5b05bb75718e6fea548a')) mismatch = 'Window.updateTransform';
       else if (!matches(faceTransform, 'cd4de4fc15070a40391f9d83441cad6ec0c4f0c0de750077eb7d6ee180d61e9b')) mismatch = 'Window_BattleStatus.updateTransform';
       else if (!matches(faceContents, 'a65e8bc34deb1695087b0ed37be40ab4c004e9d0130f26c55bd99ca17f70707f')) mismatch = 'Window_BattleStatus.updateFaceContents';

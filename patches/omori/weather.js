@@ -24,7 +24,9 @@
       const drop = Sprite_Weather.prototype.updateTransform;
       if (update !== PIXI.Container.prototype.updateTransform ||
           globalThis.Yanfly?.Core?.Sprite_updateTransform !== update ||
-          !PMJS.methods.matchesSource(drop, '866ba21d861bf698e1a5ef3d034a58f8453b55fe618be6596beb29cd6b473429')) return;
+          !PMJS.methods.matchesSource(drop,
+            '866ba21d861bf698e1a5ef3d034a58f8453b55fe618be6596beb29cd6b473429',
+            PMJS.plugins?.yanflySpriteTransform)) return;
 
       // Apply the reviewed leaf transform in one loop. Keep Pixi's transform
       // generations and the engine's integer world position visible to scripts.
