@@ -5,6 +5,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
+const { createStorage } = require('../runner/filesystem/storage.cjs');
+const { temporaryDirectory } = require('./helpers/temp.cjs');
 
 const source = fs.readFileSync(path.resolve(__dirname,
   '../js/pmjs-mz/platform.js'), 'utf8');
@@ -87,9 +89,7 @@ test('MZ prepared images preserve the bitmap URL and use encrypted loading on ca
   assert.equal(loaded.encryptedLoads, undefined);
 });
 
-test('MZ local save paths resolve through the native storage filesystem', t => {
-  const { createStorage } = require('../runner/filesystem/storage.cjs');
-  const { temporaryDirectory } = require('./helpers/temp.cjs');
+function localStorageContext(t) {
   const directory = temporaryDirectory('pmjs-mz-save-contract-');
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const storage = createStorage(directory);
@@ -98,6 +98,11 @@ test('MZ local save paths resolve through the native storage filesystem', t => {
   vm.runInContext(fs.readFileSync(path.join(__dirname,
     '../js/pmjs-web/filesystem.js'), 'utf8'), context);
   vm.runInContext(source, context);
+  return { context, storage, directory };
+}
+
+test('MZ local save paths resolve through the native storage filesystem', t => {
+  const { context, directory } = localStorageContext(t);
   assert.equal(context.StorageManager.isLocalMode(), true);
   assert.equal(context.StorageManager.fileDirectoryPath(), '/save/');
   const save = context.StorageManager.fileDirectoryPath() + 'file1.rmmzsave';
@@ -114,18 +119,37 @@ test('MZ local save paths resolve through the native storage filesystem', t => {
   assert.deepEqual(context.fsModule.readFileSync(save), bytes);
 });
 
+test('MZ local save failures preserve the primary across publication and backup cleanup', async t => {
+  const { context, storage } = localStorageContext(t);
+  const { StorageManager: manager, fsModule: guest } = context;
+  Object.assign(manager, {
+    filePath(name) { return this.fileDirectoryPath() + name + '.custom'; },
+    fsMkdir(dir) { if (!guest.existsSync(dir)) guest.mkdirSync(dir); },
+    fsWriteFile: guest.writeFileSync,
+    fsUnlink(file) { if (guest.existsSync(file)) guest.unlinkSync(file); }
+  });
+  const sync = fs.fsyncSync;
+  for (const failure of ['write', 'publish', 'cleanup']) {
+    storage.writeText('slot.custom', 'old');
+    storage.writeText('slot.custom_', 'older');
+    t.mock.method(fs, 'fsyncSync', fd => {
+      const stage = !fs.fstatSync(fd).isDirectory() ? 'write' :
+        storage.exists('slot.custom_') ? 'publish' : 'cleanup';
+      if (stage === failure) throw Object.assign(new Error('sync failed'), { code: 'EIO' });
+      sync(fd);
+    });
+    await assert.rejects(manager.saveToLocalFile('slot', 'new'), { code: 'EIO' });
+    t.mock.restoreAll();
+    assert.equal(storage.readText('slot.custom'), failure === 'write' ? 'old' : 'new');
+    assert.equal(storage.readText('slot.custom_'), failure === 'cleanup' ? null : 'older');
+  }
+  await manager.saveToLocalFile('slot', 'latest');
+  assert.equal(storage.readText('slot.custom'), 'latest');
+});
 
 test('MZ compressed save strings survive UTF-8 writes, restart and backup recovery', t => {
-  const { createStorage } = require('../runner/filesystem/storage.cjs');
   const { deflateSync, inflateSync } = require('node:zlib');
-  const { temporaryDirectory } = require('./helpers/temp.cjs');
-  const directory = temporaryDirectory('pmjs-mz-compressed-save-');
-  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
-  const context = vm.createContext({ Buffer, __pmjsBuiltinRequire: require, Utils: {}, StorageManager: {},
-    NativeHost: { storage: createStorage(directory) }, PMJS: { config: {} } });
-  vm.runInContext(fs.readFileSync(path.join(__dirname,
-    '../js/pmjs-web/filesystem.js'), 'utf8'), context);
-  vm.runInContext(source, context);
+  const { context, directory } = localStorageContext(t);
   const contents = { '@': 'Game_System', title: '日本語 / café / 🌙',
     variables: [null, 12, { enabled: true }], inventory: { 3: 2 } };
   const compressed = deflateSync(JSON.stringify(contents), { level: 1 });
