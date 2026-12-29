@@ -516,11 +516,19 @@ InputElement.prototype.setSelectionRange = function(start, end) {
   this.selectionEnd = Math.max(0, Math.min(this.value.length, Number(end) || 0));
   this.selectionStart = Math.max(0, Math.min(this.selectionEnd, Number(start) || 0));
 };
+function splitsSurrogatePair(text, index) {
+  return /[\uD800-\uDBFF]/.test(text[index - 1]) && /[\uDC00-\uDFFF]/.test(text[index]);
+}
 InputElement.prototype._insertText = function(text) {
   if (this.disabled || this.readOnly || this.type !== 'text') return;
   var start = this.selectionStart, end = this.selectionEnd;
   text = String(text);
-  if (this.maxLength >= 0) text = text.slice(0, Math.max(0, this.maxLength - this.value.length + end - start));
+  if (text && this.maxLength >= 0) {
+    var available = this.maxLength - this.value.length + end - start;
+    if (splitsSurrogatePair(text, available)) available--;
+    if (available <= 0) return;
+    text = text.slice(0, available);
+  }
   if (!text && start === end) return;
   this._value = this.value.slice(0, start) + text + this.value.slice(end);
   this.selectionStart = this.selectionEnd = start + text.length;
@@ -533,14 +541,18 @@ InputElement.prototype._editKey = function(event) {
       if (event.keyCode === 8) start = Math.max(0, start - 1);
       else end = Math.min(this.value.length, end + 1);
       // Keep UTF-16 surrogate pairs intact when deleting a character.
-      if (start > 0 && /[\uDC00-\uDFFF]/.test(this.value[start])) start--;
-      if (end < this.value.length && /[\uDC00-\uDFFF]/.test(this.value[end])) end++;
+      if (splitsSurrogatePair(this.value, start)) start--;
+      if (splitsSurrogatePair(this.value, end)) end++;
     }
     this.setSelectionRange(start, end); this._insertText('');
   } else if (event.keyCode === 36) this.setSelectionRange(0, 0);
   else if (event.keyCode === 35) this.setSelectionRange(this.value.length, this.value.length);
-  else if (event.keyCode === 37) this.setSelectionRange(Math.max(0, start - 1), Math.max(0, start - 1));
-  else if (event.keyCode === 39) this.setSelectionRange(Math.min(this.value.length, end + 1), Math.min(this.value.length, end + 1));
-  else if ((event.ctrlKey || event.metaKey) && event.keyCode === 65) this.setSelectionRange(0, this.value.length);
+  else if (event.keyCode === 37 || event.keyCode === 39) {
+    var step = event.keyCode === 37 ? -1 : 1;
+    var cursor = step < 0 ? start : end;
+    if (start === end) cursor += step;
+    if (splitsSurrogatePair(this.value, cursor)) cursor += step;
+    this.setSelectionRange(cursor, cursor);
+  } else if ((event.ctrlKey || event.metaKey) && event.keyCode === 65) this.setSelectionRange(0, this.value.length);
 };
 globalThis.HTMLInputElement = InputElement;

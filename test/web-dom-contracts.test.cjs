@@ -144,6 +144,19 @@ test('text editing removes a complete Unicode character and respects readonly', 
   input.value = 'A🙂'; input._editKey({ keyCode: 8 }); assert.equal(input.value, 'A');
   input.readOnly = true; input._insertText('B'); assert.equal(input.value, 'A');
 });
+test('text limits and arrow keys keep surrogate pairs intact', () => {
+  const { c } = setup();
+  const input = c.document.createElement('input');
+  c.document.body.appendChild(input);
+  input.focus();
+  input.maxLength = 2;
+  c.__pmjsReceiveInput({ keyEvents: [{ text: 'A🙂' }] });
+  assert.equal(input.value, 'A');
+  input.maxLength = 8;
+  c.__pmjsReceiveInput({ keyEvents: [{ text: '🙂' }, { keyCode: 37, down: true }, { text: 'B' },
+    { keyCode: 39, down: true }, { text: 'C' }] });
+  assert.equal(input.value, 'AB🙂C');
+});
 test('session storage is isolated from persistent storage and a new guest', () => {
   const { c } = setup(); c.sessionStorage.setItem('key', 42); c.localStorage.setItem('key', 'persistent');
   assert.equal(c.sessionStorage.getItem('key'), '42'); assert.equal(c.sessionStorage.length, 1);
