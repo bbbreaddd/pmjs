@@ -433,9 +433,11 @@ test('game rename preserves a symlink and save unlink removes links themselves',
 
 test('local requests and fs share the save mount', async t => {
   const { guest, context } = fixture(t, { virtualFiles: { saveDirectories: ['aliases'] } });
-  const url = 'file:///game/aliases/Alias.json';
+  const url = 'file:///game/aliases/Alias.json#section';
   guest.writeFileSync('/game/aliases/Alias.json', 'current save');
   assert.equal(await (await context.fetch(url)).text(), 'current save');
+  guest.writeFileSync('/game/aliases/Alias#name.json', 'literal');
+  assert.equal(await (await context.fetch('aliases/Alias%23name.json#section')).text(), 'literal');
   for (const async of [false, true]) {
     const request = new context.XMLHttpRequest();
     request.open('GET', url, async);

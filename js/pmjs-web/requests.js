@@ -11,7 +11,7 @@ function requestMapFallbackPath(path) {
 }
 
 function requestLocalPath(url) {
-  return decodeResourceUrlPath(url.replace(/^file:\/\/\/game\//, '/game/').replace(/^\.\//, ''));
+  return decodeResourceUrlPath(url.split('#', 1)[0].replace(/^file:\/\/\/game\//, '/game/').replace(/^\.\//, ''));
 }
 
 function readLocalRequest(path, async) {
