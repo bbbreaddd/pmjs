@@ -289,6 +289,23 @@ test('file descriptors preserve positions, buffer views and closed-handle errors
   assert.equal(storage.readText('descriptor'), 'aXYdef!');
 });
 
+test('callback reads accept a buffer, an options object or both', async () => {
+  const { guest, storage, context } = fixture();
+  context.PMJS.tasks = { enqueue(callback) { queueMicrotask(callback); } };
+  storage.writeText('file', 'abcdef');
+  const fd = guest.openSync('/save/file', 'r');
+  const read = (...args) => new Promise((resolve, reject) => {
+    guest.read(fd, ...args, (error, count, bytes) =>
+      error ? reject(error) : resolve(bytes.subarray(0, count).toString()));
+  });
+  try {
+    assert.equal(await read(Buffer.alloc(2)), 'ab');
+    assert.equal(await read(Buffer.alloc(3), { position: 0 }), 'abc');
+    assert.equal(await read({ length: 3 }), 'cde');
+    assert.equal(await read(), 'f');
+  } finally { guest.closeSync(fd); }
+});
+
 test('fetch reads Blob object URLs and rejects revoked URLs', async t => {
   const { context } = fixture();
   Object.assign(context, { Blob, TextDecoder, performance });

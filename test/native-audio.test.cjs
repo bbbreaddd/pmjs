@@ -344,26 +344,26 @@ test('context suspension is idempotent and new voices bind while suspended', asy
 });
 
 test('replacement and explicit release unregister finalization while abandoned voices release their handle', () => {
-  let finalize;
   const registrations = new Map();
   const context = contextFor(context => {
     context.FinalizationRegistry = class {
-      constructor(callback) { if (!finalize) finalize = callback; }
-      register(target, handle) { registrations.set(target, handle); }
+      constructor(callback) { this.finalize = callback; }
+      register(target, handle) { registrations.set(target, { handle, finalize: this.finalize }); }
       unregister(target) { registrations.delete(target); }
     };
   });
   const voice = context.PMJS.rpgmaker.audio.createVoice();
   voice.loadPath('audio/se/one.ogg');
   voice.loadPath('audio/se/two.ogg');
-  assert.equal(registrations.get(voice), 2);
+  assert.equal(registrations.get(voice).handle, 2);
   assert.deepEqual(context.calls.releases, [1]);
   voice.release();
   assert.equal(registrations.size, 0);
   assert.deepEqual(context.calls.releases, [1, 2]);
   const abandoned = context.PMJS.rpgmaker.audio.createVoice();
   abandoned.loadPath('audio/se/three.ogg');
-  finalize(registrations.get(abandoned));
+  const { finalize, handle } = registrations.get(abandoned);
+  finalize(handle);
   assert.deepEqual(context.calls.releases, [1, 2, 3]);
 });
 

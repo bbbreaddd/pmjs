@@ -160,10 +160,10 @@ test('native readers capture originals and overlays and close descriptors', t =>
 
 test('native and save reader finalizers close abandoned descriptors', () => {
   const script = `
-    const assert = require('node:assert/strict'), fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+    const assert = require('node:assert/strict'), fs = require('node:fs'), vm = require('node:vm'), path = require('node:path');
     const native = require(${JSON.stringify(process.env.PMJS_NATIVE_ADDON || path.resolve(__dirname, '../build/pmjs_native.node'))});
     const { createStorage } = require(${JSON.stringify(path.resolve(__dirname, '../runner/filesystem/storage.cjs'))});
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pmjs-reader-gc-'));
+    const root = ${JSON.stringify(temporaryDirectory('pmjs-reader-gc-'))};
     fs.writeFileSync(path.join(root, 'input'), 'abcdef');
     native.initialize({ gameRoot: root, assetRoot: '', width: 16, height: 16, windowTitle: 'reader finalizers' });
     const storage = createStorage(root), files = () => fs.readdirSync('/proc/self/fd').length;
@@ -176,6 +176,25 @@ test('native and save reader finalizers close abandoned descriptors', () => {
         global.gc(); await new Promise(setImmediate);
         assert.equal(files(), before);
       }
+      const context = vm.createContext({ Buffer, performance, __pmjsBuiltinRequire: require,
+        PMJS: { config: {} }, NativeHost: { fs: native.fs, storage } });
+      for (const name of ['scheduler', 'filesystem']) {
+        vm.runInContext(fs.readFileSync(path.join(${JSON.stringify(path.resolve(__dirname, '../js/pmjs-web'))},
+          name + '.js'), 'utf8'), context);
+      }
+      const open = name => new Promise(resolve => context.fsModule.createReadStream(name).once('open', resolve));
+      const kept = context.fsModule.createReadStream('/save/input');
+      await new Promise(resolve => kept.once('open', resolve));
+      const before = files();
+      const abandoned = await Promise.all([open('input'), open('/save/input')]);
+      await context.PMJS.tasks.idle();
+      assert.equal(files(), before + 2);
+      global.gc(); await new Promise(setImmediate);
+      global.gc(); await new Promise(setImmediate);
+      assert.equal(files(), before);
+      for (const fd of abandoned) assert.throws(() => context.fsModule.fstatSync(fd), { code: 'EBADF' });
+      assert.equal(context.fsModule.fstatSync(kept.fd).size, 6);
+      context.PMJS.tasks.stop();
     }
     main().catch(error => { console.error(error); process.exitCode = 1; })
       .finally(() => { native.runtime.quit(); fs.rmSync(root, { recursive: true, force: true }); });
@@ -425,6 +444,47 @@ test('local requests and fs share the save mount', async t => {
     await loaded;
     assert.equal(request.responseText, 'current save');
   }
+});
+
+test('whole-file operations use open descriptors at their current position on both mounts', async t => {
+  const { guest } = fixture(t);
+  for (const name of ['/save/slot', 'data/slot']) {
+    const fd = guest.openSync(name, 'w+');
+    guest.writeFileSync(fd, 'ab');
+    guest.appendFileSync(fd, 'c');
+    await new Promise((resolve, reject) => guest.writeFile(fd, '64', 'hex',
+      error => error ? reject(error) : resolve()));
+    assert.equal(guest.readFileSync(name, 'utf8'), 'abcd');
+    assert.equal(guest.readFileSync(fd).length, 0);
+    guest.closeSync(fd);
+    assert.throws(() => guest.writeFileSync(fd, 'lost'), { code: 'EBADF' });
+    assert.throws(() => guest.readFileSync(fd), { code: 'EBADF' });
+    assert.equal(guest.existsSync(String(fd)), false);
+
+    const reader = guest.openSync(name, 'r');
+    guest.readSync(reader, Buffer.alloc(1), 0, 1, null);
+    const rest = await new Promise((resolve, reject) => guest.readFile(reader, 'utf8',
+      (error, data) => error ? reject(error) : resolve(data)));
+    assert.equal(rest, 'bcd');
+    assert.throws(() => guest.writeFileSync(reader, 'x'), { code: 'EBADF' });
+    guest.closeSync(reader);
+  }
+});
+
+test('read streams honor supplied descriptors, positions and ownership', async t => {
+  const { guest } = fixture(t);
+  const fd = guest.openSync('data/Original.txt', 'r');
+  guest.readSync(fd, Buffer.alloc(2), 0, 2, null);
+  const read = async options => {
+    const stream = guest.createReadStream('data/Keep.txt', { fd, highWaterMark: 2, ...options });
+    assert.equal(stream.fd, fd);
+    let text = '';
+    for await (const chunk of stream) text += chunk;
+    return text;
+  };
+  assert.equal(await read({ start: 1, end: 3, autoClose: false }), 'rig');
+  assert.equal(await read({}), 'iginal');
+  assert.throws(() => guest.fstatSync(fd), { code: 'EBADF' });
 });
 
 test('stream open descriptors can be inspected and read on both mounts', async t => {

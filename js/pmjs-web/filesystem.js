@@ -116,7 +116,21 @@ var pathModule = Object.assign({}, posixPath, {
 });
 pathModule.posix = pathModule;
 
+function fsReadDescriptor(fd, options) {
+  var handle = fsDescriptor(fd), chunks = [];
+  for (;;) {
+    var buffer = Buffer.allocUnsafe(64 * 1024);
+    var count = handle.read(buffer, 0, buffer.length, null);
+    if (!count) break;
+    chunks.push(buffer.subarray(0, count));
+  }
+  var bytes = Buffer.concat(chunks);
+  var encoding = typeof options === 'string' ? options : options && options.encoding;
+  return encoding ? bytes.toString(encoding) : bytes;
+}
+
 function fsReadContents(path, options) {
+  if (typeof path === 'number') return fsReadDescriptor(path, options);
   var writable = writablePath(path);
   var host = writable !== null && NativeHost.storage ? NativeHost.storage : NativeHost.fs;
   var resolved = writable !== null && NativeHost.storage ? writable : gameReadPath(path);
@@ -125,6 +139,7 @@ function fsReadContents(path, options) {
 }
 
 function fsReadContentsAsync(path, options) {
+  if (typeof path === 'number') return fsReadDescriptor(path, options);
   var writable = writablePath(path);
   var host = writable !== null && NativeHost.storage ? NativeHost.storage : NativeHost.fs;
   var resolved = writable !== null && NativeHost.storage ? writable : gameReadPath(path);
@@ -158,13 +173,29 @@ function fsCloseDiscardedReader(reader) {
   });
 }
 
-function fsReaderStopListener(reader) {
-  // A shutdown listener must not retain an abandoned reader.
-  var weak = new WeakRef(reader);
-  return PMJS.tasks.onStop(function() {
-    var opened = weak.deref();
+// Stream descriptors live as long as their stream. Ordinary open() handles
+// stay in the descriptor table until the caller closes them.
+var fsStreamHandles = new WeakMap();
+var fsStreamFinalizer = new FinalizationRegistry(function(discard) { discard(); });
+
+function registerStreamReader(stream, reader, descriptor) {
+  // Neither shutdown nor finalization may retain the stream that owns the reader.
+  var token = {}, removeStopListener;
+  function release() {
+    if (descriptor !== null) fsDescriptors.delete(descriptor);
+    if (removeStopListener) removeStopListener();
+    fsStreamFinalizer.unregister(token);
+    var opened = reader;
+    reader = null;
+    return opened;
+  }
+  function discard() {
+    var opened = release();
     if (opened) fsCloseDiscardedReader(opened);
-  });
+  }
+  fsStreamFinalizer.register(stream, discard, token);
+  if (PMJS.tasks.onStop) removeStopListener = PMJS.tasks.onStop(discard);
+  return release;
 }
 
 function bufferedStreamReader(contents, offset) {
@@ -185,6 +216,20 @@ function bufferedStreamReader(contents, offset) {
         isSymbolicLink: function() { return false; } };
     },
     close: function() { bytes = null; }
+  };
+}
+
+function descriptorStreamReader(fd, position, autoClose) {
+  return {
+    readAsync: function(size) {
+      var buffer = Buffer.allocUnsafe(size);
+      var count = fsModule.readSync(fd, buffer, 0, size, position);
+      if (position !== undefined) position += count;
+      return buffer.subarray(0, count);
+    },
+    close: function() {
+      if (autoClose && fsDescriptors.has(fd)) fsModule.closeSync(fd);
+    }
   };
 }
 
@@ -209,14 +254,15 @@ function FsReadStream(path, options) {
   }
   var Readable = globalThis.__pmjsBuiltinRequire('stream').Readable;
   var reader, descriptor = null, demand = 0, queued = false, position = start;
-  function releaseDescriptor() {
-    if (descriptor !== null) fsDescriptors.delete(descriptor);
-    descriptor = null;
+  var releaseReader;
+  function detachReader() {
+    fsStreamHandles.delete(stream);
     stream.fd = null;
+    reader = null;
+    return releaseReader && releaseReader();
   }
   function discardReader() {
-    releaseDescriptor();
-    var closing = reader; reader = null;
+    var closing = detachReader();
     if (closing) fsCloseDiscardedReader(closing);
   }
   function scheduleRead() {
@@ -248,16 +294,19 @@ function FsReadStream(path, options) {
     highWaterMark: options.highWaterMark === undefined ? 64 * 1024 : options.highWaterMark,
     read: function(size) { demand = size || 1; scheduleRead(); },
     destroy: function(error, callback) {
-      if (removeStopListener) removeStopListener();
-      releaseDescriptor();
-      var closing = reader; reader = null;
+      var closing = detachReader();
       Promise.resolve().then(function() { if (closing) return closing.close(); }).then(
         function() { callback(error); }, function(closeError) { callback(error || closeError); });
     }
   });
   var guestStream = typeof PMJS.tasks.wrapNodeEmitter === 'function'
     ? PMJS.tasks.wrapNodeEmitter(stream, ['emit', 'push', 'read']) : stream;
-  var removeStopListener;
+  if (options.fd != null) {
+    stream.fd = options.fd;
+    reader = descriptorStreamReader(options.fd, options.start, options.autoClose !== false);
+    releaseReader = registerStreamReader(stream, reader, null);
+    return guestStream;
+  }
   stream.fd = null;
   stream.path = path;
   PMJS.tasks.enqueue(function() {
@@ -280,11 +329,10 @@ function FsReadStream(path, options) {
         PMJS.tasks.enqueue(function() {
           if (stream.destroyed) { fsCloseDiscardedReader(opened); return; }
           reader = opened;
-          if (PMJS.tasks.onStop) removeStopListener = fsReaderStopListener(opened);
           if (opened.descriptor || opened.stat) {
             var fs = globalThis.__pmjsBuiltinRequire('fs');
             descriptor = nextFsDescriptor++;
-            fsDescriptors.set(descriptor, {
+            fsStreamHandles.set(stream, {
               read: function(buffer, offset, length, at) {
                 if (offset && typeof offset === 'object') {
                   at = offset.position; length = offset.length; offset = offset.offset;
@@ -309,8 +357,10 @@ function FsReadStream(path, options) {
               sync: function() { if (opened.descriptor) fs.fsyncSync(opened.descriptor()); },
               close: function() { stream.destroy(); }
             });
+            fsDescriptors.set(descriptor, new WeakRef(stream));
             stream.fd = descriptor;
           }
+          releaseReader = registerStreamReader(stream, opened, descriptor);
           stream.emit('open', descriptor);
           stream.emit('ready');
           scheduleRead();
@@ -366,9 +416,6 @@ var fsModule = {
   },
   createReadStream: function(path, options) { return new FsReadStream(path, options); },
   writeFileSync: function(path, contents, options) {
-    var writable = writablePath(path);
-    var host = writable !== null ? NativeHost.storage : NativeHost.fs;
-    if (!host) throw new Error('EACCES: ' + path);
     var encoding = typeof options === 'string' ? options : options && options.encoding;
     var flag = typeof options === 'object' && options ? options.flag : 'w';
     if (flag !== undefined && ['w', 'wx', 'a', 'ax'].indexOf(flag) < 0) {
@@ -377,6 +424,18 @@ var fsModule = {
     var bytes = ArrayBuffer.isView(contents)
       ? Buffer.from(contents.buffer, contents.byteOffset, contents.byteLength)
       : Buffer.from(String(contents), encoding || 'utf8');
+    if (typeof path === 'number') {
+      var handle = fsDescriptor(path);
+      for (var offset = 0; offset < bytes.length;) {
+        var written = handle.write(bytes, offset, bytes.length - offset, null);
+        if (!written) throw Object.assign(new Error('file write made no progress'), { code: 'EIO' });
+        offset += written;
+      }
+      return;
+    }
+    var writable = writablePath(path);
+    var host = writable !== null ? NativeHost.storage : NativeHost.fs;
+    if (!host) throw new Error('EACCES: ' + path);
     var resolved = writable !== null ? writable : gameReadPath(path);
     if (flag === 'a' && writable !== null) {
       var missingFiles = PMJS.config.missingTextFiles || {};
@@ -517,6 +576,7 @@ var fsModule = {
 var fsDescriptors = new Map(), nextFsDescriptor = 3;
 function fsDescriptor(fd) {
   var handle = fsDescriptors.get(fd);
+  if (handle instanceof WeakRef) handle = fsStreamHandles.get(handle.deref());
   if (!handle) throw Object.assign(new Error('bad file descriptor: ' + fd), { code: 'EBADF' });
   return handle;
 }
@@ -590,7 +650,21 @@ fsModule.open = function(path, flags, mode, callback) {
   };
 });
 fsModule.read = function(fd, buffer, offset, length, position, callback) {
-  var count, error = null;
+  if (arguments.length <= 4) {
+    callback = arguments[arguments.length - 1];
+    var options = {};
+    if (ArrayBuffer.isView(buffer)) {
+      if (arguments.length === 4 && offset) options = offset;
+    } else {
+      if (arguments.length === 3 && buffer) options = buffer;
+      buffer = options.buffer ?? Buffer.alloc(16384);
+    }
+    offset = options.offset ?? 0;
+    length = options.length ?? buffer.byteLength - offset;
+    position = options.position ?? null;
+  }
+  if (typeof callback !== 'function') throw new TypeError('read callback must be a function');
+  var count = 0, error = null;
   try { count = fsModule.readSync(fd, buffer, offset, length, position); } catch (caught) { error = caught; }
   deliverNodeCallback(function() { callback(error, count, buffer); });
 };
@@ -600,7 +674,9 @@ fsModule.write = function(fd) {
   deliverNodeCallback(function() { callback(error, count, args[0]); });
 };
 if (PMJS.tasks && typeof PMJS.tasks.onStop === 'function') PMJS.tasks.onStop(function() {
-  for (var handle of fsDescriptors.values()) handle.close();
+  for (var handle of fsDescriptors.values()) {
+    if (!(handle instanceof WeakRef)) handle.close();
+  }
   fsDescriptors.clear();
 });
 
