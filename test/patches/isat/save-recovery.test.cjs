@@ -23,9 +23,7 @@ function fixture(t, { existing = true, previousBackup = false, deleted = false, 
   const context = vm.createContext({ Buffer, __pmjsBuiltinRequire: require, NativeHost: { storage },
     console: { error: error => errors.push(error), warn: message => warnings.push(message) },
     PMJS: { config: {}, optimizations: { register() {}, isEnabled() { return false; } },
-      isatMethodHash() { return recognized ?
-        '877e1a9f1fea9c52e9d8c4af2cd589d027e872762f35e4a9e0cc82fea48994b8' : 'foreign'; },
-      phases: { on(_phase, _owner, install) { install(); } } },
+      methods: { matchesSource: fn => recognized && fn === original } },
     LZString: { compressToBase64: encode, decompressFromBase64: decode }
   });
   runModule(context, 'js/pmjs-web/filesystem.js');
@@ -52,8 +50,6 @@ function fixture(t, { existing = true, previousBackup = false, deleted = false, 
       guestFs.unlinkSync(backup);
     }
   };
-  runModule(context, 'js/pmjs-mv/storage.js');
-  context.installNativeStorageManager();
   const original = function(id) {
     try { manager.backup(id); return this.saveGameWithoutRescue(id); }
     catch (error) {
@@ -62,12 +58,8 @@ function fixture(t, { existing = true, previousBackup = false, deleted = false, 
       return false;
     }
   };
-  context.Olivia = { MetaControls: { ___DataManager_saveGame___: original } };
   const data = context.DataManager = {
-    saveGame(id) {
-      calls.push('meta-controls');
-      return context.Olivia.MetaControls.___DataManager_saveGame___.call(this, id);
-    },
+    saveGame: original,
     saveGameWithoutRescue(id) {
       calls.push('save');
       manager.save(id, 'new progress');
@@ -75,7 +67,13 @@ function fixture(t, { existing = true, previousBackup = false, deleted = false, 
       return true;
     }
   };
-  runModule(context, 'patches/isat/save-recovery.js');
+  runModule(context, 'js/pmjs-mv/storage.js');
+  context.installNativeStorageManager();
+  const engineSave = data.saveGame;
+  data.saveGame = function(id) {
+    calls.push('meta-controls');
+    return engineSave.call(this, id);
+  };
   function failWrites(fail) {
     const write = storage.writeBytes;
     storage.writeBytes = function(name, bytes, options) {
@@ -84,8 +82,18 @@ function fixture(t, { existing = true, previousBackup = false, deleted = false, 
       return write.call(this, name, bytes, options);
     };
   }
-  return { context, storage, manager, data, calls, errors, warnings, original, filename, decode, failWrites };
+  return { engineSave, storage, manager, data, calls, errors, warnings, original, filename, decode, failWrites };
 }
+
+test('stock MV overwrite leaves the slot intact when creating the backup fails', t => {
+  const f = fixture(t);
+  const bytes = f.storage.readBytes(f.filename);
+  f.failWrites(name => name.endsWith('.bak') && new Error('ENOSPC'));
+  assert.equal(f.engineSave.call(f.data, 1), false);
+  assert.deepEqual(f.storage.readBytes(f.filename), bytes);
+  assert.equal(f.storage.exists(f.filename + '.bak'), false);
+  assert.deepEqual(f.calls, ['backup']);
+});
 
 for (const previousBackup of [false, true]) {
   test('backup failure preserves the original and prior backup, existing backup=' + previousBackup, t => {
@@ -159,7 +167,7 @@ test('successful saves retain MetaControls, plugin filenames, and the backup for
 
 test('unrecognized save handlers are retained and reported', t => {
   const f = fixture(t, { recognized: false });
-  assert.equal(f.context.Olivia.MetaControls.___DataManager_saveGame___, f.original);
+  assert.equal(f.engineSave, f.original);
   assert.match(f.warnings[0], /unrecognized save handler/);
 });
 

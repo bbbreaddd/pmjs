@@ -1,6 +1,6 @@
 'use strict';
 
-const { loadPmjsRuntime } = require('../../helpers/runtime-context.cjs');
+const { loadPmjsRuntime, runModule } = require('../../helpers/runtime-context.cjs');
 
 const installPatch = require('./test-fixtures/install-patch.cjs');
 const assert = require('node:assert/strict');
@@ -92,19 +92,20 @@ test('screen-effect admission accepts the effective weather wrapper and preserve
 });
 
 test('save recovery accepts the purchased engine and preserves the MetaControls wrapper', { skip: !game }, () => {
-  const f = fixture('save-recovery'), c = f.context;
-  const original = f.guestMethod('js/rpg_managers.js', 'DataManager.saveGame =');
-  const wrapper = f.guestMethod('js/plugins/Olivia_MetaControls.js', 'DataManager.saveGame =');
+  const c = loadPmjsRuntime({ __pmjsBuiltinRequire: require });
+  const original = method(c, path.join(game, 'js/rpg_managers.js'), 'DataManager.saveGame =');
+  const wrapper = method(c, path.join(game, 'js/plugins/Olivia_MetaControls.js'), 'DataManager.saveGame =');
   const calls = [];
-  c.Olivia = { MetaControls: { ___DataManager_saveGame___: original } };
   c.$gameVariables = {};
   c.StorageManager = { exists: () => true, backup: id => calls.push(['backup', id]) };
   c.DataManager = {
-    saveGame: wrapper,
+    saveGame: original,
     saveGameMetaControls() { calls.push('meta-controls'); },
     saveGameWithoutRescue(id) { calls.push(['save', id]); return 'saved'; }
   };
-  f.install();
+  runModule(c, 'js/pmjs-mv/storage.js');
+  c.Olivia = { MetaControls: { ___DataManager_saveGame___: c.DataManager.saveGame } };
+  c.DataManager.saveGame = wrapper;
   assert.notEqual(c.Olivia.MetaControls.___DataManager_saveGame___, original);
   assert.equal(c.DataManager.saveGame, wrapper);
   assert.equal(c.DataManager.saveGame(2), 'saved');

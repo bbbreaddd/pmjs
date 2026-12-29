@@ -5,7 +5,6 @@
     "plugin-policy.js",
     "portrait-choice-indent.js",
     "persistent-storage.js",
-    "save-recovery.js",
     "auxiliary-storage.js",
     "input-polling.js",
     "message-fast-forward.js",

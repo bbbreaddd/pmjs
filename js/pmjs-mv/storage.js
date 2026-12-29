@@ -6,6 +6,34 @@ var pmjsStorageDecodeIntrinsics = {
   hasOwnProperty: Object.prototype.hasOwnProperty, string: String, isNaN: isNaN
 };
 
+// Install before plugins capture the engine handler. A failed backup must never delete the slot.
+if (globalThis.DataManager && typeof DataManager.saveGame === 'function') {
+  if (PMJS.methods.matchesSource(DataManager.saveGame,
+      '877e1a9f1fea9c52e9d8c4af2cd589d027e872762f35e4a9e0cc82fea48994b8')) {
+    DataManager.saveGame = function(savefileId) {
+      var backedUp = false;
+      try {
+        var hadSave = StorageManager.exists(savefileId);
+        StorageManager.backup(savefileId);
+        backedUp = hadSave;
+        return this.saveGameWithoutRescue(savefileId);
+      } catch (error) {
+        console.error(error);
+        if (backedUp) {
+          try {
+            StorageManager.restoreBackup(savefileId);
+          } catch (restoreError) {
+            console.error(restoreError);
+          }
+        }
+        return false;
+      }
+    };
+  } else {
+    console.warn('[pmjs] save recovery skipped: unrecognized save handler');
+  }
+}
+
 function installNativeStorageManager() {
   if (!NativeHost.storage || !globalThis.StorageManager) return;
   if (StorageManager._pmjsLoadPatched && StorageManager._pmjsExistsPatched) return;
