@@ -151,6 +151,14 @@
     },
     {
       "plugins": [
+        "YEP_CallEvent"
+      ],
+      "modules": [
+        "js/pmjs-plugins/yanfly/call-event.js"
+      ]
+    },
+    {
+      "plugins": [
         "YEP_EventCopier"
       ],
       "modules": [

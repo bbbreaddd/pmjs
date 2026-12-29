@@ -424,6 +424,12 @@
       "license": "MIT",
       "notice": "third_party/pixi4.LICENSE"
     },
+    "js/pmjs-plugins/yanfly/call-event.js": {
+      "origin": "compatibility",
+      "source": "PMJS",
+      "license": "MIT",
+      "notice": "LICENSE"
+    },
     "js/pmjs-plugins/yanfly/event-copier.js": {
       "origin": "compatibility",
       "source": "PMJS",
