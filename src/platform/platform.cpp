@@ -154,6 +154,16 @@ int browserKeyCode(SDL_Keycode key) {
     case SDLK_KP_7: return 103;
     case SDLK_KP_8: return 104;
     case SDLK_KP_9: return 105;
+    case SDLK_KP_PERIOD: case SDLK_KP_COMMA: return 110;
+    case SDLK_CLEAR: return 12;
+    case SDLK_KP_MULTIPLY: return 106;
+    case SDLK_KP_PLUS: return 107;
+    case SDLK_KP_MINUS: return 109;
+    case SDLK_KP_DIVIDE: return 111;
+    case SDLK_PAUSE: return 19;
+    case SDLK_CAPSLOCK: return 20;
+    case SDLK_NUMLOCKCLEAR: return 144;
+    case SDLK_SCROLLLOCK: return 145;
     case SDLK_BACKSPACE: return 8;
     case SDLK_TAB: return 9;
     case SDLK_RETURN: case SDLK_KP_ENTER: return 13;
@@ -238,6 +248,16 @@ std::string browserCode(SDL_Scancode scan) {
     return std::string("Numpad") + static_cast<char>('1' + scan - SDL_SCANCODE_KP_1);
   if (scan == SDL_SCANCODE_KP_0) return "Numpad0";
   switch (scan) {
+    case SDL_SCANCODE_KP_PERIOD: return "NumpadDecimal";
+    case SDL_SCANCODE_KP_COMMA: return "NumpadComma";
+    case SDL_SCANCODE_KP_MULTIPLY: return "NumpadMultiply";
+    case SDL_SCANCODE_KP_PLUS: return "NumpadAdd";
+    case SDL_SCANCODE_KP_MINUS: return "NumpadSubtract";
+    case SDL_SCANCODE_KP_DIVIDE: return "NumpadDivide";
+    case SDL_SCANCODE_PAUSE: return "Pause";
+    case SDL_SCANCODE_CAPSLOCK: return "CapsLock";
+    case SDL_SCANCODE_NUMLOCKCLEAR: return "NumLock";
+    case SDL_SCANCODE_SCROLLLOCK: return "ScrollLock";
     case SDL_SCANCODE_LSHIFT: return "ShiftLeft";
     case SDL_SCANCODE_RSHIFT: return "ShiftRight";
     case SDL_SCANCODE_LCTRL: return "ControlLeft";
@@ -256,10 +276,42 @@ std::string browserCode(SDL_Scancode scan) {
   }
 }
 
-std::string browserKey(SDL_Keycode key) {
-  if (key >= SDLK_a && key <= SDLK_z)
-    return std::string(1, static_cast<char>(key));
+std::string browserKey(SDL_Keycode key, Uint16 modifiers) {
+  if (key >= SDLK_a && key <= SDLK_z) {
+    const bool uppercase = ((modifiers & KMOD_SHIFT) != 0) != ((modifiers & KMOD_CAPS) != 0);
+    return std::string(1, static_cast<char>((uppercase ? 'A' : 'a') + key - SDLK_a));
+  }
+  if (modifiers & KMOD_SHIFT) {
+    if (key >= SDLK_0 && key <= SDLK_9) return std::string(1, ")!@#$%^&*("[key - SDLK_0]);
+    switch (key) {
+      case SDLK_MINUS: return "_";
+      case SDLK_EQUALS: return "+";
+      case SDLK_LEFTBRACKET: return "{";
+      case SDLK_RIGHTBRACKET: return "}";
+      case SDLK_BACKSLASH: return "|";
+      case SDLK_SEMICOLON: return ":";
+      case SDLK_QUOTE: return "\"";
+      case SDLK_COMMA: return "<";
+      case SDLK_PERIOD: return ">";
+      case SDLK_SLASH: return "?";
+      case SDLK_BACKQUOTE: return "~";
+    }
+  }
+  if (key >= SDLK_KP_1 && key <= SDLK_KP_9)
+    return std::string(1, static_cast<char>('1' + key - SDLK_KP_1));
   switch (key) {
+    case SDLK_KP_0: return "0";
+    case SDLK_KP_PERIOD: case SDLK_KP_COMMA: return ".";
+    case SDLK_PAGEUP: return "PageUp";
+    case SDLK_PAGEDOWN: return "PageDown";
+    case SDLK_KP_MULTIPLY: return "*";
+    case SDLK_KP_PLUS: return "+";
+    case SDLK_KP_MINUS: return "-";
+    case SDLK_KP_DIVIDE: return "/";
+    case SDLK_PAUSE: return "Pause";
+    case SDLK_CAPSLOCK: return "CapsLock";
+    case SDLK_NUMLOCKCLEAR: return "NumLock";
+    case SDLK_SCROLLLOCK: return "ScrollLock";
     case SDLK_LSHIFT: case SDLK_RSHIFT: return "Shift";
     case SDLK_LCTRL: case SDLK_RCTRL: return "Control";
     case SDLK_LALT: case SDLK_RALT: return "Alt";
@@ -641,6 +693,7 @@ bool Platform::pollEvents() {
             pointerEvents_.push_back({"mouseup", pointerX_, pointerY_, button, pointerButtons_, 0, 0, true});
           }
           keysDown_.clear(); keysPressed_.clear(); keyEvents_.clear();
+          heldKeypadKeys_.fill(0);
           gamepadDown_.clear(); gamepadPressed_.clear();
           down_ = pressed_ = 0;
           break;
@@ -687,16 +740,33 @@ bool Platform::pollEvents() {
     bool isDown = false;
     if (event.type == SDL_KEYDOWN || event.type == SDL_KEYUP) {
       if (!windowFocused_) continue;
-      action = actionForKey(event.key.keysym.sym);
       isDown = event.type == SDL_KEYDOWN;
-      const int code = browserKeyCode(event.key.keysym.sym);
+      SDL_Keycode key = event.key.keysym.sym;
+      if (key >= SDLK_KP_1 && key <= SDLK_KP_PERIOD) {
+        // SDL orders these keys 1 through 9, then 0 and decimal. Keep keyup
+        // paired with keydown even if Shift or Num Lock changes mid-press.
+        static constexpr SDL_Keycode navigation[] = {
+          SDLK_END, SDLK_DOWN, SDLK_PAGEDOWN, SDLK_LEFT, SDLK_CLEAR, SDLK_RIGHT,
+          SDLK_HOME, SDLK_UP, SDLK_PAGEUP, SDLK_INSERT, SDLK_DELETE
+        };
+        const auto index = key - SDLK_KP_1;
+        auto& held = heldKeypadKeys_[index];
+        if (!held) {
+          const auto mod = event.key.keysym.mod;
+          held = (mod & KMOD_NUM) && !(mod & KMOD_SHIFT) ? key : navigation[index];
+        }
+        key = held;
+        if (!isDown) held = 0;
+      }
+      action = actionForKey(key);
+      const int code = browserKeyCode(key);
       if (code) {
         const bool alreadyDown = std::find(keysDown_.begin(), keysDown_.end(), code) != keysDown_.end();
         if (isDown && !alreadyDown && !event.key.repeat) keysPressed_.push_back(code);
         setPhysical(keysDown_, code, isDown);
         keyEvents_.push_back({code, isDown, event.key.repeat != 0,
           (event.key.keysym.mod & KMOD_CAPS) != 0, browserCode(event.key.keysym.scancode),
-          browserKey(event.key.keysym.sym), (event.key.keysym.mod & KMOD_SHIFT) != 0,
+          browserKey(key, event.key.keysym.mod), (event.key.keysym.mod & KMOD_SHIFT) != 0,
           (event.key.keysym.mod & KMOD_CTRL) != 0,
           (event.key.keysym.mod & KMOD_ALT) != 0,
           (event.key.keysym.mod & KMOD_GUI) != 0, {}});

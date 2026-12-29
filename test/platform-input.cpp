@@ -145,6 +145,60 @@ int main(int argc, char** argv) {
   event.key.keysym.sym = SDLK_a;
   if (SDL_PushEvent(&event) != 1 || !platform.pollEvents()) return 1;
   if (platform.keysPressed().empty() || platform.keysPressed().back() != 65) return 1;
+  for (const auto modifiers : {KMOD_NONE, KMOD_LSHIFT, KMOD_CAPS, static_cast<SDL_Keymod>(KMOD_LSHIFT | KMOD_CAPS)}) {
+    event.key.keysym.mod = modifiers;
+    const bool uppercase = modifiers == KMOD_LSHIFT || modifiers == KMOD_CAPS;
+    if (SDL_PushEvent(&event) != 1 || !platform.pollEvents() ||
+        platform.keyEvents().back().key != (uppercase ? "A" : "a") ||
+        platform.keyEvents().back().keyCode != 65) return 1;
+  }
+  const struct { SDL_Keycode sym; int keyCode; const char* code; const char* key; Uint16 mod = 0; } bindings[] = {
+    {SDLK_1, 49, "Digit1", "!", KMOD_LSHIFT},
+    {SDLK_0, 48, "Digit0", ")", KMOD_RSHIFT | KMOD_CAPS},
+    {SDLK_SLASH, 191, "/", "?", KMOD_RSHIFT},
+    {SDLK_SLASH, 191, "/", "/", KMOD_CAPS},
+    {SDLK_KP_0, 45, "Numpad0", "Insert"},
+    {SDLK_KP_1, 35, "Numpad1", "End"},
+    {SDLK_KP_2, 40, "Numpad2", "ArrowDown"},
+    {SDLK_KP_3, 34, "Numpad3", "PageDown"},
+    {SDLK_KP_4, 37, "Numpad4", "ArrowLeft"},
+    {SDLK_KP_5, 12, "Numpad5", "Clear"},
+    {SDLK_KP_6, 39, "Numpad6", "ArrowRight"},
+    {SDLK_KP_7, 36, "Numpad7", "Home"},
+    {SDLK_KP_8, 38, "Numpad8", "ArrowUp"},
+    {SDLK_KP_9, 33, "Numpad9", "PageUp"},
+    {SDLK_KP_PERIOD, 46, "NumpadDecimal", "Delete"},
+    {SDLK_KP_PERIOD, 110, "NumpadDecimal", ".", KMOD_NUM},
+    {SDLK_KP_COMMA, 110, "NumpadComma", "."},
+    {SDLK_KP_1, 97, "Numpad1", "1", KMOD_NUM},
+    {SDLK_KP_1, 35, "Numpad1", "End", KMOD_NUM | KMOD_LSHIFT},
+    {SDLK_KP_MULTIPLY, 106, "NumpadMultiply", "*"},
+    {SDLK_KP_PLUS, 107, "NumpadAdd", "+"},
+    {SDLK_KP_MINUS, 109, "NumpadSubtract", "-"},
+    {SDLK_KP_DIVIDE, 111, "NumpadDivide", "/"},
+    {SDLK_PAUSE, 19, "Pause", "Pause"},
+    {SDLK_CAPSLOCK, 20, "CapsLock", "CapsLock"},
+    {SDLK_NUMLOCKCLEAR, 144, "NumLock", "NumLock"},
+    {SDLK_SCROLLLOCK, 145, "ScrollLock", "ScrollLock"},
+  };
+  for (const auto& binding : bindings) {
+    for (const auto type : {SDL_KEYDOWN, SDL_KEYUP}) {
+      event = {};
+      event.type = type;
+      event.key.keysym.sym = binding.sym;
+      event.key.keysym.mod = binding.mod;
+      if (type == SDL_KEYUP && binding.sym == SDLK_KP_3) event.key.keysym.mod = KMOD_NUM;
+      event.key.keysym.scancode = SDL_GetScancodeFromKey(binding.sym);
+      platform.clearKeyEvents();
+      if (SDL_PushEvent(&event) != 1 || !platform.pollEvents() || platform.keyEvents().size() != 1) return 1;
+      const auto& key = platform.keyEvents().front();
+      if (key.keyCode != binding.keyCode || key.code != binding.code || key.key != binding.key ||
+          key.down != (type == SDL_KEYDOWN)) {
+        std::cerr << binding.code << " expected " << binding.key << ", got " << key.key << " (" << key.keyCode << ")\n";
+        return 1;
+      }
+    }
+  }
   platform.consumePressed();
   if ((platform.inputState() & escapePressed) != 0) {
     std::cerr << "consumePressed did not clear the pressed edge\n";

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <utility>
@@ -76,6 +77,7 @@ class Platform {
   std::uint16_t pressed_ = 0;
   std::vector<int> exitHotkeys_;
   std::vector<int> keysDown_;
+  std::array<std::int32_t, 11> heldKeypadKeys_{};
   std::vector<int> keysPressed_;
   std::vector<KeyEvent> keyEvents_;
   std::vector<PointerEvent> pointerEvents_;
