@@ -103,6 +103,7 @@
       'setupInputIcon','setupShadow','setupEventcon','createHorrorEffect','setHorrorEffectToValue']) {
       writer(Game_CharacterBase.prototype, name, wake);
     }
+    writer(Game_Character.prototype, 'getRandomNPCGraphic', wake);
     for (var method of ['setCharacter','addChild','addChildAt','refreshMiniLabel',
       'startAnimation','startBalloon','createHorrorNoise','createHorrorGlitch','createHorrorTV']) {
       writer(prototype, method, wakeSprite);

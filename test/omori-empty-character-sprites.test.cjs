@@ -13,7 +13,8 @@ function fixture(){
    else this._character._balloonPlaying=false;
   }
  }setCharacter(c){this._character=c;}refreshMiniLabel(){this._miniLabel._text='label';}destroy(){this._destroyed=true;if(this.parent)this.parent.children.splice(this.parent.children.indexOf(this),1);this.parent=null;}}
- var character=new Game_CharacterBase(),map=new Tilemap(),sprite=new Sprite_Character(character);map.addChild(sprite);
+ class Game_Character extends Game_CharacterBase{getRandomNPCGraphic(){this.name='FA_PizzaPeople_02';}}
+ var character=new Game_Character(),map=new Tilemap(),sprite=new Sprite_Character(character);map.addChild(sprite);
  `,c);
  vm.runInContext(fs.readFileSync(require.resolve('../patches/omori/empty-character-sprites.js'),'utf8'),c);
  return {c,run(s){return vm.runInContext(s,c);}};
@@ -23,6 +24,9 @@ test('empty presentation parks after an ordinary update and image writes restore
  assert.equal(f.run('sprite.parent.visible'),false);assert.equal(f.run('typeof sprite.parent.update'),'undefined');
  f.run("character.setImage('hero')");assert.equal(f.run('sprite.parent===map'),true);f.run('sprite.update()');assert.equal(f.run('sprite.parent===map'),true);
  f.run("character.setImage('');sprite.update()");assert.equal(f.run('sprite.parent===map'),false);
+ f.run('character.getRandomNPCGraphic();map.update()');
+ assert.equal(f.run('sprite.parent===map'),true);
+ assert.equal(f.run('sprite.calls'),4);
 });
 test('effects, children, labels, external sources and nonempty graphics remain ordinary',()=>{
  for(const setup of ["character.name='hero'",'character.tile=1','character.animation=1','character.balloon=1',
