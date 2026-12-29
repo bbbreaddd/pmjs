@@ -99,3 +99,22 @@ test('uniform animated geometry stays bounded by the visible window',()=>{
   assert.equal(view.animatedLayer.pointsBuf.length,54);
   assert.equal(f.api.staticLayerDiagnostics(f.map).cacheBytes,0);
 });
+
+test('animated windows look up each distinct tile once and rebuild only when a frame or the window changes',()=>{
+  const f=fixture();
+  f.map._mapWidth=100;f.map._mapHeight=100;
+  for(const meta of f.map.tiledData.layers)meta.data=new Array(10000).fill(3).map((gid,index)=>index%97===0?0:gid);
+  f.api.prepare(f.map,5,5);
+  const view=f.context.PMJS.pixi4.tileWindow(f.layers[0].children[0]).animatedLayer;
+  let lookups=0,shown=null;const original=f.map._getAnimTileId;
+  f.map._getAnimTileId=function(texture,local){lookups++;return shown===null?original.call(this,texture,local):shown;};
+  f.api.staticLayers(f.map,5,5);
+  const perFrame=lookups,generation=view._pmjsNativeGeneration,before=view.pointsBuf;
+  assert.ok(before.length>9*perFrame,'many cells share the looked up tile');
+  f.api.staticLayers(f.map,5,5);
+  assert.equal(lookups,2*perFrame);assert.equal(view._pmjsNativeGeneration,generation);assert.equal(view.pointsBuf,before);
+  shown=0;f.api.staticLayers(f.map,5,5);shown=1;f.api.staticLayers(f.map,5,5);
+  const changed=view._pmjsNativeGeneration;assert.ok(changed>generation);
+  f.api.staticLayers(f.map,5,5);assert.equal(view._pmjsNativeGeneration,changed);
+  f.api.staticLayers(f.map,6,5);assert.equal(view._pmjsNativeGeneration,changed+1);
+});

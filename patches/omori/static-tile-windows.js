@@ -168,6 +168,16 @@
       }
       return true;
     }
+    function animatedView(source,sx,sy,columns,rows){
+      var view={sx:sx,sy:sy,columns:columns,rows:rows,cells:[],kinds:[]},kinds=new Map();
+      for(var cell of source.animated){
+        if(cell.x<sx || cell.x>=sx+columns || cell.y<sy || cell.y>=sy+rows)continue;
+        var key=cell.texture*0x10000000+cell.local,kind=kinds.get(key);
+        if(!kind){kind={texture:cell.texture,local:cell.local,frame:null};kinds.set(key,kind);view.kinds.push(kind);}
+        view.cells.push({cell:cell,kind:kind});
+      }
+      return view;
+    }
     api.staticLayers=function(map,x,y,size){
       var plan=plans.get(map);
       if(PMJS.pixi4.tilePointRevision!==revision){if(plan && !plan.revoked)detach(map,plan);return null;}
@@ -182,17 +192,23 @@
         if(source.uniform){sx=Math.max(0,Math.min(columns,-x));sy=Math.max(0,Math.min(rows,-y));
           columns=Math.max(0,Math.min(size[0],plan.width-x)-sx);rows=Math.max(0,Math.min(size[1],plan.height-y)-sy);ox=oy=0;}
         if(entry.animatedLayer){
-          var points=[],frames=[];
-          for(var cell of source.animated){
-            if(cell.x<sx || cell.x>=sx+columns || cell.y<sy || cell.y>=sy+rows)continue;
-            var frame=map._getAnimTileId(cell.texture,cell.local);frames.push(frame);
-            points.push(frame%cell.columns*plan.tw,Math.floor(frame/cell.columns)*plan.th,
-              cell.x*plan.tw-ox,cell.y*plan.th-oy,plan.tw,plan.th,0,0,cell.texture);
+          var view=entry.animatedView,changed=false;
+          if(!view || view.sx!==sx || view.sy!==sy || view.columns!==columns || view.rows!==rows){
+            view=entry.animatedView=animatedView(source,sx,sy,columns,rows);changed=true;
           }
-          var signature=JSON.stringify([sx,sy,columns,rows,frames]);
-          if(entry.animationSignature!==signature){
+          // Every cell showing one tile shows the same frame, so only the distinct tiles are looked up.
+          for(var kind of view.kinds){
+            var frame=map._getAnimTileId(kind.texture,kind.local);
+            if(frame!==kind.frame){kind.frame=frame;changed=true;}
+          }
+          if(changed){
+            var points=[];
+            for(var item of view.cells){
+              var shown=item.kind.frame,cell=item.cell;
+              points.push(shown%cell.columns*plan.tw,Math.floor(shown/cell.columns)*plan.th,
+                cell.x*plan.tw-ox,cell.y*plan.th-oy,plan.tw,plan.th,0,0,cell.texture);
+            }
             entry.animatedLayer.pointsBuf=points;entry.animatedLayer._pmjsNativeGeneration++;
-            entry.animationSignature=signature;
           }
         }
         if(entry.x!==null && entry.sx===sx && entry.sy===sy && entry.columns===columns && entry.rows===rows){stats.viewReuses++;continue;}
