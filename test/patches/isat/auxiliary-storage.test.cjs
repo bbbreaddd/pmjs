@@ -41,12 +41,12 @@ function setup(t, inputs = {}) {
       },
       exists(id) {
         const name = this.localFilePath(id).slice(6), host = context.NativeHost.storage;
-        return host.exists(name) || (host.exists(name + '.bak') && !host.exists(name + '.deleted'));
+        return host.exists(name);
       },
       load(id) {
         calls.push(id);
         const name = this.localFilePath(id).slice(6), host = context.NativeHost.storage;
-        const raw = host.readText(name) ?? (host.exists(name + '.deleted') ? null : host.readText(name + '.bak'));
+        const raw = host.readText(name);
         return raw === null || raw === 'bad-compression' ? null : Buffer.from(raw, 'base64').toString();
       },
       save(id, json) { context.NativeHost.storage.writeText(this.localFilePath(id).slice(6), encode(json)); },
@@ -123,6 +123,17 @@ test('malformed settings are preserved uniquely and use the final default apply 
   }
 });
 
+test('malformed settings with distinct invalid UTF-8 keep separate byte-exact copies', t => {
+  const { context: c, storage } = setup(t);
+  storage.writeBytes('settings.rpgsave.corrupt', Buffer.from([0xff]));
+  storage.writeBytes('settings.rpgsave', Buffer.from([0xfe]));
+  c.ConfigManager.load();
+  c.ConfigManager.load();
+  assert.deepEqual(storage.readBytes('settings.rpgsave.corrupt'), Buffer.from([0xff]));
+  assert.deepEqual(storage.readBytes('settings.rpgsave.corrupt.1'), Buffer.from([0xfe]));
+  assert.equal(storage.exists('settings.rpgsave.corrupt.2'), false);
+});
+
 test('bad save indexes recover real slots and metadata without changing game state or save bytes', t => {
   for (const raw of [encode('{broken'), encode('{}'), encode('null'), 'bad-compression']) {
     const first = encode(slot('First'));
@@ -158,13 +169,13 @@ test('read, preservation, slot-read and repair-write failures stay visible and r
   for (const which of ['read', 'preserve', 'slot', 'repair']) {
     const { context: c, storage } = setup(t, { 'index.rpgsave': raw, 'file1.rpgsave': encode(slot('One')) });
     const originalRead = storage.readText;
-    const originalWrite = storage.writeText;
+    const originalWrite = storage.writeBytes;
     c.NativeHost.storage = { ...storage,
       readText(name) {
         if (which === 'read' || (which === 'slot' && name === 'file1.rpgsave')) throw failure;
         return originalRead.call(storage, name);
       },
-      writeText(name, value) {
+      writeBytes(name, value) {
         if (which === 'preserve' || (which === 'repair' && name === 'index.rpgsave')) throw failure;
         return originalWrite.call(storage, name, value);
       },
@@ -174,24 +185,24 @@ test('read, preservation, slot-read and repair-write failures stay visible and r
     assert.equal(storage.readText('file1.rpgsave'), encode(slot('One')));
   }
   const { context: c, storage, configs } = setup(t, { 'settings.rpgsave': raw });
-  c.NativeHost.storage = { ...storage, writeText() { throw failure; } };
+  c.NativeHost.storage = { ...storage, writeBytes() { throw failure; } };
   assert.throws(() => c.ConfigManager.load(), error => error === failure);
   assert.equal(configs.length, 0);
   assert.equal(storage.readText('settings.rpgsave'), raw);
 });
 
-test('malformed backup-only auxiliary records retain the original backup during recovery', t => {
+test('missing auxiliary records leave guest backups untouched during recovery', t => {
   const raw = encode('{broken');
   const { context: c, storage } = setup(t, { 'settings.rpgsave.bak': raw,
     'index.rpgsave.bak': raw, 'file1.rpgsave': encode(slot('Backup index')) });
   assert.equal(c.ConfigManager.load(), 'applied');
   assert.equal(storage.readText('settings.rpgsave'), null);
   assert.equal(storage.readText('settings.rpgsave.bak'), raw);
-  assert.equal(storage.readText('settings.rpgsave.bak.corrupt'), raw);
+  assert.equal(storage.readText('settings.rpgsave.bak.corrupt'), null);
   const info = c.DataManager.loadGlobalInfo();
   assert.equal(info[1].characters[0][0], 'Backup index');
   assert.equal(storage.readText('index.rpgsave.bak'), raw);
-  assert.equal(storage.readText('index.rpgsave.bak.corrupt'), raw);
+  assert.equal(storage.readText('index.rpgsave.bak.corrupt'), null);
 });
 
 test('a missing or empty index discovers existing slots but leaves an empty save directory untouched', t => {

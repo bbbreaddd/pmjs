@@ -28,9 +28,9 @@ function setup(t, inputs = {}) {
       localFileDirectoryPath() { return '/save/'; },
       localFilePath(id) { return '/save/file' + id + '.rpgsave'; },
       exists(id) { const name = this.localFilePath(id).slice(6);
-        return storage.exists(name) || (storage.exists(name + '.bak') && !storage.exists(name + '.deleted')); },
+        return storage.exists(name); },
       load(id) { const name = this.localFilePath(id).slice(6);
-        const raw = storage.readText(name) ?? (storage.exists(name + '.deleted') ? null : storage.readText(name + '.bak'));
+        const raw = storage.readText(name);
         return raw === null ? null : context.LZString.decompressFromBase64(raw); },
       save(id, json) {
         saves.push({ id, json });
@@ -177,6 +177,16 @@ test('bad JSON, bad record shape and failed decompression preserve bytes before 
   }
 });
 
+test('invalid UTF-8 survives persistent recovery and legacy import byte for byte', t => {
+  const bytes = Buffer.from([0xff, 0xfe, 0x41, 0x42, 0xbc]);
+  for (const filename of ['persistent.rpgsave', 'filePersistent.rpgsave']) {
+    const { context: c, storage } = setup(t);
+    storage.writeBytes(filename, bytes);
+    c.StorageManager.load('Persistent');
+    assert.deepEqual(storage.readBytes('persistent.rpgsave.corrupt'), bytes);
+  }
+});
+
 test('recovers a valid backup before resetting progress and preserves a malformed legacy import', t => {
   const broken = encode('{broken'), good = encode(record(3));
   const { context: c, storage, warnings } = setup(t, { 'persistent.rpgsave': broken,
@@ -203,7 +213,7 @@ test('failed preservation and migration leave originals intact and expose storag
   const raw = encode('{broken'); const failure = new Error('ENOSPC');
   for (const filename of ['persistent.rpgsave', 'filePersistent.rpgsave']) {
     const { context: c, storage } = setup(t, { [filename]: raw });
-    c.NativeHost.storage = { ...storage, writeText() { throw failure; } };
+    c.NativeHost.storage = { ...storage, writeBytes() { throw failure; } };
     assert.throws(() => c.StorageManager.load('Persistent'), error => error === failure);
     assert.equal(storage.readText(filename), raw);
   }
@@ -223,7 +233,7 @@ test('persistent save failure returns false and is visible; other save failures 
 test('valid canonical progress remains readable on read-only storage even with a conflicting legacy record', t => {
   const { context: c, storage } = setup(t, { 'persistent.rpgsave': encode(record(2)),
     'filePersistent.rpgsave': encode(record(3)) });
-  c.NativeHost.storage = { ...storage, writeText() { throw new Error('EROFS'); } };
+  c.NativeHost.storage = { ...storage, writeBytes() { throw new Error('EROFS'); } };
   assert.equal(c.StorageManager.load('Persistent'), record(2));
 });
 

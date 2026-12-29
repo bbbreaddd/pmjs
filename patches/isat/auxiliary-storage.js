@@ -14,20 +14,20 @@
 
   function preserve(id) {
     var name = StorageManager.localFilePath(id).replace(/^\/save\//, '');
-    var raw = NativeHost.storage.readText(name);
+    var raw = NativeHost.storage.readBytes(name);
     var source = name;
     if (raw === null) {
       source += '.bak';
-      raw = NativeHost.storage.readText(source);
+      raw = NativeHost.storage.readBytes(source);
     }
     if (raw === null) throw new Error('unreadable auxiliary source disappeared: ' + name);
     var target = source + '.corrupt';
     var index = 1;
     while (NativeHost.storage.exists(target)) {
-      if (NativeHost.storage.readText(target) === raw) return target;
+      if (raw.equals(NativeHost.storage.readBytes(target))) return target;
       target = source + '.corrupt.' + index++;
     }
-    NativeHost.storage.writeText(target, raw);
+    NativeHost.storage.writeBytes(target, raw);
     return target;
   }
 

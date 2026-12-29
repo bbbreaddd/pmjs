@@ -49,7 +49,7 @@ PMJS.isatSourcePatches.register('js/plugins/JKL_PersistentData.js', 'persistent 
     var target = name + '.corrupt';
     var index = 1;
     while (NativeHost.storage.exists(target)) target = name + '.corrupt.' + index++;
-    NativeHost.storage.writeText(target, raw);
+    NativeHost.storage.writeBytes(target, raw);
     return target;
   }
 
@@ -58,13 +58,13 @@ PMJS.isatSourcePatches.register('js/plugins/JKL_PersistentData.js', 'persistent 
     if (NativeHost.storage.exists(legacy) &&
         !NativeHost.storage.exists(legacy + '.deleted') &&
         !NativeHost.storage.exists(name + '.deleted')) {
-      var raw = NativeHost.storage.readText(legacy);
+      var raw = NativeHost.storage.readBytes(legacy);
       if (!manager.exists('Persistent')) {
-        NativeHost.storage.writeText(name, raw);
-        NativeHost.storage.writeText(imported, raw);
-      } else if (NativeHost.storage.readText(name) !== raw &&
-                 NativeHost.storage.readText(imported) !== raw) {
-        conflict = true;
+        NativeHost.storage.writeBytes(name, raw);
+        NativeHost.storage.writeBytes(imported, raw);
+      } else if (!raw.equals(NativeHost.storage.readBytes(name))) {
+        var previousImport = NativeHost.storage.readBytes(imported);
+        conflict = previousImport === null || !raw.equals(previousImport);
       }
     }
     initialized = true;
@@ -108,11 +108,11 @@ PMJS.isatSourcePatches.register('js/plugins/JKL_PersistentData.js', 'persistent 
           return json;
         } catch (error) {
           conflict = false;
-          var raw = NativeHost.storage.readText(name);
+          var raw = NativeHost.storage.readBytes(name);
           var source = name;
           if (raw === null) {
             source = name + '.bak';
-            raw = NativeHost.storage.readText(source);
+            raw = NativeHost.storage.readBytes(source);
           }
           if (raw === null) throw error;
           var kept = preserve(source, raw);
