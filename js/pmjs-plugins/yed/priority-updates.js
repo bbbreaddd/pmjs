@@ -30,8 +30,12 @@
         })) return false;
     methods.forEach(function(entry) { entry[3] = entry[0][entry[1]]; });
     function idle(child) {
+      return child.layerId === -1 && child._hiding === true && child.visible === false && quiet(child);
+    }
+    // An update of such a tile, shown or not, would leave it as it is.
+    function quiet(child) {
       var filters = child._horrorFilters;
-      return child.layerId === -1 && child._hiding === true && child.visible === false &&
+      return child.visible === !child._hiding &&
         child.children && child.children.length === 0 &&
         Array.isArray(child._animationSprites) && child._animationSprites.length === 0 &&
         !child._horrorFiltersSource && (!filters || !filters.noiseFilter && !filters.glitchFilter && !filters.tvFilter) &&
@@ -78,7 +82,7 @@
       for (var index = 0; index < count; index++) {
         var child = this.children[index];
         if (!child) continue;
-        if (entry.members.has(child) && idle(child)) {
+        if (child.layerId !== undefined && entry.members.has(child) && quiet(child)) {
           stats.skipped++;
         } else if (child.update) { stats.ordinary++; child.update(); }
       }

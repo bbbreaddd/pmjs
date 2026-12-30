@@ -397,15 +397,17 @@
   function updatePositions(map, x, y) {
     var ox = map.roundPixels ? Math.floor(map.origin.x) : map.origin.x;
     var oy = map.roundPixels ? Math.floor(map.origin.y) : map.origin.y;
+    var layers = map.tiledData.layers, left = x * map._tileWidth, top = y * map._tileHeight;
     map._layers.forEach(function(layer) {
-      var meta = map.tiledData.layers[layer.layerId];
-      layer.position.x = x * map._tileWidth - ox + (meta.offsetx || 0);
-      layer.position.y = y * map._tileHeight - oy + (meta.offsety || 0);
+      var meta = layers[layer.layerId];
+      layer.position.x = left - ox + (meta.offsetx || 0);
+      layer.position.y = top - oy + (meta.offsety || 0);
     });
-    for (var index = 0; index < (map._pmjsActivePriorityTileCount || 0); index++) {
-      var sprite = map._priorityTiles[index], meta = map.tiledData.layers[sprite.layerId];
-      sprite.x = sprite.origX + x * map._tileWidth - ox + (meta.offsetx || 0) + sprite.width / 2;
-      sprite.y = sprite.origY + y * map._tileHeight - oy + (meta.offsety || 0) + sprite.height;
+    var sprites = map._priorityTiles;
+    for (var index = 0, count = map._pmjsActivePriorityTileCount || 0; index < count; index++) {
+      var sprite = sprites[index], meta = layers[sprite.layerId];
+      sprite.x = sprite.origX + left - ox + (meta.offsetx || 0) + sprite.width / 2;
+      sprite.y = sprite.origY + top - oy + (meta.offsety || 0) + sprite.height;
     }
     return true;
   }
