@@ -5,10 +5,14 @@
   PMJS.phases.on('afterGuestPlugins', id, function() {
     if (!PMJS.optimizations.isEnabled(id)) return;
     var original = Sprite_Picture.prototype.update, skipped = 0;
+    function hasFilters(filters) {
+      for (var key in filters) if (Object.prototype.hasOwnProperty.call(filters, key)) return true;
+      return false;
+    }
     Sprite_Picture.prototype.update = function() {
       if (this.constructor === Sprite_Picture && !this.visible && this.bitmap === null &&
           this._pictureName === '' && !this.picture() && !this.children.length &&
-          !this._horrorFiltersSource && !Object.keys(this._horrorFilters || {}).length &&
+          !this._horrorFiltersSource && !hasFilters(this._horrorFilters) &&
           !(this.filters && this.filters.length)) {
         skipped++;
         return;

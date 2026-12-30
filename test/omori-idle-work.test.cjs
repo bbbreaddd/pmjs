@@ -30,7 +30,7 @@ test('empty pictures skip only after cleanup; showing, children and effects keep
   run('s.update();s.update()');assert.equal(run('s.calls'),1);
   run("picture={name:'shown'};s.update()");assert.equal(run('s.visible'),true);assert.equal(run('s.calls'),2);
   run('picture=null;s.update();s.update()');assert.equal(run('s.calls'),3);
-  for(const action of ['s.children=[{}]','s._horrorFiltersSource={}','s._horrorFilters={noiseFilter:{}}','s.filters=[{}]']){
+  for(const action of ['s.children=[{}]','s._horrorFiltersSource={}','s._horrorFilters={noiseFilter:{}}','s._horrorFilters={other:null}','s.filters=[{}]']){
     const r=fixture('empty-picture-sprites',setup);r('s.update();'+action+';s.update()');assert.equal(r('s.calls'),2,action);
   }
 });
