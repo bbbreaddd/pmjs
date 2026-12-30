@@ -346,7 +346,35 @@
     return true;
   }
 
-  function updateAnimation(map) {
+  // YED replaces the duration table on setup. IDs are local to a tileset
+  // but the clocks are shared, so process duplicate IDs in tileset order.
+  var animationIndexes = new WeakMap();
+  function advanceFrames(map) {
+    var sets = map.tiledData.tilesets, clocks = map._animDuration;
+    var index = animationIndexes.get(clocks);
+    if (!index) {
+      index = [];
+      animationIndexes.set(clocks, index);
+    }
+    for (var i = 0; i < sets.length; i++) {
+      var tiles = sets[i].tiles;
+      if (!tiles) continue;
+      var group = index[i];
+      if (!group || group.tiles !== tiles) {
+        var ids = Object.keys(tiles).filter(function(key) { return tiles[key].animation; });
+        group = index[i] = {tiles: tiles, ids: ids};
+      }
+      for (var j = 0; j < group.ids.length; j++) {
+        var key = group.ids[j], animation = tiles[key]?.animation;
+        if (!animation) continue;
+        var frame = map._animFrame[key];
+        if (!animation[frame]) map._animFrame[key] = frame = 0;
+        if (clocks[key] <= 0) clocks[key] = animation[frame].duration / 1000 * 60;
+      }
+    }
+  }
+
+  function updateAnimation(map, reviewedFrames) {
     if (!supported(map)) return false;
     var changed = null;
     for (var key in map._animDuration) {
@@ -359,7 +387,8 @@
       }
     }
     if (changed) {
-      map._updateAnimFrames();
+      if (reviewedFrames && map._updateAnimFrames === reviewedFrames) advanceFrames(map);
+      else map._updateAnimFrames();
       if (map._lastBitmapLength !== undefined && map.bitmaps.length !== map._lastBitmapLength) map.refresh();
       map._pmjsChangedAnimKeys = changed;
       map._needsAnimRepaint = true;

@@ -184,6 +184,37 @@ test('normalization runs only at expiration and invalidation rebuilds retained s
   assert.equal(rect.calls, 8);
 });
 
+test('indexed animation preserves local ID collisions, live durations and new setups', () => {
+  const { api, map } = fixture();
+  const first = map.tiledData.tilesets[0];
+  const second = { ...first, firstgid: 17 };
+  const animation = [{ duration: 100 }, { duration: 150 }];
+  first.tiles = { 0: { animation }, 3: {} };
+  second.tiles = { 0: { animation: [{ duration: 200 }] } };
+  map.tiledData.tilesets.push(second);
+  const reviewed = map._updateAnimFrames;
+  api.updateAnimation(map, reviewed);
+  assert.equal(map._animFrame[0], 0, 'second tileset wraps the shared frame');
+  assert.equal(map._animDuration[0], 9, 'first tileset sets the duration');
+  animation[1].duration = 50;
+  map._animDuration[0] = 1;
+  api.updateAnimation(map, reviewed);
+  assert.equal(map._animDuration[0], 3);
+  first.tiles = { 0: { animation: [{ duration: 250 }] }, 3: {} };
+  map._animDuration[0] = 1;
+  api.updateAnimation(map, reviewed);
+  assert.equal(map._animDuration[0], 15);
+  first.tiles[3].animation = animation;
+  map._animDuration = { 0: 15, 3: 1 };
+  map._animFrame = { 0: 0, 3: 0 };
+  api.updateAnimation(map, reviewed);
+  assert.equal(map._animDuration[3], 3);
+  map._updateAnimFrames = () => { map._animDuration[3] = 77; };
+  map._animDuration[3] = 1;
+  api.updateAnimation(map, reviewed);
+  assert.equal(map._animDuration[3], 77);
+});
+
 test('animation sees current own durations and merges expirations before repaint', () => {
   const { api, map } = fixture();
   map._animDuration = Object.assign(Object.create({ inherited: 1 }), { 0: 1, 4: 2 });

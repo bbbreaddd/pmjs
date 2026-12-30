@@ -208,7 +208,7 @@
       };
       wrap('_paintAllTiles', function(x, y) { return retained.paint(this, x, y); });
       wrap('_updateLayerPositions', function(x, y) { return retained.updatePositions(this, x, y); });
-      if (animation) wrap('_updateAnim', function() { return retained.updateAnimation(this); }, animationEligible);
+      if (animation) wrap('_updateAnim', function() { return retained.updateAnimation(this, original._updateAnimFrames); }, animationEligible);
       wrap('updateTransform', function() {
         if (!prepare(this)) return false;
         PIXI.Container.prototype.updateTransform.call(this);
