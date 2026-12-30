@@ -9,6 +9,7 @@
     "numeric-helpers.js",
     "tiled-collision.js",
     "menu-background.js",
+    "background-blur.js",
     "timing.js",
     "search-data-sources.js",
     "search-limit.js",
