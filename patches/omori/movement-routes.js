@@ -17,14 +17,53 @@
     var copied=0;
     PMJS.omoriEmptyMovementRoutes={diagnostics:function(){return {copied:copied};}};
     var methods=Object.keys(JsonEx).filter(function(key){return typeof JsonEx[key]==='function';}).map(function(key){return [key,JsonEx[key]];});
-    function plain(value,keys) {
-      if (!value || isProxy(value) || Object.getPrototypeOf(value)!==Object.prototype) return false;
-      var names=Reflect.ownKeys(value);
-      return names.length===keys.length && names.every(function(key) {
-        var d=Object.getOwnPropertyDescriptor(value,key);
-        return keys.includes(key) && d.enumerable && d.configurable && d.writable && 'value' in d;
-      });
+    // Counts the objects and arrays of a tree that JSON keeps exactly, or returns 0 for any other value.
+    function countPlain(value,seen) {
+      var array=Array.isArray(value);
+      if (isProxy(value) || seen.has(value) || seen.size>=4096 ||
+          Object.getPrototypeOf(value)!==(array?Array.prototype:Object.prototype)) return 0;
+      seen.add(value);
+      var keys=Reflect.ownKeys(value);
+      if (array && (keys.length!==value.length+1 || keys[value.length]!=='length')) return 0;
+      for (var i=0,count=array?value.length:keys.length;i<count;i++) {
+        var key=keys[i], d=Object.getOwnPropertyDescriptor(value,key);
+        if (typeof key!=='string' || key[0]==='@' || key==='__proto__' || key==='hasOwnProperty' || key==='constructor' || key==='toJSON' ||
+            !d.enumerable || !d.configurable || !d.writable || !('value' in d)) return 0;
+        var child=d.value;
+        if (child!==null && typeof child==='object') { if (!countPlain(child,seen)) return 0; }
+        else if (!scalar(child)) return 0;
+      }
+      return seen.size;
     }
+    function scalar(value) {
+      return value===null || typeof value==='string' || typeof value==='boolean' ||
+        typeof value==='number' && Number.isFinite(value) && !Object.is(value,-0);
+    }
+    var containers=0;
+    // The map data owns the route, and a character only ever changes its copy. The complete check above
+    // therefore runs once for each route; a value that JSON would change still ends the copy here.
+    function copy(value,depth) {
+      if (value===null || typeof value!=='object') return scalar(value) ? value : undefined;
+      var array=Array.isArray(value);
+      if (depth>16 || Object.getPrototypeOf(value)!==(array?Array.prototype:Object.prototype)) return undefined;
+      containers++;
+      var result, child;
+      if (array) {
+        result=[];
+        for (var i=0;i<value.length;i++) {
+          if ((child=copy(value[i],depth+1))===undefined) return undefined;
+          result.push(child);
+        }
+        return result;
+      }
+      result={};
+      for (var key of Object.keys(value)) {
+        if (key[0]==='@' || (child=copy(value[key],depth+1))===undefined) return undefined;
+        result[key]=child;
+      }
+      return result;
+    }
+    var checked=new WeakSet();
     function prototypes() {
       return Object.prototype.constructor===Object && Array.prototype.constructor===Array &&
         Object.getPrototypeOf(Array.prototype)===Object.prototype &&
@@ -34,23 +73,21 @@
     }
     Game_Character.prototype.setMoveRoute=function(route) {
       if (Yanfly.MoveRoute.Game_Character_setMoveRoute!==assign || !(this instanceof Game_Event) || !this.page() || this.page().moveRoute!==route ||
-          !prototypes() || JsonEx.maxDepth!==100 || !methods.every(function(entry){return JsonEx[entry[0]]===entry[1];}) ||
-          !plain(route,['list','repeat','skippable','wait']) ||
-          typeof route.repeat!=='boolean' || typeof route.skippable!=='boolean' || typeof route.wait!=='boolean' ||
-          !Array.isArray(route.list) || isProxy(route.list) || Object.getPrototypeOf(route.list)!==Array.prototype ||
-          Reflect.ownKeys(route.list).length!==2 || route.list.length!==1) return original.apply(this,arguments);
-      var element=Object.getOwnPropertyDescriptor(route.list,'0');
-      if(!element || !element.writable || !element.enumerable || !element.configurable || !('value' in element))return original.apply(this,arguments);
-      var command=element.value;
-      if (!plain(command,['code','parameters']) || command.code!==0 ||
-          !Array.isArray(command.parameters) || isProxy(command.parameters) || Object.getPrototypeOf(command.parameters)!==Array.prototype ||
-          command.parameters.length || Reflect.ownKeys(command.parameters).length!==1) return original.apply(this,arguments);
+          !route || typeof route!=='object' || !prototypes() || JsonEx.maxDepth!==100 ||
+          !methods.every(function(entry){return JsonEx[entry[0]]===entry[1];})) return original.apply(this,arguments);
       // Preserve the serializer's observable ID counter without building its graph.
       var counter=Object.getOwnPropertyDescriptor(JsonEx,'_id');
       if (!counter || !counter.writable || typeof counter.value!=='number') return original.apply(this,arguments);
-      JsonEx._id=5;
+      if (!checked.has(route)) {
+        if (Array.isArray(route) || !countPlain(route,new Set())) return original.apply(this,arguments);
+        checked.add(route);
+      }
+      containers=0;
+      var result=copy(route,0);
+      if (result===undefined) return original.apply(this,arguments);
+      JsonEx._id=containers+1;
       copied++;
-      assign.call(this,{list:[{code:0,parameters:[]}],repeat:route.repeat,skippable:route.skippable,wait:route.wait});
+      assign.call(this,result);
     };
   });
 })();
