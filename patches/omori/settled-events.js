@@ -118,7 +118,7 @@
       try { return updateEvents.apply(this, arguments); }
       finally { active = previous; }
     };
-    PMJS.omoriSettledEvents = { original: original, diagnostics: function() {
+    PMJS.omoriSettledEvents = { mayBeSlippery: mayBeSlippery, diagnostics: function() {
       return { settled: stats.settled, ordinary: stats.ordinary, slippery: slippery };
     } };
   });

@@ -32,6 +32,7 @@
     "character-glitch.js",
     "battle-pixi-transforms.js",
     "chain-skill-bitmap.js",
+    "settled-character-sprites.js",
     "empty-character-sprites.js",
     "step-prop-batches.js",
     "weather.js",
