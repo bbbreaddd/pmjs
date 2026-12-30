@@ -70,6 +70,9 @@
           sprite.y !== event.screenY() || !Number.isInteger(event.spriteOffsetX?.() ?? 0) ||
           !Number.isInteger(event.spriteOffsetY?.() ?? 0)) return null;
 
+      // Offscreen sprites can still hold an earlier pattern or facing.
+      const column = sprite.characterBlockX() + (stepping ? 0 : sprite.characterPatternX());
+      const row = sprite.characterBlockY() + sprite.characterPatternY();
       return {sprite, event, period, wait, direction: behavior === 'RIGHT TO LEFT' ? -1 : 1,
         pattern: event._pattern, counter: stepping ? event._animationCount : 0, behavior,
         x: sprite.x, y: sprite.y, realX: event._realX, realY: event._realY,
@@ -77,7 +80,7 @@
         page: event._pageIndex, facing: event._direction, index: event._characterIndex,
         priority: event._priorityType, z: sprite.z,
         texture: sprite.texture, name: event.characterName(), width: frame.width, height: frame.height,
-        u: stepping ? frame.x - event.pattern() * frame.width : frame.x, v: frame.y};
+        u: column * frame.width, v: row * frame.height};
     }
 
     function compileRun(state, entries) {

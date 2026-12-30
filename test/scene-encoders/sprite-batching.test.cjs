@@ -427,19 +427,21 @@ test('uniform sprite layers preserve each transformed quad and abandon changed m
   }
   const layer = {spritePrototype: proto, frames: 0, sprites: 0};
   const layers = c.PMJS.pixi4.uniformSpriteLayers;
-  function render() {
-    c.renderNativeStage(root, undefined, 1, false, false, null, {worldState: 'pixi', screen: true});
+  function render(renderer) {
+    c.renderNativeStage(root, undefined, 1, false, false, null, {worldState: 'pixi', screen: true, renderer});
     return submitted.at(-1);
   }
   function compare(expectedFrames) {
     layers.delete(Layer.prototype);
     const expected = render();
     layers.set(Layer.prototype, layer);
-    assert.deepEqual(render(), expected);
+    assert.deepEqual(render({screen: {width: 640, height: 480}, bindTexture() {}}), expected);
     assert.equal(layer.frames, expectedFrames);
   }
+  root.children[1].x = -80;
   compare(1);
   assert.equal(layer.sprites, 8);
+  root.children[1].x = 0;
   const changed = root.children[6];
   changed.alpha = 0.35;
   changed.texture = makeTexture(2, 100);
@@ -488,15 +490,15 @@ test('prepared uniform sprites preserve rounded transforms, alpha and geometry a
     s.y = -2.1;
     s.alpha = i === 3 ? 0 : 1 - i / 10;
   }
-  function render() {
-    c.renderNativeStage(root, undefined, 1, false, false, null, {worldState: 'pixi', screen: true});
+  function render(renderer) {
+    c.renderNativeStage(root, undefined, 1, false, false, null, {worldState: 'pixi', screen: true, renderer});
     return submitted.at(-1);
   }
   function compare(count) {
     pixi.uniformSpriteLayers.delete(Layer.prototype);
     const expected = render();
     pixi.uniformSpriteLayers.set(Layer.prototype, layer);
-    assert.deepEqual(render(), expected);
+    assert.deepEqual(render({screen: {width: 640, height: 480}, bindTexture() {}}), expected);
     assert.equal(layer.prepared, count);
   }
   compare(1);
@@ -518,6 +520,10 @@ test('prepared uniform sprites preserve rounded transforms, alpha and geometry a
   compare(2);
   s.texture = texture;
   compare(3);
+  root.children[1].x = -80;
+  compare(4);
+  root.children[1].x = 1.5;
+  compare(5);
 });
 
 test('prepared sprite leaves follow live frames, effects and render methods', () => {

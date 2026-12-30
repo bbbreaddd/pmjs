@@ -69,13 +69,20 @@ function fixture(configure = () => {}) {
     }
     patternWidth() { return 48; }
     patternHeight() { return 48; }
+    characterBlockX() { return (this._character._characterIndex || 0) % 4 * 3; }
+    characterBlockY() { return Math.floor((this._character._characterIndex || 0) / 4) * 4; }
+    characterPatternX() { return this._character.pattern(); }
+    characterPatternY() { return ((this._character._direction || 2) - 2) / 2; }
     setFrame(x, y, width, height) { this.texture._frame = {x, y, width, height}; }
     hide() { this.visible = false; }
     update() {
       if (this._labelDelay > 0) this._labelDelay--;
       this.x = this._character.screenX();
       this.y = this._character.screenY();
-      this.texture._frame.x = this._character.pattern() * 48;
+      if (!this.skipFrame) {
+        this.texture._frame.x = (this.characterBlockX() + this.characterPatternX()) * 48;
+        this.texture._frame.y = (this.characterBlockY() + this.characterPatternY()) * 48;
+      }
       this.updates++;
     }
   }
@@ -143,6 +150,24 @@ test('advances the prebuilt frames from ordinary event updates and releases all 
   assert.equal(f.diagnostics().fallbacks, 1);
   f.stage.terminate();
   assert.equal(f.released.length, 3);
+});
+
+test('offscreen props enter the viewport on the current animation frame and facing', () => {
+  const f = fixture(events => { events[1]._characterIndex = 5; });
+  f.camera.x = 800;
+  for (const sprite of f.sprites) sprite.skipFrame = true;
+  f.events[1]._direction = 6;
+  for (let i = 0; i < 18; i++) f.events.forEach(event => event.tick());
+  f.stage._spriteset.update();
+  assert.equal(f.diagnostics().sprites, 2);
+  f.camera.x = 0;
+  f.stage._spriteset.update();
+  const [batch] = f.tilemap.children;
+  assert.equal(batch.x, -800);
+  assert.deepEqual(batch.children[0].points.map(point => point.slice(1, 3)), [[96, 0], [144, 288]]);
+  for (let i = 0; i < 9; i++) f.events.forEach(event => event.tick());
+  f.stage._spriteset.update();
+  assert.deepEqual(batch.children[0].points.map(point => point.slice(1, 3)), [[0, 0], [192, 288]]);
 });
 
 test('restores the sprites when a same-priority node enters their traversal interval', () => {

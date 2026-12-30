@@ -326,8 +326,11 @@ function nativePlainSpriteBinding(node, free) {
 }
 
 function writeNativeSpriteRun(segment, parentIndex) {
+  // Uniform layers also use the segment writer, but always need their template record.
+  var screen = nativeSceneScreen && !nativeSceneFilterDepth &&
+    nativeSceneFilterResolution === 1 && nativeSceneRenderer?.screen;
+  writeNativePlainSpriteSegment(segment, parentIndex, screen);
   // Nested renders can borrow only records whose entire segment has finished.
-  writeNativePlainSpriteSegment(segment, parentIndex);
   for (var i = 0; i < segment.length && nativeFreeSpriteBindings.length < nativeSceneCapacity; i++) {
     var binding = segment[i];
     binding.node = binding.texture = binding.base = binding.nativeImage = binding.frame = null;
@@ -347,10 +350,8 @@ function nativeQuadOutsideScreen(v, screen) {
     v[1] > bottom && v[3] > bottom && v[5] > bottom && v[7] > bottom;
 }
 
-function writeNativePlainSpriteSegment(bindings, parentIndex) {
+function writeNativePlainSpriteSegment(bindings, parentIndex, screen) {
   var boundBases = new Set();
-  var screen = nativeSceneScreen && !nativeSceneFilterDepth &&
-    nativeSceneFilterResolution === 1 && nativeSceneRenderer?.screen;
   for (var bindingIndex = 0; bindingIndex < bindings.length; bindingIndex++) {
     var binding = bindings[bindingIndex];
     if (nativeSceneRenderer && !boundBases.has(binding.base)) {
