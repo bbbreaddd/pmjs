@@ -251,6 +251,38 @@ test('party readiness checks live values and rejects changed actor selection', (
   assert.equal(ready(record, player), false);
 });
 
+test('uninitialized restrictions require live zero regions including unwrapped edge reads', () => {
+  const start = source.indexOf('var width = gameMap.width()', source.indexOf('PMJS.mv.pathfinding.isPureSearch ='));
+  const end = source.indexOf('\n      };', start);
+  const context = vm.createContext({
+    isProxy: require('node:util').types.isProxy, field: (object, key) => object[key],
+    lookupGetter: Object.prototype.__lookupGetter__, reject: () => false,
+    level: 0, limit: 1, mover: {x: 0, y: 2}, missingRegions: true,
+    terrainRecords: new WeakMap(), qualificationStats: {terrainHits: 0, terrainAudits: 0},
+    $dataMap: {}, tileData: {}
+  });
+  vm.runInContext(`
+    const cells = Array(20).fill(0);
+    const gameMap = {
+      width: () => 4, height: () => 5, isLoopHorizontal: () => true, isLoopVertical: () => false,
+      _regions: [cells], _collisionMap: [Array(20).fill(0)], _arrowCollisionMap: [Array(20).fill(15)]
+    };
+    function qualify(lifetime) { ${source.slice(start, end)} }
+  `, context);
+  const cells = vm.runInContext('cells', context);
+  assert.equal(context.qualify(true), true);
+  // Moving left from (0,2) lands at (3,2), but the region lookup reads index 7.
+  cells[7] = 20;
+  assert.equal(context.qualify(true), false);
+  assert.equal(context.qualificationStats.terrainHits, 1);
+  assert.equal(context.qualify(false), false);
+  cells[7] = 0;
+  delete cells[9];
+  assert.equal(context.qualify(false), false);
+  Object.defineProperty(cells, 9, {get() { throw new Error('region getter ran'); }});
+  assert.equal(context.qualify(true), false);
+});
+
 test('boot admits the late YED half-tile method for both the prototype and map instances', () => {
   const start = source.indexOf("PMJS.phases.on('beforeBoot'");
   const boot = source.slice(start, source.indexOf('if (!lifecycleEnabled()) return;', start));

@@ -449,10 +449,12 @@
             Object.hasOwn(gameMap, 'tiledData') || Object.hasOwn(gameMap, 'currentMapLevel')) return reject('map-composition');
         var parameters = typeof YED_TiledParameters === 'undefined' ? null : YED_TiledParameters;
         var levelParameter = field(parameters, 'Map Level Variable');
+        var forbidden = field($dataMap, 'restrictEventRegions'), allowed = field($dataMap, 'allowEventRegions');
+        var missingRegions = forbidden === undefined && allowed === undefined;
         if (field(globalThis.$gameTemp, '_moveAllowPlayerCollision') === unsafe || typeof levelParameter !== 'string' ||
             typeof field(parameters, 'Half-tile movement') !== 'string' ||
             !Number.isInteger(field($dataMap, 'scrollType')) ||
-            !primitives(field($dataMap, 'restrictEventRegions')) || !primitives(field($dataMap, 'allowEventRegions'))) return reject('map-parameters');
+            !missingRegions && (!primitives(forbidden) || !primitives(allowed))) return reject('map-parameters');
         var tileData = field(DataManager, '_tempTiledData'), level = field(gameMap, '_currentMapLevel');
         var levelVariable = parse(levelParameter);
         if (levelVariable) {
@@ -488,21 +490,28 @@
           if (!Array.isArray(levels) || isProxy(levels) || !Array.isArray(grid) || isProxy(grid) || Object.getPrototypeOf(grid) !== Array.prototype) return reject('grid-shape');
           grids.push(grid);
         }
-        if (lifetime && Number.isSafeInteger(width * height) && width * height <= 65536) {
+        var audited = lifetime && Number.isSafeInteger(width * height) && width * height <= 65536;
+        if (audited) {
           var record = terrainRecords.get(gameMap);
           if (record && record.data === $dataMap && record.tiles === tileData && record.level === level &&
               record.width === width && record.height === height && record.loopX === loopX && record.loopY === loopY &&
               record.grids.every(function(grid, index) { return grid === grids[index]; })) {
             qualificationStats.terrainHits++;
-            return true;
+          } else {
+            qualificationStats.terrainAudits++;
+            for (var index = -width; index < width * (height + 1); index++) {
+              if (!numeric(grids[0], index) || !numeric(grids[1], index) || !numeric(grids[2], index)) return reject('grid-accessor');
+            }
+            terrainRecords.set(gameMap, { data: $dataMap, tiles: tileData, level: level, width: width, height: height,
+              loopX: loopX, loopY: loopY, grids: grids });
           }
-          qualificationStats.terrainAudits++;
-          for (var index = -width; index < width * (height + 1); index++) {
-            if (!numeric(grids[0], index) || !numeric(grids[1], index) || !numeric(grids[2], index)) return reject('grid-accessor');
-          }
-          terrainRecords.set(gameMap, { data: $dataMap, tiles: tileData, level: level, width: width, height: height,
-            loopX: loopX, loopY: loopY, grids: grids });
-          return true;
+          if (!missingRegions) return true;
+        }
+        // A same-map reload can leave both lists uninitialized. Only region zero
+        // skips the plugin's lazy lookup. Grid identity does not freeze cell values.
+        function regionReady(index) {
+          if (!missingRegions) return numeric(grids[0], index);
+          return lookupGetter.call(grids[0], index) === undefined && grids[0][index] === 0;
         }
         var originX = mover.x, originY = mover.y;
         for (var dy = -limit; dy <= limit; dy++) {
@@ -515,11 +524,12 @@
             if (loopX) x = (x % width + width) % width;
             if (x < 0 || x >= width) continue;
             var index = row + x;
-            if (!numeric(grids[0], index) || !numeric(grids[1], index) || !numeric(grids[2], index)) return reject('grid-accessor');
-            if (loopX && x === 0 && !numeric(grids[0], row - 1) ||
-                loopX && x === width - 1 && !numeric(grids[0], row + width) ||
-                loopY && y === 0 && !numeric(grids[0], x - width) ||
-                loopY && y === height - 1 && !numeric(grids[0], height * width + x)) return reject('region-edge-accessor');
+            if (!regionReady(index)) return reject(missingRegions ? 'map-parameters' : 'grid-accessor');
+            if (!audited && (!numeric(grids[1], index) || !numeric(grids[2], index))) return reject('grid-accessor');
+            if (loopX && x === 0 && !regionReady(row - 1) ||
+                loopX && x === width - 1 && !regionReady(row + width) ||
+                loopY && y === 0 && !regionReady(x - width) ||
+                loopY && y === height - 1 && !regionReady(height * width + x)) return reject('region-edge-accessor');
           }
         }
         return true;
