@@ -309,3 +309,43 @@ test('indexed priority growth stops at the original limit even when more tiles a
   assert.equal(h.allocations(), 4);
   assert.equal(new h.Sprite().spriteId, 14);
 });
+
+test('a visible priority tile updates only while its update has something to do', () => {
+  const { map } = fixture();
+  const [tile, hidden] = map._priorityTiles;
+  let calls = 0;
+  tile.layerId = 3; tile._hiding = false; tile.visible = true;
+  const run = () => map.update();
+  run();
+  assert.equal(tile.visible, true);
+  tile.visible = false; run();
+  assert.equal(tile.visible, true, 'the ordinary update shows the tile again');
+  tile._hiding = true; run();
+  assert.equal(tile.visible, false);
+  tile._hiding = false; run();
+  const animation = { ticks: 0 };
+  tile._animationSprites.push(animation); run(); run();
+  assert.equal(animation.ticks, 2);
+  tile._animationSprites.length = 0;
+  tile._horrorFilters.noiseFilter = {}; run();
+  assert.equal(tile.noiseUpdates, 1);
+  tile._horrorFilters.noiseFilter = null;
+  tile._horrorFiltersSource = {}; run();
+  assert.equal(tile.sourceUpdates, 1);
+  tile._horrorFiltersSource = null;
+  tile.children.push({ update() { calls++; } }); run();
+  assert.equal(calls, 1);
+  tile.children.length = 0;
+  tile.update = function() { calls++; }; run();
+  assert.equal(calls, 2);
+  assert.equal(hidden.visible, false);
+});
+
+test('quiet visible priority tiles are skipped', () => {
+  const { context, map } = fixture();
+  const tile = map._priorityTiles[0];
+  tile.layerId = 3; tile._hiding = false; tile.visible = true;
+  map.update();
+  const { skipped, ordinary } = context.PMJS.yedPriorityUpdates.diagnostics();
+  assert.deepEqual([skipped, ordinary], [2, 0]);
+});

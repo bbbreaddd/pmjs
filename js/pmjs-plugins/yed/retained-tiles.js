@@ -35,6 +35,29 @@
     }
   }
 
+  // A row of one solid opaque tile looks the same as a single stretched sprite, and sorts the same.
+  // Its frame is the middle of the tile, so that smooth sampling never reaches a neighboring tile.
+  function solidTile(map, material) {
+    if (material.solid === undefined) {
+      var set = material.set, tile = set.tiles && set.tiles[material.local];
+      material.solid = !!api.solidTile && set.tilewidth === map._tileWidth && set.tileheight === map._tileHeight &&
+        set.tilewidth % 4 === 0 && set.tileheight % 4 === 0 && !(tile && tile.animation) &&
+        api.solidTile(set, material.local) === true;
+    }
+    return material.solid;
+  }
+  function setRun(sprite, material, columns) {
+    var set = material.set, uv = material.uv, width = set.tilewidth, height = set.tileheight;
+    sprite._pmjsRun = { x: columns * width / 2, y: height };
+    sprite.scale.x = 2 * columns; sprite.scale.y = 2;
+    sprite.setFrame(uv[0] + width / 4, uv[1] + height / 4, width / 2, height / 2);
+  }
+  function clearRun(sprite) {
+    if (!sprite._pmjsRun) return;
+    sprite._pmjsRun = null;
+    sprite.scale.x = 1; sprite.scale.y = 1;
+  }
+
   function supported(map) {
     var data = map.tiledData;
     if (!(data && (!data.orientation || data.orientation === 'orthogonal') && Array.isArray(data.layers) &&
@@ -136,27 +159,29 @@
     values.length = cursor;
   }
 
-  function cell(map, layer, x, y) {
-    var width = map._mapWidth, height = map._mapHeight;
-    if (map.horizontalWrap) x = ((x % width) + width) % width;
-    if (map.verticalWrap) y = ((y % height) + height) % height;
-    return x < 0 || y < 0 || x >= width || y >= height ? 0 : layer.data[y * width + x] || 0;
+  // Positions along one axis for `count` cells from `start`: wrapped into the map, or -1 outside it.
+  function axis(start, count, length, wrap, result) {
+    result.length = count;
+    for (var index = 0; index < count; index++) {
+      var at = start + index;
+      if (wrap) at = ((at % length) + length) % length;
+      result[index] = at < 0 || at >= length ? -1 : at;
+    }
+    return result;
   }
 
-  // The window's cells of one tile layer, row by row, with cell()'s values. Without wrapping this
-  // reads layer.data directly: the check runs on every frame for every visible cell.
-  var cellScratch = [];
+  // The window's cells of one tile layer, row by row; 0 outside the map. This runs on every frame
+  // for every visible cell, so positions are worked out once per row and column.
+  var cellScratch = [], columnScratch = [], rowScratch = [];
   function readCells(map, layer, x, y, size, expected, offset) {
-    var width = map._mapWidth, height = map._mapHeight, data = layer.data, count = 0;
-    var wraps = map.horizontalWrap || map.verticalWrap;
-    var same = true;
+    var width = map._mapWidth, data = layer.data, count = 0, same = true;
+    var columns = axis(x, size[0], width, map.horizontalWrap, columnScratch);
+    var rows = axis(y, size[1], map._mapHeight, map.verticalWrap, rowScratch);
     if (!expected) cellScratch.length = size[0] * size[1];
     for (var row = 0; row < size[1]; row++) {
-      var cy = y + row, inside = cy >= 0 && cy < height, base = cy * width;
+      var outside = rows[row] < 0, base = rows[row] * width;
       for (var column = 0; column < size[0]; column++) {
-        var cx = x + column;
-        var value = wraps ? cell(map, layer, cx, cy) :
-          inside && cx >= 0 && cx < width ? data[base + cx] || 0 : 0;
+        var value = outside || columns[column] < 0 ? 0 : data[base + columns[column]] || 0;
         if (expected) {
           if (expected[offset + count] !== value) same = false;
         } else cellScratch[count] = value;
@@ -214,15 +239,17 @@
       var grid = state.grid && (state.grid[i] = new Array(size[0] * size[1]));
       if (meta.type !== 'tilelayer' || !meta.visible) continue;
       var priority = map._isPriorityTile(layer.layerId);
-      var width = map._mapWidth, height = map._mapHeight, data = meta.data;
-      var wraps = map.horizontalWrap || map.verticalWrap;
+      var cells = readCells(map, meta, x, y, size);
       for (var row = 0; row < size[1]; row++) {
-        var cy = y + row, outsideY = cy < 0 || cy >= height, base = cy * width;
         for (var column = 0; column < size[0]; column++) {
-          var cx = x + column;
-          var gid = wraps ? cell(map, meta, cx, cy) :
-            outsideY || cx < 0 || cx >= width ? 0 : data[base + cx] || 0;
+          var gid = cells[row * size[0] + column];
           if (!gid) continue;
+          var last = priority && candidates[candidates.length - 1];
+          if (last && last.gid === gid && last.layerId === layer.layerId && last.row === row &&
+              last.column + last.columns === column && solidTile(map, last.material)) {
+            last.columns++;
+            continue;
+          }
           var retained = null;
           if (reuse && previous.grid[i] && !priority) {
             var oldX = column + x - previous.x, oldY = row + y - previous.y;
@@ -234,6 +261,10 @@
           var count = candidates.length;
           if (!collect(gid, layer.layerId, layer.children[0], column * map._tileWidth,
             row * map._tileHeight, priority, retained)) return false;
+          if (priority && candidates.length !== count) {
+            last = candidates[count];
+            last.gid = gid; last.row = row; last.column = column; last.columns = 1;
+          }
           if (grid && !priority && candidates.length !== count) grid[row * size[0] + column] = candidates[count].record || candidates[count];
         }
       }
@@ -262,7 +293,11 @@
         sprite.anchor.x = 0.5; sprite.anchor.y = 1;
         sprite.origX = record.dx; sprite.origY = record.dy;
         sprite.bitmap = map.bitmaps[material.texture];
-        sprite.setFrame(uv[0], uv[1], set.tilewidth, set.tileheight);
+        if (record.columns > 1) setRun(sprite, material, record.columns);
+        else {
+          clearRun(sprite);
+          sprite.setFrame(uv[0], uv[1], set.tilewidth, set.tileheight);
+        }
         sprite.priority = map._getPriority(record.layerId);
         sprite.z = sprite.zIndex = map._getZIndex(record.layerId);
         sprite.show();
@@ -399,15 +434,17 @@
   function updatePositions(map, x, y) {
     var ox = map.roundPixels ? Math.floor(map.origin.x) : map.origin.x;
     var oy = map.roundPixels ? Math.floor(map.origin.y) : map.origin.y;
+    var layers = map.tiledData.layers, left = x * map._tileWidth, top = y * map._tileHeight;
     map._layers.forEach(function(layer) {
-      var meta = map.tiledData.layers[layer.layerId];
-      layer.position.x = x * map._tileWidth - ox + (meta.offsetx || 0);
-      layer.position.y = y * map._tileHeight - oy + (meta.offsety || 0);
+      var meta = layers[layer.layerId];
+      layer.position.x = left - ox + (meta.offsetx || 0);
+      layer.position.y = top - oy + (meta.offsety || 0);
     });
-    for (var index = 0; index < (map._pmjsActivePriorityTileCount || 0); index++) {
-      var sprite = map._priorityTiles[index], meta = map.tiledData.layers[sprite.layerId];
-      sprite.x = sprite.origX + x * map._tileWidth - ox + (meta.offsetx || 0) + sprite.width / 2;
-      sprite.y = sprite.origY + y * map._tileHeight - oy + (meta.offsety || 0) + sprite.height;
+    var sprites = map._priorityTiles;
+    for (var index = 0, count = map._pmjsActivePriorityTileCount || 0; index < count; index++) {
+      var sprite = sprites[index], meta = layers[sprite.layerId], run = sprite._pmjsRun;
+      sprite.x = sprite.origX + left - ox + (meta.offsetx || 0) + (run ? run.x : sprite.width / 2);
+      sprite.y = sprite.origY + top - oy + (meta.offsety || 0) + (run ? run.y : sprite.height);
     }
     return true;
   }
@@ -443,7 +480,13 @@
   }
 
   var api = { deferPriorityTiles: deferPriorityTiles, activatePriorityTile: activatePriorityTile,
-    wakePriorityTile: wakePriorityTile, restorePriorityTiles: restorePriorityTiles, invalidate: function(map) { states.delete(map); }, supported: supported, paint: paint, prepare: prepare,
+    wakePriorityTile: wakePriorityTile, restorePriorityTiles: restorePriorityTiles,
+    invalidate: function(map) {
+      states.delete(map);
+      // Any other painter expects sprites of one tile.
+      if (Array.isArray(map._priorityTiles)) map._priorityTiles.forEach(clearRun);
+    },
+    supported: supported, paint: paint, prepare: prepare,
     updatePositions: updatePositions, updateAnimation: updateAnimation, flushAnimation: flushAnimation,
     animationChecksSupport: function() {
       var operation = Object.getOwnPropertyDescriptor(api, 'updateAnimation');

@@ -483,3 +483,63 @@ test('paint clips empty rows and columns while wrapped cells retain their coordi
   f.map.verticalWrap=true;f.api.paint(f.map,-1,-1);assert.equal(f.rect.pointsBuf.length,36);
   f.map.horizontalWrap=f.map.verticalWrap=false;f.map.tiledData.layers[0].data.NaN=1;f.api.paint(f.map,NaN,0);assert.equal(f.rect.pointsBuf.length,36);
 });
+
+test('rows of a solid tile become one stretched sprite that covers the same cells', () => {
+  let seed = 3;
+  const random = n => Math.floor((seed = Math.imul(seed, 1664525) + 1013904223 >>> 0) / 4294967296 * n);
+  const width = 14, height = 9;
+  const data = Array.from({ length: width * height }, () => [0, 2, 2, 2, 2, 3][random(6)]);
+  const scene = solid => {
+    const { api, map } = fixture(true);
+    if (solid) api.solidTile = (set, local) => set === map.tiledData.tilesets[0] && local === 1;
+    map.tiledData.layers[0].data = data.slice();
+    Object.assign(map, { _mapWidth: width, _mapHeight: height, _width: 96, _height: 64, _isPriorityTile: () => true });
+    map._priorityTiles = Array.from({ length: 40 }, (_, index) => ({ index, anchor: {}, scale: { x: 1, y: 1 }, parent: map,
+      setFrame(...frame) { this.frame = frame; }, get width() { return this.frame[2]; }, get height() { return this.frame[3]; },
+      show() { this.visible = true; }, hide() { this.visible = false; } }));
+    return { api, map };
+  };
+  // What every pixel row of cells shows: the tile under the middle of each covered cell, and its sort position.
+  const cells = map => {
+    const shown = {};
+    for (const sprite of map._priorityTiles.slice(0, map._pmjsActivePriorityTileCount)) {
+      const [sx, sy, fw, fh] = sprite.frame, w = fw * sprite.scale.x, h = fh * sprite.scale.y;
+      const left = sprite.x - w / 2, top = sprite.y - h;
+      assert.ok(Number.isInteger(left) && Number.isInteger(top) && h === 16 && w % 16 === 0);
+      assert.ok(sx % 16 + fw <= 16 && sy % 16 + fh <= 16, 'the frame stays inside its tile');
+      for (let x = left; x < left + w; x += 16) {
+        assert.equal(shown[x + ',' + top], undefined, 'no cell is covered twice');
+        shown[x + ',' + top] = [Math.floor(sx / 16), sprite.y, sprite.z];
+      }
+    }
+    return shown;
+  };
+  const single = scene(false), merged = scene(true);
+  let before = 0, after = 0, x = 3, y = 2;
+  for (let step = 0; step < 200; step++) {
+    x = Math.max(-1, Math.min(width - 5, x + random(3) - 1)); y = Math.max(-1, Math.min(height - 3, y + random(3) - 1));
+    const origin = { x: x * 16 + random(16), y: y * 16 + random(16) };
+    for (const { api, map } of [single, merged]) { map.origin = origin; assert.equal(api.prepare(map, x, y), true); }
+    assert.deepEqual(cells(merged.map), cells(single.map));
+    before += single.map._pmjsActivePriorityTileCount; after += merged.map._pmjsActivePriorityTileCount;
+  }
+  assert.ok(after < before * 0.7, `${after} of ${before}`);
+  // Sprites go back to one tile when another painter takes over.
+  assert.ok(merged.map._priorityTiles.some(sprite => sprite.scale.x > 1));
+  merged.api.invalidate(merged.map);
+  assert.ok(merged.map._priorityTiles.every(sprite => sprite.scale.x === 1 && sprite.scale.y === 1));
+});
+
+test('animated tiles and tiles of another size are never stretched', () => {
+  for (const change of [map => { map.tiledData.tilesets[0].tiles = [{ id: 0 }, { id: 1, animation: [{ tileid: 1, duration: 9 }] }]; },
+    map => { map.tiledData.tilesets[0].tilewidth = 8; }]) {
+    const { api, map, sprites } = fixture();
+    api.solidTile = () => true;
+    map.tiledData.layers[0].data = [2, 2, 2, 2]; map._width = 16; map._height = 0.5; map._isPriorityTile = () => true;
+    sprites.forEach(sprite => { sprite.scale = { x: 1, y: 1 }; });
+    change(map);
+    assert.equal(api.prepare(map, 0, 0), true);
+    assert.equal(map._pmjsActivePriorityTileCount, 2);
+    assert.ok(sprites.every(sprite => sprite.scale.x === 1));
+  }
+});
