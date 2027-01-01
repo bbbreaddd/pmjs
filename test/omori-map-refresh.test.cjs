@@ -51,6 +51,11 @@ function fixture({withEventData = true} = {}) {
     setValue(key, value) { this.values[key] = value; this.onChange(); }
     onChange() { map.requestRefresh(); }
   }
+  class Game_SelfSwitches {
+    values = {};
+    setValue(key, value) { this.values[key] = value; this.onChange(); }
+    onChange() { map.requestRefresh(); }
+  }
   const variables = new Game_Variables(), switches = new Game_Switches();
   const icons = {};
   const PMJS = {
@@ -59,7 +64,7 @@ function fixture({withEventData = true} = {}) {
     methods: {matchesSource: () => true},
     optimizations: {register() {}, isEnabled: () => true}
   };
-  loadPmjsRuntime({PMJS, Game_Map, Game_Event, Game_Variables, Game_Switches,
+  loadPmjsRuntime({PMJS, __pmjsBuiltinRequire: require, Game_Map, Game_Event, Game_Variables, Game_Switches, Game_SelfSwitches,
     $dataMap: {events: records}, $eventData: withEventData ? {_data: {eventcon: icons}} : undefined}, ['patches/omori/map-refresh.js']);
   new Game_Event(1, {}, {variableValid: true, variableId: 4});
   new Game_Event(3, {switch1Valid: true, switch1Id: 4, switch2Valid: true, switch2Id: 8});
