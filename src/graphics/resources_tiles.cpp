@@ -154,23 +154,23 @@ std::size_t ImageStore::tileVerificationCacheEstimatedBytes() const {
 }
 ImageStore::TileIdentityState ImageStore::tileIdentityState(
     const std::string& expected, const ImageFileSource& file, const std::string& hash) const {
-  if (file.fileIdentity() == expected) {
+  if (file.fileIdentity() == expected && (!file.coarseTime_ || hash.empty())) {
     return TileIdentityState::exact;
   }
-  if (!validContentHash(hash) || !inodeOnlyChange(expected, file.fileIdentity())) {
+  if (!validContentHash(hash) || !canVerifyContent(expected, file.fileIdentity())) {
     return TileIdentityState::changed;
   }
   const auto verified = file.key() + '\n' + hash;
   const std::lock_guard lock(tileVerificationMutex_);
   if (verifiedTileFiles_.contains(verified)) return TileIdentityState::verified;
-  return TileIdentityState::inodeOnly;
+  return TileIdentityState::needsVerification;
 }
 
 bool ImageStore::tileContentMatches(const std::string& expectedIdentity,
     const ImageFileSource& file, const std::string& hash,
     std::span<const std::uint8_t> bytes) const {
-  if (file.fileIdentity() == expectedIdentity || !validContentHash(hash) ||
-      !inodeOnlyChange(expectedIdentity, file.fileIdentity())) return false;
+  if ((!file.coarseTime_ && file.fileIdentity() == expectedIdentity) || !validContentHash(hash) ||
+      !canVerifyContent(expectedIdentity, file.fileIdentity())) return false;
   const auto verified = file.key() + '\n' + hash;
   {
     const std::lock_guard lock(tileVerificationMutex_);
@@ -246,8 +246,12 @@ bool ImageStore::installTileSet(PreparedTileSet descriptor,
     if (page.width <= 0 || page.height <= 0 || page.width > 2048 || page.height > 2048 ||
         page.path.empty() || page.path.is_absolute() || page.path.has_parent_path())
       return reject("invalid-page");
-    auto file = pageIdentities ? nullptr : openFile(descriptor.directory/page.path);
-    const auto identity = pageIdentities ? pageIdentities->at(catalog->pageIdentities.size()) : file ? file->key() : "";
+    std::string identity;
+    if (pageIdentities) identity = pageIdentities->at(catalog->pageIdentities.size());
+    else {
+      auto path = descriptor.directory/page.path;
+      if (!identifyImageFile(path, identity)) return reject("missing-page");
+    }
     if (identity.empty()) return reject("missing-page");
     catalog->pageIdentities.push_back(identity);
   }
@@ -255,12 +259,15 @@ bool ImageStore::installTileSet(PreparedTileSet descriptor,
   for (const auto& source : descriptor.sources) {
     if (!checkedImageExtent(source.width, source.height, 8192, 128U*1024U*1024U) ||
         source.regions.size() > 65536 || !source.snapshot.is_absolute()) return reject("invalid-source");
-    auto original = pageIdentities ? nullptr : openFile(source.path);
-    auto snapshot = pageIdentities ? nullptr : openFile(source.snapshot);
-    if (!pageIdentities) {
-      if (!original) return reject("missing-source");
-      if (!snapshot) return reject("missing-snapshot");
-      if (original->key() != source.identity) return reject("source-identity-mismatch");
+    std::string snapshotIdentity;
+    if (pageIdentities) snapshotIdentity = snapshotIdentities->at(catalog->snapshotIdentities.size());
+    else {
+      auto path = source.path, snapshot = source.snapshot;
+      std::string original;
+      if (!identifyImageFile(path, original)) return reject("missing-source");
+      if (original != source.identity) return reject("source-identity-mismatch");
+      if (source.path == source.snapshot) snapshotIdentity = std::move(original);
+      else if (!identifyImageFile(snapshot, snapshotIdentity)) return reject("missing-snapshot");
     }
     if (source.identity.empty() || !sources.insert(source.identity).second)
       return reject("duplicate-source-identity");
@@ -272,7 +279,6 @@ bool ImageStore::installTileSet(PreparedTileSet descriptor,
           region.atlas[0]+region.atlas[2]+descriptor.halo > page.width || region.atlas[1]+region.atlas[3]+descriptor.halo > page.height ||
           region.atlas[2] != region.rect[2] || region.atlas[3] != region.rect[3]) return reject("invalid-region-atlas");
     }
-    const auto snapshotIdentity = pageIdentities ? snapshotIdentities->at(catalog->snapshotIdentities.size()) : snapshot->key();
     if (snapshotIdentity.empty()) return reject("empty-snapshot-identity");
     catalog->snapshotIdentities.push_back(snapshotIdentity);
   }
@@ -415,7 +421,7 @@ std::optional<ImagePixels> ImageStore::decodeTileSnapshot(
       source.sourceHash);
   if (state == TileIdentityState::changed) return std::nullopt;
   const auto bytes = readCapturedBytes(*file);
-  if (!bytes || (state == TileIdentityState::inodeOnly && !tileContentMatches(
+  if (!bytes || (state == TileIdentityState::needsVerification && !tileContentMatches(
         prototype.snapshotIdentities[sourceIndex], *file, source.sourceHash, *bytes))) {
     if (auto catalog = prototype.catalog.lock())
       catalog->reportFailure("snapshot-content-mismatch", prototype.snapshotIdentities[sourceIndex], file->key());
@@ -448,7 +454,7 @@ bool ImageStore::validateTileLoad(TileLoad& load, bool retainCpu) {
     invalidate("source-identity-changed", source.identity, load.sourceFile->fileIdentity());
     return false;
   }
-  if (sourceState == TileIdentityState::inodeOnly) {
+  if (sourceState == TileIdentityState::needsVerification) {
     const auto bytes = readCapturedBytes(*load.sourceFile);
     if (!bytes || !tileContentMatches(source.identity, *load.sourceFile,
         backingHash, *bytes)) {
@@ -467,7 +473,7 @@ bool ImageStore::validateTileLoad(TileLoad& load, bool retainCpu) {
         return false;
       }
       const auto bytes = readCapturedBytes(*prototype.pages[i]);
-      if (!bytes || (identityState == TileIdentityState::inodeOnly && !tileContentMatches(
+      if (!bytes || (identityState == TileIdentityState::needsVerification && !tileContentMatches(
             prototype.pageIdentities[i], *prototype.pages[i], pageHash, *bytes))) {
         invalidate("page-content-mismatch", prototype.pageIdentities[i], prototype.pages[i]->key());
         return false;
@@ -488,7 +494,7 @@ bool ImageStore::validateTileLoad(TileLoad& load, bool retainCpu) {
         invalidate("page-identity-changed", prototype.pageIdentities[i], prototype.pages[i]->key());
         return false;
       }
-      if (state == TileIdentityState::inodeOnly) {
+      if (state == TileIdentityState::needsVerification) {
         const auto bytes = readCapturedBytes(*prototype.pages[i]);
         if (!bytes || !tileContentMatches(prototype.pageIdentities[i], *prototype.pages[i], hash, *bytes)) {
           invalidate("page-content-mismatch", prototype.pageIdentities[i], prototype.pages[i]->key());

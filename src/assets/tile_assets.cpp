@@ -408,7 +408,7 @@ PreparedTileAssets prepareTileAssets(const std::vector<TileAssetInput>& inputs,
     regionCount += input.rectangles.size();
     const auto encodedBytes = input.source->encodedBytes();
     if (regionCount > 8192 || encodedBytes > (budget-metadataReserve-uniqueBytes)/3)
-      throw AssetPreparationUnsupported("tile packing exceeds the working storage budget");
+      throw TilePackingRefusal("tile-budget", "tile packing exceeds the working storage budget");
     // Encoded recovery copies and high-bit-depth decoder frames need headroom.
     const auto decodeBudget = (budget-metadataReserve-uniqueBytes-3*encodedBytes)/3;
     auto decoded = cache
@@ -426,13 +426,13 @@ PreparedTileAssets prepareTileAssets(const std::vector<TileAssetInput>& inputs,
       if (r[0] < 0 || r[1] < 0 || r[2] <= 0 || r[3] <= 0 ||
           r[0] > source.width-r[2] || r[1] > source.height-r[3] ||
           r[2]+2*halo > pageLimit || r[3]+2*halo > pageLimit)
-        throw AssetPreparationUnsupported("tile rectangle cannot be packed exactly");
+        throw TilePackingRefusal("inexact-rectangle", "tile rectangle cannot be packed exactly");
       Piece piece;
       piece.width = r[2]+2*halo; piece.height = r[3]+2*halo;
       const auto pieceBytes = static_cast<std::size_t>(piece.width)*piece.height*4;
       if (pieceBytes > budget-metadataReserve-uniqueBytes ||
           decoded->rgba.capacity() > budget-metadataReserve-uniqueBytes-pieceBytes)
-        throw AssetPreparationUnsupported("tile packing exceeds the working storage budget");
+        throw TilePackingRefusal("tile-budget", "tile packing exceeds the working storage budget");
       piece.bytes.resize(pieceBytes);
       for (int y = -halo; y < r[3]+halo; ++y) {
         const int sy = std::clamp(r[1]+y, 0, source.height-1), left = r[0]-halo;
@@ -454,9 +454,9 @@ PreparedTileAssets prepareTileAssets(const std::vector<TileAssetInput>& inputs,
       }
       if (index == pieces.size()) {
         if (uniqueBytes + piece.bytes.size() > budget - metadataReserve - pageReserve)
-          throw AssetPreparationUnsupported("tile packing exceeds the working storage budget");
+          throw TilePackingRefusal("tile-budget", "tile packing exceeds the working storage budget");
         if (cache && !cache->evictForReserve(metadataReserve + uniqueBytes + piece.bytes.size() + pageReserve + 3 * encodedBytes))
-          throw AssetPreparationUnsupported("tile packing exceeds the working storage budget");
+          throw TilePackingRefusal("tile-budget", "tile packing exceeds the working storage budget");
         uniqueBytes += piece.bytes.size();
         unique.emplace(hash, index);
         pieces.push_back(std::move(piece));
@@ -468,7 +468,7 @@ PreparedTileAssets prepareTileAssets(const std::vector<TileAssetInput>& inputs,
     sourcePieces.push_back(std::move(indices)); result.sources.push_back(std::move(source));
   }
   if (cache && !cache->evictForReserve(metadataReserve + uniqueBytes + pageReserve))
-    throw AssetPreparationUnsupported("tile packing exceeds the working storage budget");
+    throw TilePackingRefusal("tile-budget", "tile packing exceeds the working storage budget");
   std::vector<std::size_t> order(pieces.size()); std::iota(order.begin(), order.end(), 0);
   std::stable_sort(order.begin(), order.end(), [&](auto a, auto b) {
     return std::tie(pieces[a].height, pieces[a].width) > std::tie(pieces[b].height, pieces[b].width);

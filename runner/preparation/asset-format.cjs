@@ -5,6 +5,23 @@ const PROCESSOR_IDENTITY = { processor: 'images-v16-color-managed-astcenc4.7', d
 const HASH = /^[a-f0-9]{64}$/;
 const PNG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 
+function imagePolicy(options) {
+  const { native, astc, recipes, losslessPrefixes, allowPalettes = false, pageCodec = 'lz4' } = options;
+  const processor = options.processorIdentity || native?.assets?.preparationVersion || PROCESSOR_IDENTITY;
+  return {
+    imageProcessor: pageCodec === 'lz4' ? { ...processor, pageCodec: native?.assets?.preparationLz4Version } : processor,
+    pageCodec, allowPalettes, recipes: recipes || [],
+    astc: astcSettings(astc), losslessPrefixes: validLosslessPrefixes(losslessPrefixes || []),
+    policyOverrides: options.policyOverrides || { astc: astc !== undefined,
+      losslessPrefixes: losslessPrefixes !== undefined, recipes: recipes !== undefined }
+  };
+}
+
+const maxWorkspaceBytes = 256 * 1024 * 1024;
+function workspaceFits(limit, requested = maxWorkspaceBytes) {
+  return limit == null || requested <= limit;
+}
+
 function hasPathPrefix(source, prefix) {
   return typeof source === 'string' && source.toLowerCase().startsWith(prefix.toLowerCase());
 }
@@ -94,6 +111,12 @@ function validStorageDecision(value) {
     (value.pixelFactsVersion === undefined || value.pixelFactsVersion === 1 &&
       typeof value.opaque === 'boolean' && typeof value.allZero === 'boolean' &&
       !(value.opaque && value.allZero));
+}
+
+function portableImagePath(key, name) {
+  if (!HASH.test(key) || !/^(?:page-\d+\.(?:png|pml4|astc)|texture\.pmtx)$/.test(name))
+    throw new Error('invalid portable image path');
+  return 'assets/images/' + key + '/' + name;
 }
 
 function descriptorOutputs(d) {
@@ -199,6 +222,6 @@ function validDescriptor(d) {
   return area === d.width * d.height || (d.uniform !== undefined && d.cells.length === 0 && d.pages.length === 0);
 }
 
-module.exports = { CACHE_VERSION, PROCESSOR_IDENTITY, HASH, PNG, hasPathPrefix, safeSource,
+module.exports = { imagePolicy, workspaceFits, maxWorkspaceBytes, CACHE_VERSION, PROCESSOR_IDENTITY, HASH, PNG, hasPathPrefix, safeSource,
   validLosslessPrefixes, astcSettings, validRecipes, validStorageDecision, validDescriptor,
-  descriptorOutputs, pageHeaderMatches };
+  descriptorOutputs, portableImagePath, pageHeaderMatches };

@@ -7,6 +7,12 @@
 #include <unordered_map>
 
 namespace pmjs {
+struct TilePackingRefusal : AssetPreparationUnsupported {
+  TilePackingRefusal(const char* code, const char* message)
+      : AssetPreparationUnsupported(message), reasonCode(code) {}
+  std::string reasonCode;
+};
+
 struct TileAssetInput {
   std::shared_ptr<ImageFileSource> source;
   std::vector<AssetRect> rectangles;

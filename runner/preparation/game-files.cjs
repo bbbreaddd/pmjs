@@ -50,6 +50,7 @@ class GameFileLayer {
     }
     this.outputs = new Map();
     this.previous = new Map();
+    this.buffered = 0;
     const current = path.join(this.parent, 'current.json');
     try {
       const manifest = JSON.parse(fs.readFileSync(current, 'utf8'));
@@ -98,6 +99,14 @@ class GameFileLayer {
     const file = path.join(this.staging, name), bytes = Buffer.isBuffer(input) ? input : Buffer.from(input);
     const checksum = hash(bytes);
     const previous = this.previousRoot && path.join(this.previousRoot, name);
+    this.buffered -= this.outputs.get(name)?.bytes?.length || 0;
+    // Keep a bounded copy of unchanged inputs until the final layer name is
+    // known. A rotating script name can otherwise force two reads and a copy.
+    if (this.previous.get(name) === checksum && this.buffered + bytes.length <= 4 * 1024 * 1024) {
+      this.buffered += bytes.length;
+      this.outputs.set(name, { hash: checksum, bytes: Buffer.from(bytes) });
+      return;
+    }
     let reusable = false;
     if (this.previous.get(name) === checksum) {
       try {
@@ -117,10 +126,11 @@ class GameFileLayer {
     const root = path.join(this.parent, fingerprint);
     const valid = validCache(root, this.outputs, Buffer.allocUnsafe(64 * 1024));
     if (!valid) {
-      for (const [name, output] of this.outputs) if (output.previous) {
+      for (const [name, output] of this.outputs) if (output.previous || output.bytes) {
         const file = path.join(this.staging, name);
         fs.mkdirSync(path.dirname(file), { recursive: true });
-        fs.copyFileSync(output.previous, file);
+        if (output.bytes) fs.writeFileSync(file, output.bytes);
+        else fs.copyFileSync(output.previous, file);
       }
       if (!validCache(this.staging, this.outputs, Buffer.allocUnsafe(64 * 1024)))
         throw new Error('prepared game layer changed during publication');
@@ -138,7 +148,7 @@ class GameFileLayer {
       layerLeases.set(lease, true);
     }
     const preparationIdentity = hash(JSON.stringify([...this.outputs]
-      .filter(([name]) => !/\.(?:js|omori)$/i.test(name))
+      .filter(([name]) => /^(?:img|audio|maps|data)\//i.test(name))
       .sort(([a], [b]) => a.localeCompare(b)).map(([name, output]) => [name, output.hash])));
     return { root, changed: !valid, preparationIdentity };
   }

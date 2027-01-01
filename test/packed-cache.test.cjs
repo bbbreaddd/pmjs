@@ -4,13 +4,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const test = require('node:test');
+const { saveImageOutputs } = require('./helpers/preparation-db.cjs');
 const { temporaryDirectory } = require('./helpers/temp.cjs');
 const { packCache, loadPackedCache, repairPackedCache } = require('../runner/preparation/packed-cache.cjs');
 const { inspectPacked } = require('../runner/preparation/files.cjs');
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const quiet = { warn() {}, info() {} };
 function fixture() {
-  const root = temporaryDirectory('packed-images-'), data = { files: {}, results: {}, indices: {}, failures: {} };
+  const root = temporaryDirectory('packed-images-'), data = { results: {} };
   const originals = new Map();
   for (let i = 0; i < 3; i++) {
     const directory = 'entries/' + String(i).repeat(64), name = directory + '/page-0.pml4';
@@ -18,7 +19,7 @@ function fixture() {
     const bytes = Buffer.alloc(37 + i, 30 + i); fs.writeFileSync(path.join(root, name), bytes);
     data.results[directory] = { outputs: { 'page-0.pml4': hash(bytes) } }; originals.set(path.join(root, name), bytes);
   }
-  const save = () => fs.writeFileSync(path.join(root, 'preparation-state.json'), JSON.stringify({ version: 1, checksum: hash(JSON.stringify(data)), data }));
+  const save = () => saveImageOutputs(root, data.results);
   save();
   let locked = false;
   const assets = { tryAcquirePreparationLock() { if (locked) return null; locked = true; return {}; },
@@ -53,6 +54,24 @@ async function compactionFixture() {
   await packCache(f.root, f.assets, { maximumBytes: 40 });
   return f;
 }
+
+test('partial preparation keeps the verified pack mount until the index or pack changes', async () => {
+  const { root, assets } = fixture();
+  await packCache(root, assets, { maximumBytes: 80 });
+  const native = { assets };
+  const mounted = await loadPackedCache(root, native, quiet);
+  assert.equal(mounted.size, 3);
+  const installed = assets.installed;
+  assert.equal(await loadPackedCache(root, native, quiet, mounted), mounted);
+  assert.equal(assets.installed, installed);
+  fs.appendFileSync(path.join(root, 'packed-images.json'), ' ');
+  const updated = await loadPackedCache(root, native, quiet, mounted);
+  assert.notEqual(updated, mounted);
+  assert.equal(updated.size, 3);
+  fs.unlinkSync(assets.installed[0].pack);
+  const damaged = await loadPackedCache(root, native, quiet, updated);
+  assert.ok(!damaged || damaged.size < 3);
+});
 
 test('packed cache rejects a nonregular index before reading it', async t => {
   const f = fixture(), file = path.join(f.root, 'packed-images.json');
@@ -564,4 +583,22 @@ test('interrupted tail relocation retains readable data and completed output', a
   assert.equal((await packCache(f.root, f.assets, { maximumBytes: 60, compact: true })).packs, 2);
   const repaired = await loadPackedCache(f.root, { assets: f.assets }, quiet);
   for (const entry of repaired.values()) await inspectPacked(entry, true);
+});
+
+test('verified pack metadata changes do not reread the payload on subsequent launches', async t => {
+  const f = fixture();
+  await packCache(f.root, f.assets);
+  const pack = path.join(f.root, fs.readdirSync(f.root).find(name => name.endsWith('.pmpk')));
+  fs.utimesSync(pack, 1, 1);
+  const opened = t.mock.method(fs.promises, 'open');
+  const load = () => loadPackedCache(f.root, { assets: f.assets }, quiet);
+  assert.equal((await load()).size, 3);
+  assert.ok(opened.mock.calls.some(call => call.arguments[0] === pack));
+  opened.mock.resetCalls();
+  assert.equal((await load()).size, 3);
+  assert.ok(!opened.mock.calls.some(call => call.arguments[0] === pack));
+  const bytes = fs.readFileSync(pack);
+  bytes[0] ^= 1;
+  fs.writeFileSync(pack, bytes);
+  assert.equal(await load(), null);
 });

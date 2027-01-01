@@ -5,11 +5,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const test = require('node:test');
+const { readDatabase, withDatabase } = require('../helpers/preparation-db.cjs');
 const { prepareAssets } = require('../../runner/preparation/index.cjs');
 const { validDescriptor, pageHeaderMatches } = require('../../runner/preparation/asset-format.cjs');
 const { validate } = require('../../runner/config.cjs');
 const { temporaryDirectory } = require('../helpers/temp.cjs');
-const { PNG, fixture, manifests, cachePath, encryptedFixture, stateFile } = require('./fixtures.cjs');
+const { PNG, fixture, manifests, cachePath, encryptedFixture } = require('./fixtures.cjs');
 
 test('lossless page validation rejects short headers before reading their fields', () => {
   const page = { path: 'page-0.pml4', width: 1, height: 1 };
@@ -24,14 +25,12 @@ test('lossless page validation rejects short headers before reading their fields
 });
 
 function readManifest(f, file) {
-  return JSON.parse(fs.readFileSync(stateFile(f))).data.results[path.relative(cachePath(f), path.dirname(file)).split(path.sep).join('/')];
+  return readDatabase(cachePath(f)).data.results[path.relative(cachePath(f), path.dirname(file)).split(path.sep).join('/')];
 }
 
 function writeManifest(f, file, value) {
-  const state = JSON.parse(fs.readFileSync(stateFile(f)));
-  state.data.results[path.relative(cachePath(f), path.dirname(file)).split(path.sep).join('/')] = value;
-  state.checksum = crypto.createHash('sha256').update(JSON.stringify(state.data)).digest('hex');
-  fs.writeFileSync(stateFile(f), JSON.stringify(state));
+  const name = path.relative(cachePath(f), path.dirname(file)).split(path.sep).join('/');
+  withDatabase(cachePath(f), store => store.saveArtifact(name, value));
 }
 
 test('default LZ4 replaces PNG preparation, reuses warm pages and permits explicit PNG selection', async () => {

@@ -165,6 +165,7 @@ struct PreparationInstallReport {
 
 void registerCompressionBindings(napi_env env, napi_value exports);
 void registerAssetMethods(napi_env env, napi_value exports);
+void registerCatalogBindings(napi_env env, napi_value exports);
 void registerPreparedAssetBindings(napi_env env, napi_value exports);
 void registerRuntimeBindings(napi_env env, napi_value exports);
 void registerPlatformBindings(napi_env env, napi_value exports);

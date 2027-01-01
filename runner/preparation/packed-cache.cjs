@@ -4,9 +4,10 @@ const fs = require('node:fs');
 const fsp = fs.promises;
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { inspectPacked, readBoundedFile, fileIdentity, fileIdentityMatches } = require('./files.cjs');
+const { inspectPacked, readBoundedFile, fileIdentity, fileIdentityMatches, coarseFileTime } = require('./files.cjs');
 const { retainLeases } = require('./lifetime.cjs');
-const { readState, validState } = require('./metadata.cjs');
+const { catalogPattern } = require('./metadata.cjs');
+const { openStore } = require('./database.cjs');
 const maximumPackBytes = 64 * 1024 * 1024;
 const filename = 'packed-images.json';
 const maximumIndexBytes = 16 * 1024 * 1024;
@@ -37,13 +38,18 @@ async function hashFile(file, expectedSize) {
 async function readPackedIndex(root) {
   const entries = new Map(), file = path.join(root, filename);
   let contents;
-  try { contents = await readBoundedFile(file, maximumIndexBytes, 'packed image index'); }
-  catch (error) { if (error.code === 'ENOENT') return { entries, packs: [], damagedPacks: [] }; throw error; }
+  try {
+    const stat = await fsp.lstat(file, { bigint: true });
+    contents = await readBoundedFile(file, maximumIndexBytes, 'packed image index');
+    entries.indexIdentity = identity(stat);
+    if (coarseFileTime(stat)) entries.indexDigest = hash(contents);
+  } catch (error) { if (error.code === 'ENOENT') return { entries, packs: [], damagedPacks: [] }; throw error; }
   const record = JSON.parse(contents);
   const data = record.data;
   if (record.version !== 1 || record.checksum !== hash(JSON.stringify(data)) ||
       !Array.isArray(data?.files) || data.files.length > maximumEntries || !Array.isArray(data.packs))
     throw new Error('invalid packed image index');
+  let refreshed = false;
   const packs = new Set(), mountedPacks = [], damagedPacks = [], filesystemTypes = new Map();
   for (const pack of data.packs) {
     if (!packName.test(pack.name) || packs.has(pack.name) || !/^\d+(?::\d+){5}$/.test(pack.identity || '') ||
@@ -60,6 +66,8 @@ async function readPackedIndex(root) {
         if (!verified || verified.hash !== pack.hash || identity(verified.stat) !== identity(await fsp.lstat(packPath, { bigint: true })))
           throw new Error('prepared pack changed');
         stat = verified.stat;
+        pack.identity = identity(stat);
+        refreshed = true;
       }
       mountedPacks.push({ name: pack.name, identity: identity(stat), ...(pack.hash ? { hash: pack.hash } : {}) });
     } catch (error) { damagedPacks.push({ name: pack.name, reason: error.message }); }
@@ -78,12 +86,27 @@ async function readPackedIndex(root) {
   }
   const damagedNames = new Set(damagedPacks.map(pack => pack.name));
   for (const [file, entry] of entries) if (damagedNames.has(path.basename(entry.pack))) entries.delete(file);
-  return { entries, packs: mountedPacks, damagedPacks };
+  return { entries, packs: mountedPacks, damagedPacks, refreshedIndex: refreshed ? data : null };
 }
 
-async function loadPackedCache(root, native, logger = console) {
+async function stillMounted(root, previous) {
+  if (!previous?.size || !previous.indexIdentity) return false;
+  const file = path.join(root, filename);
+  const stat = await fsp.lstat(file, { bigint: true });
+  if (identity(stat) !== previous.indexIdentity) return false;
+  if (coarseFileTime(stat) && hash(await readBoundedFile(file, maximumIndexBytes, 'packed image index')) !== previous.indexDigest)
+    return false;
+  for (const pack of previous.packIdentities) {
+    const current = await fsp.lstat(path.join(root, pack.name), { bigint: true });
+    if (identity(current) !== pack.identity) return false;
+  }
+  return true;
+}
+
+async function loadPackedCache(root, native, logger = console, previous) {
   try {
-    const { entries, packs, damagedPacks } = await readPackedIndex(root);
+    if (previous && await stillMounted(root, previous).catch(() => false)) return previous;
+    const { entries, packs, damagedPacks, refreshedIndex } = await readPackedIndex(root);
     if (!entries.size && damagedPacks.length) throw new Error(damagedPacks[0].reason);
     if (entries.size && typeof native.assets.installPackedFiles !== 'function') throw new Error('packed image reader unavailable');
     let remaining = packs;
@@ -107,6 +130,11 @@ async function loadPackedCache(root, native, logger = console) {
       remaining = remaining.filter(pack => !names.has(pack.name));
       if (!entries.size) throw new Error(changed[0].reason);
     }
+    if (refreshedIndex && !damagedPacks.length) {
+      try { await publishPackedIndex(root, refreshedIndex); }
+      catch (error) { logger.warn('[pmjs] cannot refresh verified pack identities: ' + error.message); }
+    }
+    if (refreshedIndex || damagedPacks.length) delete entries.indexIdentity;
     entries.packIdentities = remaining;
     entries.damagedPacks = damagedPacks;
     for (const pack of damagedPacks) logger.warn('[pmjs] packed images unavailable in ' + pack.name + ': ' + pack.reason);
@@ -179,14 +207,15 @@ async function packCache(root, assets, { maximumBytes = maximumPackBytes, verify
       throw new Error('preparation cache has live readers');
     assets.installPackedFiles?.([]);
     const previous = await readPackedIndex(root).catch(() => ({ entries: new Map(), packs: [], invalid: true }));
-    const state = await readState(path.join(root, 'preparation-state.json'));
-    if (!validState(state)) throw new Error('invalid preparation state');
+    const state = openStore(root, console);
     const pending = new Map();
-    for (const [directory, record] of Object.entries(state.data.results))
-      for (const [name, expected] of Object.entries(record.outputs || {})) {
-        const relative = directory + '/' + name;
-        if (imageName.test(relative)) pending.set(relative, expected);
+    try {
+      if (state.invalid) throw new Error('invalid preparation state');
+      for (const {artifact, path: name, hash} of state.imageOutputs()) {
+        const relative = artifact + '/' + name;
+        if (imageName.test(relative)) pending.set(relative, hash);
       }
+    } finally { state.close(); }
     if (pending.size > maximumEntries) throw new Error('too many packed images');
     const current = new Map([...previous.entries.values()].filter(item => pending.has(item.name))
       .map(item => [item.name, { name: item.name, pack: path.basename(item.pack), offset: item.offset, size: item.size, hash: item.hash, header: item.header }]));
@@ -297,7 +326,7 @@ async function packCache(root, assets, { maximumBytes = maximumPackBytes, verify
       const data = { packs: [...packs.values()], files: [...current.values()] };
       await publishPackedIndex(root, data, () => uncommitted.clear());
       for (const name of await fsp.readdir(root))
-        if (/^startup-catalog(?:-[a-f0-9]{64})?\.json$/.test(name)) await fsp.rm(path.join(root, name), { force: true });
+        if (catalogPattern.test(name)) await fsp.rm(path.join(root, name), { force: true });
       await removeLooseFiles(originals);
       await prunePacks(retained);
       return sourcePacks;

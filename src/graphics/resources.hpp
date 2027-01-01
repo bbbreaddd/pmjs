@@ -178,13 +178,14 @@ class ImageFileSource {
   friend class ImageStore;
   ImageFileSource() = default;
   bool unchanged() const;
-  bool inodeOnlyChangeFrom(const std::string& expected) const;
+  bool canVerifyAgainst(const std::string& expected) const;
   int descriptor_ = -1;
   std::size_t size_ = 0, offset_ = 0, fileSize_ = 0;
   std::shared_ptr<ImageFileSource> pack_;
   std::int64_t modifiedSeconds_ = 0;
   std::int64_t modifiedNanoseconds_ = 0;
   std::int64_t changedSeconds_ = 0, changedNanoseconds_ = 0;
+  bool coarseTime_ = false;
   std::filesystem::path path_;
   std::string key_;
   std::string fileIdentity_;
@@ -224,7 +225,7 @@ class ImageStore {
   static ImageStorageDecision classifyStorage(const ImagePixels& pixels);
   bool installStorageDecision(const std::filesystem::path& path,
       const std::string& sourceIdentity, ImageStorageDecision decision,
-      const std::string& backingHash = {});
+      const std::string& backingHash = {}, bool catalog = false);
   void clearStorageDecisions() { storageDecisions_.clear(); }
   std::uint64_t storageDecisionHits() const { return storageDecisionHits_; }
   static std::size_t decodedStorageBytes(const ImagePixels& pixels);
@@ -417,6 +418,7 @@ class ImageStore {
 
  private:
   friend class Renderer;
+  static bool identifyImageFile(std::filesystem::path& path, std::string& identity);
   bool rendering_ = false;
   mutable std::uint64_t renderReadbacks_ = 0;
   std::optional<ImagePixels> readTexturePixels(const ImageInfo& image, ImageChannelStorage storage = {},
@@ -532,7 +534,7 @@ class ImageStore {
   bool validateTileLoad(TileLoad& load, bool retainCpu);
   static bool tileBytesMatch(const TileLoad& load, std::span<const std::uint8_t> bytes);
   std::optional<ImagePixels> decodeTileFallback(const TileLoad& load) const;
-  enum class TileIdentityState { exact, inodeOnly, verified, changed };
+  enum class TileIdentityState { exact, needsVerification, verified, changed };
   TileIdentityState tileIdentityState(const std::string& expected,
       const ImageFileSource& file, const std::string& hash) const;
   bool tileContentMatches(const std::string& expectedIdentity,
@@ -567,9 +569,13 @@ class ImageStore {
   void clearPrepared(Slot& slot);
   void trimPreparedPages() const;
   static void reserveFramePage(PreparedBacking& backing, std::size_t index);
-  std::unordered_map<std::string, ImageStorageDecision> storageDecisions_;
+  struct StorageRecord {
+    ImageStorageDecision decision;
+    std::string pendingHash;
+  };
+  std::unordered_map<std::string, StorageRecord> storageDecisions_;
   std::uint64_t storageDecisionHits_ = 0;
-  const ImageStorageDecision* storageDecision(const std::string& key) const;
+  const ImageStorageDecision* storageDecision(const ImageFileSource& source, const PreparedSpec* prepared = nullptr);
   std::optional<ImagePixels> readPalettePixels(const Slot& slot, std::optional<std::array<int, 4>> region = std::nullopt) const;
   bool materializePalette(Slot& slot);
   std::size_t paletteGpuBytes(const Slot& slot) const;

@@ -3,60 +3,44 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const crypto = require('node:crypto');
 const test = require('node:test');
+const { readDatabase, withDatabase } = require('./helpers/preparation-db.cjs');
 const { temporaryDirectory } = require('./helpers/temp.cjs');
-const { preparationLocks } = require('./helpers/preparation-lock.cjs');
+const { fixture } = require('./preparation/fixtures.cjs');
 const { openPreparation } = require('../runner/preparation/state.cjs');
 
-const hash = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
-
-function fixture(data, checksum = hash(data)) {
-  const root = temporaryDirectory('state-checksum-');
-  const gameRoot = path.join(root, 'game'), cacheRoot = path.join(root, 'cache');
-  fs.mkdirSync(gameRoot);
-  const directory = path.join(cacheRoot, 'preparation-v1', hash(gameRoot).slice(0, 16));
-  fs.mkdirSync(directory, { recursive: true });
-  const filename = path.join(directory, 'preparation-state.json');
-  fs.writeFileSync(filename, JSON.stringify({ version: 1, checksum, data }));
-  return { filename, options: {
-    gameRoot, cacheRoot, native: { assets: preparationLocks(), fs: { inventory: () => [] } },
-    offline: true,
-  } };
-}
-
-test('valid preparation state is reused and unchanged state is not rewritten', async () => {
-  const { filename, options } = fixture({
-    files: {}, results: {}, indices: { marker: 'kept' }, failures: {},
-  });
-  const original = fs.readFileSync(filename);
-  const beforeStat = fs.statSync(filename, { bigint: true });
+test('unchanged SQLite state is not rewritten', async () => {
+  const { options } = fixture();
   const session = await openPreparation(options);
   try {
-    assert.equal(session.data.indices.marker, 'kept');
-    session.markDirty();
+    const database = path.join(session.root, 'preparation.sqlite');
+    session.store.setMetadata('marker', 'kept');
     assert.equal(await session.checkpoint(), true);
-    const afterStat = fs.statSync(filename, { bigint: true });
-    assert.equal(afterStat.ino, beforeStat.ino, 'unchanged state must not be rewritten');
-    assert.equal(afterStat.mtimeNs, beforeStat.mtimeNs, 'unchanged state must not be rewritten');
-    assert.deepEqual(fs.readFileSync(filename), original, 'unchanged state must not be rewritten');
-    session.data.indices.marker = 'changed';
-    session.markDirty();
+    assert.equal(readDatabase(session.root).data.indices.marker, 'kept');
+    const before = fs.statSync(database, { bigint: true });
     assert.equal(await session.checkpoint(), true);
-    const changed = JSON.parse(fs.readFileSync(filename));
+    const after = fs.statSync(database, { bigint: true });
+    assert.equal(after.ino, before.ino);
+    assert.equal(after.mtimeNs, before.mtimeNs);
+    session.store.setMetadata('marker', 'changed');
+    assert.equal(await session.checkpoint(), true);
+    const changed = readDatabase(session.root);
     assert.equal(changed.data.indices.marker, 'changed');
-    assert.equal(changed.checksum, hash(changed.data));
+    assert.equal(session.timings.checkpointWrite.rows, 2);
   } finally {
     await session.close();
   }
 });
 
-test('canonical shape does not bypass invalid checksum rejection', async () => {
-  const data = { files: {}, results: {}, indices: { marker: 'tampered' }, failures: {} };
-  const { options } = fixture(data, '0'.repeat(64));
+test('stored metadata with a damaged checksum is rejected', async () => {
+  const { options } = fixture();
   const session = await openPreparation(options);
-  try { assert.equal(session.data.indices.marker, undefined); }
-  finally { await session.close(); }
+  try {
+    session.store.setMetadata('marker', 'original');
+    await session.checkpoint();
+  } finally { await session.close(); }
+  withDatabase(session.root, store => store.write("UPDATE metadata SET digest='corrupt' WHERE name='marker'"));
+  assert.throws(() => readDatabase(session.root), /metadata checksum mismatch/);
 });
 
 test('inventory includes declared prepared sources while excluding generated cache outputs', async () => {

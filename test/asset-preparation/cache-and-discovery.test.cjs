@@ -8,7 +8,7 @@ const test = require('node:test');
 const { prepareAssets } = require('../../runner/preparation/index.cjs');
 const { automaticRecipe } = require('../../runner/preparation/recipes/image.cjs');
 const { acquireLock } = require('../../runner/preparation/lifetime.cjs');
-const { PNG, fixture, manifests, cachePath, encryptedFixture } = require('./fixtures.cjs');
+const { PNG, fixture, coarseTimestamp, manifests, cachePath, encryptedFixture } = require('./fixtures.cjs');
 
 test('short PNG recipe headers use ordinary decode fallback without dimension read errors', async () => {
   const f = fixture();
@@ -115,10 +115,9 @@ test('full verification detects edits hidden by unchanged metadata', async t => 
   const bytes = fs.readFileSync(file);
   bytes[bytes.length - 1] ^= 1;
   fs.writeFileSync(file, bytes);
-  const lstat = fs.promises.lstat, stat = fs.promises.stat;
-  fs.promises.lstat = async (target, options) => target === file ? before : lstat(target, options);
-  fs.promises.stat = async (target, options) => target === file ? before : stat(target, options);
-  t.after(() => { fs.promises.lstat = lstat; fs.promises.stat = stat; });
+  const lstat = fs.lstatSync, stat = fs.statSync;
+  t.mock.method(fs, 'lstatSync', (target, options) => target === file ? before : lstat(target, options));
+  t.mock.method(fs, 'statSync', (target, options) => target === file ? before : stat(target, options));
   const verified = await prepareAssets({ ...f, verifyHashes: true });
   assert.equal(verified.generated, 1);
   assert.ok(verified.validation.hashedFiles >= 2);
@@ -390,11 +389,29 @@ test('source metadata snapshots accompany install and detect changes during hash
   assert.equal(f.jobs, 1);
 });
 
+test('a missing page is rebuilt with the current source hash even when timestamps collide', async t => {
+  const f = fixture(), file = path.join(f.gameRoot, f.source);
+  const { png } = require('../helpers/png.cjs');
+  const pixel = red => png(1, 1, Buffer.from([red, 2, 3, 255]));
+  fs.writeFileSync(file, pixel(1));
+  coarseTimestamp(t, file);
+  const first = await prepareAssets(f);
+  const warm = await prepareAssets(f);
+  assert.equal(warm.validation.hashedBytesByCategory.source || 0, 0);
+  fs.unlinkSync(path.join(first.entries[0].directory, 'page-0.png'));
+  const edited = pixel(4);
+  assert.equal(edited.length, pixel(1).length);
+  fs.writeFileSync(file, edited);
+  const repaired = await prepareAssets(f);
+  assert.equal(repaired.generated, 1);
+  assert.equal(repaired.entries[0].sourceHash, crypto.createHash('sha256').update(edited).digest('hex'));
+});
+
 test('ordinary preparation reads a stable source once and still hashes each generated page', async t => {
-  const f = fixture(), open = fs.promises.open;
+  const f = fixture(), open = fs.openSync;
   const reads = [];
-  t.mock.method(fs.promises, 'open', async function(file, flags, ...args) {
-    if (flags === 'r') reads.push(String(file));
+  t.mock.method(fs, 'openSync', function(file, flags, ...args) {
+    if (flags === 'r' || flags === (fs.constants.O_RDONLY | fs.constants.O_NONBLOCK)) reads.push(String(file));
     return open.call(this, file, flags, ...args);
   });
   const result = await prepareAssets(f);

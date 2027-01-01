@@ -68,18 +68,33 @@ async function run() {
     portableIndex: { images: [], policies: {} }, portableIndexIdentity: { loader: 1, sha256: 'a'.repeat(64) }, recipes: [{ source,
       sourceHash: crypto.createHash('sha256').update(image).digest('hex'),
       grid: [1, 1], backdrop: [0, 0, 0, 0] }] };
-  const cold = await prepareGameAssets(options);
+  const legacy = { ...native, assets: Object.create(native.assets, { installBinaryCatalog: { value: undefined } }) };
+  const cold = await prepareGameAssets({ ...options, native: legacy });
   assert.equal(cold.images.failedFiles, 1);
   assert.equal(cold.images.ordinaryFailures[0].source, unusedBroken);
   assert.equal(cold.catalogSaved, true);
   const leaseFiles = () => fs.readdirSync(cold.root).filter(name => /^\.lease-/.test(name));
   assert.equal(leaseFiles().length, 1);
-  const catalog = JSON.parse(fs.readFileSync(path.join(cold.root, 'startup-catalog.json')));
+  const jsonFile = path.join(cold.root, 'startup-catalog.json');
+  assert.ok(fs.existsSync(jsonFile));
+  cold.releaseCacheLease();
+  const migrated = await loadCatalog(options);
+  assert.equal(migrated?.diagnostics.format, 'json');
+  assert.equal(migrated.images.installed, cold.images.installed);
+  assert.equal(fs.existsSync(jsonFile), false);
+  const { decodeCatalog } = require('../runner/preparation/binary-catalog.cjs');
+  const binaryFile = path.join(cold.root, 'startup-catalog.bin');
+  const bytes = fs.readFileSync(binaryFile);
+  const catalog = decodeCatalog(bytes, 12);
   assert.deepEqual(catalog.data.signature.portableIndex, options.portableIndexIdentity);
   assert.equal(await loadCatalog({ ...options, portableIndexIdentity: { loader: 1, sha256: 'b'.repeat(64) } }), null);
   const changedStorage = { ...native, assets: Object.assign(Object.create(native.assets),
     { imageStorageVersion: native.assets.imageStorageVersion + 1 }) };
   assert.equal(await loadCatalog({ ...options, native: changedStorage }), null);
+  const corrupt = Buffer.from(bytes);
+  corrupt[corrupt.length - 1] ^= 1;
+  fs.writeFileSync(binaryFile, corrupt);
+  assert.equal(await loadCatalog(options), null, 'a checksum failure rejects the catalog before installation');
   assert.equal(cold.images.entries.length, 2);
   assert.equal(cold.images.decryptedEntries.length, 0);
   assert.ok(cold.images.entries.every(entry => entry.pageIdentities.length));
@@ -88,6 +103,9 @@ async function run() {
   assert.equal(reused.images.generated, 0);
   const warm = await loadCatalog(options);
   assert.ok(warm?.images.catalogHit);
+  assert.equal(warm.diagnostics.format, 'binary');
+  assert.equal(warm.images.entriesCount, 2);
+  assert.deepEqual(warm.images.entries, JSON.parse(JSON.stringify(reused.images.entries)));
   assert.equal(leaseFiles().length, 1);
   const warmAgain = await loadCatalog(options);
   assert.ok(warmAgain?.images.catalogHit);
@@ -104,6 +122,7 @@ async function run() {
   native.assets.consumePreparationFailures();
   assert.deepEqual(native.assets.consumePreparationFailures(), []);
   await warm.invalidateCatalog();
+  assert.equal(fs.existsSync(binaryFile), false);
   const artifact = warm.portArtifacts.get('fixture/data');
   assert.equal(reader(warm.portArtifacts, native.assets.decompressPortArtifact,
     { hashes: warm.portArtifactHashes })('fixture/data').toString(), 'correct');
@@ -161,21 +180,29 @@ async function run() {
   fs.writeFileSync(path.join(gameRoot, encryptedSource), Buffer.concat([
     Buffer.from('5250474d560000000003010000000000', 'hex'), encrypted ]));
   fs.writeFileSync(brokenMap, '{"bad": "\n"}');
-  const mapOptions = { ...options, maps: true, width: 64, height: 64 };
+  const mapOptions = { ...options, maps: true, allowPartial: true, width: 64, height: 64 };
   const mapFailure = await prepareGameAssets(mapOptions);
   assert.equal(mapFailure.catalogSaved, true);
   assert.equal(mapFailure.images.failedFiles, 0);
-  assert.equal(mapFailure.maps.ordinaryFailures.length, 1);
-  assert.equal(mapFailure.maps.ordinaryFailures[0].source, 'Map001.json');
-  assert.deepEqual(mapFailure.maps.ordinaryFailures[0].dependencies.map(item => item.source), ['data/Map001.json']);
+  assert.deepEqual(mapFailure.maps.retryMaps, []);
+  assert.equal(mapFailure.maps.refusalReasons['invalid-map-json'], 1);
   mapFailure.releaseCacheLease();
-  const mapWarm = await loadCatalog(mapOptions);
-  assert.ok(mapWarm?.images.catalogHit);
-  assert.equal(mapWarm.images.failedFiles, 0);
-  assert.equal(mapWarm.maps.ordinaryFailures.length, 1);
-  mapWarm.releaseCacheLease();
+  const unchanged = await loadCatalog(mapOptions);
+  assert.equal(unchanged.needsPreparation, false);
+  assert.equal(unchanged.images.failedFiles, 0);
+  unchanged.releaseCacheLease();
   fs.writeFileSync(brokenMap, JSON.stringify({ tilesetId: 1, width: 1, height: 1, data: [0, 0, 0, 0, 0, 0] }));
-  assert.equal(await loadCatalog(mapOptions), null, 'repaired maps invalidate a recorded map failure');
+  const retry = await loadCatalog(mapOptions);
+  assert.deepEqual([...retry.mapChanges], ['Map001.json']);
+  assert.equal(retry.needsImages, false);
+  const repairedMap = await prepareGameAssets({ ...mapOptions, reuse: retry });
+  repairedMap.releaseCacheLease();
+  assert.deepEqual(repairedMap.maps.retryMaps, []);
+  assert.equal(repairedMap.maps.refusalReasons['no-compact-tile-demand'], 1);
+  assert.equal(repairedMap.catalogSaved, true);
+  const mapWarm = await loadCatalog(mapOptions);
+  assert.equal(mapWarm.needsPreparation, false);
+  mapWarm.releaseCacheLease();
   const { GameFileLayer } = require('../runner/preparation/game-files.cjs');
   const { clearPreparedResources } = require('../runner/preparation/index.cjs');
   const publish = plugin => {
@@ -192,18 +219,28 @@ async function run() {
   const overlayOptions = { ...options, sourceRoots: [firstOverlay.root], preparationIdentity: firstOverlay.preparationIdentity };
   const preparedOverlay = await prepareGameAssets(overlayOptions);
   assert.equal(preparedOverlay.catalogSaved, true);
+  const overlayCatalog = path.join(preparedOverlay.root, 'startup-catalog-' + firstOverlay.preparationIdentity + '.bin');
+  const originalCatalog = fs.readFileSync(overlayCatalog);
   const nextOverlay = publish('two');
   assert.equal(nextOverlay.preparationIdentity, firstOverlay.preparationIdentity);
   clearPreparedResources(native);
   native.fs.mountReadOnlyOverlay(nextOverlay.root);
   const relocated = await loadCatalog({ ...overlayOptions, sourceRoots: [nextOverlay.root] });
   assert.ok(relocated?.images.catalogHit, 'native installers accept hash-validated relocated sources');
+  assert.equal(relocated.images.entriesCount, preparedOverlay.images.entries.length);
+  assert.ok(fs.readFileSync(overlayCatalog).equals(originalCatalog));
+  for (const entry of relocated.images.entries)
+    assert.equal(entry.sourceIdentity, native.assets.sourceIdentity(entry.source));
   for (const name of [source, encryptedSource]) {
     const loaded = native.images.load(name);
     assert.ok(loaded.handle);
     native.images.release(loaded.handle);
   }
   relocated.releaseCacheLease();
+  clearPreparedResources(native);
+  fs.writeFileSync(path.join(nextOverlay.root, source), Buffer.alloc(image.length));
+  assert.equal(await loadCatalog({ ...overlayOptions, sourceRoots: [nextOverlay.root] }), null);
+  assert.ok(fs.readFileSync(overlayCatalog).equals(originalCatalog));
   console.log('native prepared image catalog restored successfully');
 }
 run().catch(error => { console.error(error); process.exitCode = 1; })

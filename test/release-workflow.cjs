@@ -6,6 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const { spawnSync } = require('node:child_process');
+const { readDatabase } = require('./helpers/preparation-db.cjs');
 const { temporaryDirectory } = require('./helpers/temp.cjs');
 
 const temporary = temporaryDirectory('pmjs-release-contract-');
@@ -268,7 +269,7 @@ try {
   const preparationId = crypto.createHash('sha256').update(JSON.stringify(game)).digest('hex').slice(0, 16);
   function preparedImage(data) {
     const root = path.join(data, 'pmjs', gameId, 'saves/asset-cache/preparation-v1', preparationId);
-    const results = JSON.parse(fs.readFileSync(path.join(root, 'preparation-state.json'))).data.results;
+    const results = readDatabase(root).data.results;
     for (const [key, manifest] of Object.entries(results)) {
       if (manifest.descriptor?.pages?.length) return { manifest,
         page: fs.readFileSync(path.join(root, key, manifest.descriptor.pages[0].path)) };

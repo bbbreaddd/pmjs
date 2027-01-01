@@ -5,6 +5,7 @@ const path = require('node:path');
 const { performance } = require('node:perf_hooks');
 const hostTimers = require('node:timers');
 const { readAssetIndex, loadAssetIndex } = require('./portable-index.cjs');
+const { guardMapInputs } = require('./dependencies.cjs');
 const { startupFiles } = require('../filesystem/startup-files.cjs');
 const { loadCatalog, rebuildMarker } = require('./catalog.cjs');
 const { automaticImageRecipes } = require('./recipes/yed-sideview.cjs');
@@ -19,13 +20,14 @@ async function prepareStartupAssets(options, native, settings) {
     `lz4_version=${JSON.stringify(native.assets.preparationLz4Version || null)}`);
   const saveFilesRoot = path.join(options.saveRoot, 'game-files', 'files');
   const sourceRoots = [...(options.preparedGameRoots || [])];
-  if (fs.existsSync(saveFilesRoot) && fs.readdirSync(saveFilesRoot).length > 0) {
+  if (fs.existsSync(saveFilesRoot) && fs.readdirSync(saveFilesRoot).some(name =>
+    /^(img|audio|data|maps|js)$/i.test(name))) {
     sourceRoots.push(saveFilesRoot);
   }
   if (!Object.hasOwn(options, 'rebuildRequest')) options.rebuildRequest = native.storage.readText(rebuildMarker);
   const rebuildRequest = options.rebuildRequest;
   options.verifiedRebuildRequest = null;
-  let indexReceipts = null;
+  let indexReceipts = null, indexed;
   let portableIndexIdentity = null;
   if (options.assetIndex) {
     try {
@@ -36,9 +38,12 @@ async function prepareStartupAssets(options, native, settings) {
           1,
           Boolean(rebuildRequest)
         );
-        portableIndexIdentity = { loader: 1, sha256: indexReceipts.hash(options.assetIndex) };
+        portableIndexIdentity = { loader: 1, sha256: indexReceipts.hash(options.assetIndex, () => {
+          indexed = readAssetIndex(options.assetIndex);
+          return indexed?.identity.sha256;
+        }) };
       }
-    } catch { /* Missing or unreadable portable index; readAssetIndex handles fallback. */ }
+    } catch { indexed = undefined; }
   }
   const preparationOptions = { gameRoot: options.gameRoot,
     virtualFiles: options.virtualFiles,
@@ -58,10 +63,12 @@ async function prepareStartupAssets(options, native, settings) {
   if (!Object.hasOwn(options, 'initialPreparationIdentity')) options.initialPreparationIdentity = preparationOptions.preparationIdentity;
   preparationOptions.initialPreparationIdentity = options.initialPreparationIdentity;
   if (rebuildRequest) { preparationOptions.verifyHashes = true; preparationOptions.forceRebuild = true; }
+  const pendingMapChecks = new Map();
   if (!rebuildRequest) {
-    const cached = await loadCatalog(preparationOptions);
+    const cached = await loadCatalog({ ...preparationOptions, pendingMapChecks });
     if (cached?.needsPreparation) preparationOptions.reuse = cached;
     if (cached && !cached.needsPreparation) {
+      guardMapInputs(native.assets, pendingMapChecks, cached.invalidate);
       try { indexReceipts?.save(); } catch {}
       options.portArtifacts = Object.fromEntries(cached.portArtifacts);
       options.portArtifactHashes = cached.portArtifactHashes;
@@ -71,8 +78,8 @@ async function prepareStartupAssets(options, native, settings) {
         invalidateCatalog: cached.invalidateCatalog };
     }
   }
-  if (!preparationOptions.reuse || preparationOptions.reuse.needsMaps) {
-    const indexed = readAssetIndex(options.assetIndex);
+  if (!preparationOptions.reuse || preparationOptions.reuse.needsImages || preparationOptions.reuse.needsMaps) {
+    indexed ??= readAssetIndex(options.assetIndex);
     preparationOptions.portableIndexIdentity = indexed?.identity || null;
     preparationOptions.portableIndex = indexed ? loadAssetIndex(options.assetIndex, native, options, indexed.contents) : null;
     preparationOptions.portableAssetRoot = preparationOptions.portableIndex ? path.dirname(options.assetIndex) : null;
@@ -88,6 +95,8 @@ async function prepareStartupAssets(options, native, settings) {
   };
   const screenStarted = performance.now();
   let screenUpdated = -Infinity;
+  const refreshInterval = 500;
+  const verifying = preparationOptions.verifyHashes || preparationOptions.verifyRegions;
   let current = { completed: 0, total: 0, phase: 'discover' };
   let stageBaseline = null;
   let menuVisible = false;
@@ -95,8 +104,11 @@ async function prepareStartupAssets(options, native, settings) {
     if (preparationFailed || (cancelled && !current.terminal) ||
         typeof native.runtime.preparationProgress !== 'function') return;
     const elapsedMs = performance.now() - screenStarted;
+    // Give cached work one refresh interval to finish before allocating a loading screen.
+    if (screenUpdated === -Infinity && !force && !verifying && !current.cold && current.phase !== 'wait' &&
+        (elapsedMs < refreshInterval || current.terminal)) return;
     // Coalesce file notifications before formatting or crossing into native drawing.
-    if (!force && !current.terminal && elapsedMs - screenUpdated < 500) return;
+    if (!force && !current.terminal && elapsedMs - screenUpdated < refreshInterval) return;
     screenUpdated = elapsedMs;
     const stepped = stageProgress(current, elapsedMs, stageBaseline);
     stageBaseline = stepped.baseline;
@@ -155,39 +167,18 @@ async function prepareStartupAssets(options, native, settings) {
       onPhaseComplete: (stage, value) => { if (stage !== 'port') activeLog?.finish(value); }
     });
     if (all.catalogSaved && rebuildRequest) options.verifiedRebuildRequest = rebuildRequest;
-    const imageResults = all.images || {}, mapResults = all.maps || {};
-    const outcomes = all.outcomes || [];
-    const refusalReasons = new Map();
-    for (const outcome of outcomes) if (outcome.reason)
-      refusalReasons.set(outcome.reason, (refusalReasons.get(outcome.reason) || 0) + 1);
-    const commonRefusals = [...refusalReasons].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 3);
-    const cacheOutcomes = all.outcomeCounts || {};
     console.log('[pmjs] preparation summary ' + JSON.stringify({
-      images: { discovered: imageResults.total || 0, prepared: imageResults.prepared || 0,
-        installed: imageResults.installed || 0, decrypted: imageResults.decrypted || 0,
-        storageDecisions: imageResults.storageEntries?.length || 0,
-        ordinaryChoices: outcomes.filter(value => value.id.startsWith('image:') && value.outcome === 'ordinary-choice').length,
-        failed: (imageResults.failedFiles || 0) + (imageResults.error ? 1 : 0) },
-      maps: { discovered: mapResults.total || mapResults.maps?.length || 0, selected: mapResults.selected || 0,
-        installed: mapResults.installed || 0, refused: mapResults.refused || 0,
-        failed: outcomes.filter(value => value.id.startsWith('map:') && value.outcome === 'ordinary-failure').length },
-      cache: { reused: cacheOutcomes['reused-local'] || 0, generated: cacheOutcomes.generated || 0,
-        imported: cacheOutcomes['reused-package'] || 0, invalidated: all.invalidated || 0 },
-      commonRefusals,
-      timings: { ...all.timings, maps: mapResults.timings, fileInspection: {
-        calls: all.validation?.inspections || 0, durationMs: all.validation?.inspectionMs || 0
-      } }
+      catalog: preparationOptions.reuse?.diagnostics || { status: rebuildRequest ? 'verification' : 'miss' },
+      ...all.summary
     }));
-    preparation = summarizePreparation({ ...(all.images || {}), maps: all.maps, cancelled: all.cancelled,
+    preparation = summarizePreparation({ ...(all.images || {}), maps: all.maps, status: all.status, cancelled: all.cancelled,
       inventory: all.inventory, validation: all.validation });
     invalidate = all.invalidate;
+    if (preparationOptions.reuse && !all.cancelled) guardMapInputs(native.assets, pendingMapChecks, invalidate);
     options.portArtifacts = Object.fromEntries(all.portArtifacts);
     options.portArtifactHashes = all.portArtifactHashes || {};
     invalidateCatalog = all.invalidateCatalog;
-    preparationStatus = preparationFailed ? 'failed' :
-      cancelled || preparation.cancelled || preparation.maps?.cancelled ? 'cancelled' :
-        preparation.error || preparation.maps?.error ? 'failed' :
-          preparation.failedFiles || preparation.installFailures ? 'partial' : 'complete';
+    preparationStatus = preparationFailed ? 'failed' : all.status;
   } catch (error) {
     preparationThrew = true;
     activeLog?.finish({ ...current, cancelled }, preparationFailed ? preparationError : error);
@@ -302,11 +293,13 @@ function createInvalidations(native) {
       pendingInvalidations |= native.assets.consumePreparationInvalidations();
     if (!pendingInvalidations || (!force && performance.now() < retryInvalidationAt)) return;
     console.warn('[pmjs] preparation invalidation queued');
-    if (invalidatePreparationCatalog) queueInvalidation(invalidatePreparationCatalog, 'preparation catalog');
-    if (invalidatePreparation && typeof native.assets.consumePreparationFailures === 'function') {
-      const failures = native.assets.consumePreparationFailures();
-      if (failures.length) recordPreparationInvalidation(failures);
-    }
+    const failures = native.assets.consumePreparationFailures?.();
+    const discard = invalidatePreparationCatalog;
+    if (invalidatePreparation && failures?.length) {
+      recordPreparationInvalidation(failures, 'preparation', () => {
+        if (discard) queueInvalidation(discard, 'preparation catalog');
+      });
+    } else if (discard) queueInvalidation(discard, 'preparation catalog');
     pendingInvalidations = 0;
     retryInvalidationAt = performance.now() + 1000;
   }
@@ -314,6 +307,7 @@ function createInvalidations(native) {
     flush: flushPreparationInvalidations,
     drain: drainPreparationInvalidations,
     onPrepared(startup) {
+      invalidatedMaps.clear();
       invalidatePreparation = startup.invalidate;
       invalidatePreparationCatalog = startup.invalidateCatalog;
     },

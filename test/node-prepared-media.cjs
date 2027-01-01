@@ -2,10 +2,12 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const { readDatabase } = require('./helpers/preparation-db.cjs');
 const { temporaryDirectory } = require('./helpers/temp.cjs');
 const path = require('node:path');
 const { png } = require('./helpers/png.cjs');
-const { prepareAssets } = require('../runner/preparation/index.cjs');
+const { loadCatalog } = require('../runner/preparation/catalog.cjs');
+const { prepareAssets, prepareGameAssets } = require('../runner/preparation/index.cjs');
 const { createGameFilesystem } = require('../runner/filesystem/storage.cjs');
 const native = require(path.resolve(process.argv[2]));
 const engine = process.argv[3] || 'MZ';
@@ -53,6 +55,25 @@ native.initialize({ gameRoot, assetRoot: '', width: 128, height: 128, windowTitl
 
 async function main() {
   const pageCodec = process.argv[4] || 'png';
+  const startupViews = { gameRoot, cacheRoot: path.join(root, 'views'), native, pageCodec, fastStartup: true };
+  const damaged = 'audio/se/tone' + audioExtension;
+  fs.writeFileSync(path.join(gameRoot, damaged), Buffer.alloc(3));
+  const partialViews = await prepareGameAssets(startupViews);
+  partialViews.releaseCacheLease();
+  assert.equal(partialViews.catalogSaved, true);
+  assert.equal(partialViews.images.audioViews, 1);
+  assert.deepEqual(partialViews.images.retryAudio, []);
+  assert.equal(partialViews.images.ordinaryFailures[0].source, damaged);
+  const cachedViews = await loadCatalog(startupViews);
+  assert.equal(cachedViews.needsPreparation, false);
+  assert.deepEqual(cachedViews.images.audioViewEntries.map(entry => entry.logicalSource), ['audio/bgm/tone.ogg']);
+  cachedViews.releaseCacheLease();
+  fs.writeFileSync(path.join(gameRoot, damaged), encrypt(wav));
+  assert.equal(await loadCatalog(startupViews), null);
+  const repairedViews = await prepareGameAssets(startupViews);
+  repairedViews.releaseCacheLease();
+  assert.equal(repairedViews.images.audioViews, 2);
+  native.media.installAudioViews([]);
   // Materialized aliases remain supported for addons without audio-view capability.
   const options = { gameRoot, cacheRoot: path.join(root, 'cache'),
     native: { assets: native.assets, fs: native.fs }, pageCodec,
@@ -75,7 +96,7 @@ async function main() {
   assert.equal(cold.installed, pageCodec === 'lz4' ? 2 : 1);
   assert.equal(cold.fallback, pageCodec === 'lz4' ? 0 : 1, 'LZ4 retains standalone pages; PNG requires a layout saving');
   const stateRoot = path.join(options.cacheRoot, 'preparation-v1', fs.readdirSync(path.join(options.cacheRoot, 'preparation-v1'))[0]);
-  const records = Object.entries(JSON.parse(fs.readFileSync(path.join(stateRoot, 'preparation-state.json'))).data.results);
+  const records = Object.entries(readDatabase(stateRoot).data.results);
   const negative = records.find(([, record]) => record.descriptor === null && !record.decrypted);
   if (pageCodec === 'png') {
     assert.ok(negative, 'unprofitable image decision was not cached');
@@ -141,6 +162,16 @@ async function main() {
   assert.equal(native.assets.hasDecrypted('audio/bgm/tone.ogg'), false, 'wrong decrypted content hash must refuse inode recovery');
   native.assets.installDerivedCatalog(warm.decryptedEntries);
   native.assets.consumePreparationInvalidations();
+  const startup = { ...options, fastStartup: true, maps: false };
+  const published = await prepareGameAssets(startup);
+  published.releaseCacheLease();
+  assert.equal(published.catalogSaved, true);
+  fs.appendFileSync(systemFile, '\n');
+  const restored = await loadCatalog(startup);
+  assert.ok(restored?.images.catalogHit, 'unrelated settings edits retain the encrypted catalog');
+  assert.equal(restored.diagnostics.format, 'binary');
+  assert.deepEqual(Buffer.from(native.fs.readBytes('audio/bgm/tone.ogg')), wav);
+  restored.releaseCacheLease();
   native.fs = createGameFilesystem(native.fs, path.join(root, 'writable'));
   const replacementPixels = Buffer.alloc(16, 255);
   native.fs.writeBytes('img/characters/!$actor.png', png(2, 2, replacementPixels));

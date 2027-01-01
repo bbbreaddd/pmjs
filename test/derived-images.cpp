@@ -417,6 +417,9 @@ int main() {
       return std::distance(std::filesystem::directory_iterator("/proc/self/fd"), std::filesystem::directory_iterator{});
     };
     const auto filesBefore=fileCount();
+    std::filesystem::resize_file(root/"page-0.png",0);
+    require(!images.installPrepared(root/"source.png",root,descriptor,identity->key()),"empty prepared page accepted");
+    write(root/"page-0.png",8,4,atlas);
     require(images.installPrepared(root/"source.png",root,descriptor,identity->key()),"prepared install failed");
     require(fileCount()==filesBefore,"prepared catalogue eagerly pinned page files");
     require(!images.installPrepared(root/"source.png",root,descriptor,"changed-identity"),"changed source identity accepted");

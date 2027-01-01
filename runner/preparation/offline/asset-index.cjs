@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { hasPathPrefix, astcSettings, validDescriptor, validStorageDecision } = require('../asset-format.cjs');
+const { portableImagePath, astcSettings, validDescriptor, validStorageDecision } = require('../asset-format.cjs');
 const { validTileDescriptor } = require('../maps.cjs');
 const { encryptionSettings } = require('../encryption.cjs');
 const { prepareGameAssets } = require('../index.cjs');
@@ -252,34 +252,60 @@ function orderMapIds(entries, budgetBytes = 32 * 1024 * 1024) {
   return order;
 }
 
-async function portableMaps(result, includeAssets, output, classifier) {
-  const mapInputs = Object.fromEntries(Object.entries(result.mapInputs || {}).map(([name, entry]) =>
-    [name, { ...entry, dependencies: entry.dependencies.map(({ logical, hash }) => ({ logical, hash })) }]));
-  const entries = [];
-  for (const [mapId, selected] of Object.entries(result.index)) {
-    const entry = result.entries.find(item => item.identity === selected.identity);
-    const directory = entry.directory;
-    const manifest = entry;
-    if (!validTileDescriptor(manifest.descriptor)) throw new Error('invalid generated map descriptor');
-    const pages = [];
-    for (const page of manifest.outputs) {
+async function portableMap(entry, includeAssets, output, classifier) {
+  const { identity, descriptor, directory, outputs } = entry;
+  if (!/^[a-f0-9]{64}$/.test(identity) || !validTileDescriptor(descriptor))
+    throw new Error('invalid generated map descriptor');
+  const pages = [];
+  const relative = 'assets/maps/' + identity;
+  let stage;
+  try {
+    if (includeAssets) {
+      const parent = path.join(output, 'assets/maps');
+      fs.mkdirSync(parent, { recursive: true });
+      fs.rmSync(path.join(parent, identity), { recursive: true, force: true });
+      stage = fs.mkdtempSync(path.join(parent, '.stage-'));
+    }
+    for (const page of outputs) {
       const source = path.join(directory, page.path);
       if (await classifier.hash(source) !== page.hash) throw new Error('generated map page changed');
-      const relative = path.posix.join('assets/maps', selected.identity, page.path);
-      if (includeAssets) {
-        fs.mkdirSync(path.dirname(path.join(output, relative)), { recursive: true });
-        fs.copyFileSync(source, path.join(output, relative));
-      }
-      pages.push({ ...page, path: relative });
+      if (stage) fs.copyFileSync(source, path.join(stage, page.path));
+      pages.push({ ...page, path: relative + '/' + page.path });
     }
-    const descriptor = { ...manifest.descriptor,
-      sources: manifest.descriptor.sources.map(({ snapshot, sourceIdentity, ...source }) => source) };
-    entries.push({ mapId: Number(mapId), identity: selected.identity,
-      descriptor, outputs: pages, estimates: manifest.estimates });
+    const sources = descriptor.sources.map(({ snapshot, sourceIdentity, ...source }) => source);
+    if (stage) {
+      fs.renameSync(stage, path.join(output, relative));
+      stage = null;
+    }
+    return { identity, descriptor: { ...descriptor, sources }, outputs: pages };
+  } finally {
+    if (stage) fs.rmSync(stage, { recursive: true, force: true });
   }
-  const negativeEntries = Array.isArray(result.negativeDecisions) ? result.negativeDecisions : [];
+}
+
+async function portableMaps(result, includeAssets, output, classifier, logger) {
+  const retry = new Set(result.retryMaps);
+  const artifacts = new Map(result.entries.map(entry => [entry.identity, entry]));
+  const entries = [], published = new Map();
+  for (const [id, { identity }] of Object.entries(result.index)) {
+    const mapId = Number(id);
+    try {
+      if (!published.has(identity))
+        published.set(identity, await portableMap(artifacts.get(identity), includeAssets, output, classifier));
+      entries.push({ mapId, ...published.get(identity) });
+    } catch (error) {
+      const name = result.maps.find(row => row.mapId === mapId).filename;
+      retry.add(name);
+      logger.warn('[pmjs] omitting prepared map ' + name + ': ' + error.message);
+    }
+  }
+  const mapInputs = Object.fromEntries(Object.entries(result.mapInputs || {}).filter(([name]) => !retry.has(name)).map(([name, entry]) =>
+    [name, { ...entry, dependencies: entry.dependencies.map(({ logical, hash }) => ({ logical, hash })) }]));
+  const negativeEntries = result.negativeDecisions || [];
   const preparationOrder = orderMapIds(entries);
-  return { compiler: COMPILER_VERSION, compilations: result.compilations || {}, mapInputs, entries, negativeEntries, preparationOrder };
+  const referenced = new Set(Object.values(mapInputs).map(input => input.compilationKey));
+  const compilations = Object.fromEntries(Object.entries(result.compilations || {}).filter(([key]) => referenced.has(key)));
+  return { compiler: COMPILER_VERSION, compilations, mapInputs, entries, negativeEntries, preparationOrder };
 }
 
 async function generateAssetIndex({ root, gameRoot, options, output, includeAssets, portDescriptors = [], includePortAssets = false, writeIndex = true, shouldCancel = () => false, cacheRoot: reusableCache }) {
@@ -321,7 +347,7 @@ async function generateAssetIndex({ root, gameRoot, options, output, includeAsse
     const unclassifiedFailures = (images.failedFiles || 0) - (images.ordinaryFailures?.length || 0);
     if (images.error || unclassifiedFailures > 0)
       throw new Error('asset index incomplete: ' + (images.error || `${unclassifiedFailures} asset preparation failures`));
-    if (maps?.error) throw new Error('map index unavailable: ' + maps.error);
+    if (maps?.error) maps = null; // The phase already warned. Keep the other sections usable.
     for (const desc of portDescriptors) {
       desc.outputs = [];
       for (const record of Object.values(prepared.records || {})) {
@@ -342,10 +368,6 @@ async function generateAssetIndex({ root, gameRoot, options, output, includeAsse
         JSON.stringify({source, selection, comparisons}));
       fs.writeFileSync(path.join(cacheRoot, 'image-comparisons.ndjson'), rows.join('\n') + '\n');
     }
-    const imageEntries = new Map();
-    images.entries.forEach((entry, index) => {
-      if (!imageEntries.has(entry.source)) imageEntries.set(entry.source, { entry, index });
-    });
     if (nativeAddon.assets.imageStorageVersion !== 1 || typeof nativeAddon.assets.classifyImageStorage !== 'function')
       throw new Error('image storage indexing requires a current host runtime');
     const decryptedInputs = new Map(images.decryptedEntries.map(entry => [entry.source, entry.file]));
@@ -355,31 +377,28 @@ async function generateAssetIndex({ root, gameRoot, options, output, includeAsse
     const imageRecords = await mapStorageInputs(images.decisions, async decision => {
       if (shouldCancel()) throw new Error('image storage indexing cancelled');
       if (decision.descriptor && !validDescriptor(decision.descriptor)) throw new Error('invalid generated image descriptor');
-      const original = imageEntries.get(decision.source);
-      const decrypted = imageEntries.get(decision.source.replace(/\.(png_|rpgmvp)$/i, '.png'));
-      // Either source spelling can match; retain the first entry in preparation order.
-      const entry = (!original || decrypted && decrypted.index < original.index ? decrypted : original)?.entry;
+      const { source, settings = {}, directory, key, logicalSource, ...portable } = decision;
+      delete portable.comparisons;
       const outputs = [];
       for (const [name, checksum] of Object.entries(decision.outputs)) {
-        if (!entry) throw new Error('missing generated image entry');
-        const source = path.join(entry.directory, name);
-        if (await classifier.hash(source) !== checksum) throw new Error('generated image page changed');
-        const relative = path.posix.join('assets/images', path.basename(entry.directory), name);
+        const file = path.join(directory, name);
+        if (await classifier.hash(file) !== checksum) throw new Error('generated image page changed');
+        const relative = portableImagePath(key, name);
         if (includeAssets) {
           fs.mkdirSync(path.dirname(path.join(output, relative)), { recursive: true });
-          fs.copyFileSync(source, path.join(output, relative));
+          fs.copyFileSync(file, path.join(output, relative));
         }
         outputs.push({ path: relative, hash: checksum });
       }
       let storage;
       const transformsPixels = decision.recipe?.crop ||
         decision.recipe?.backdrop?.some(channel => channel !== 0);
-      const imageSource = decision.source.replace(/\.(png_|rpgmvp)$/i, '.png');
+      const imageSource = logicalSource || source;
       if (imageSource.toLowerCase().endsWith('.png') && !transformsPixels) {
         try {
           const plaintext = decryptedInputs.get(decision.source);
           const direct = !plaintext && imageSource !== decision.source;
-          if (direct && (!encryption.images || !encryption.key || encryption.hash !== decision.encryptionSettingsSha256))
+          if (direct && (!encryption.images || !encryption.key || encryption.imageHash !== decision.encryptionSettingsSha256))
             throw new Error('image encryption settings unavailable or changed');
           storage = await classifier.classify(plaintext || filesystem.assets.sourcePath(decision.source),
             direct ? encryption : undefined);
@@ -396,17 +415,17 @@ async function generateAssetIndex({ root, gameRoot, options, output, includeAsse
         const pages = [];
         for (const page of descriptor.pages) {
           if (shouldCancel()) throw new Error('page storage indexing cancelled');
-          const pageStorage = await classifier.classify(path.join(entry.directory, page.path));
+          const pageStorage = await classifier.classify(path.join(directory, page.path));
           if (!validStorageDecision(pageStorage) || pageStorage.width !== page.width || pageStorage.height !== page.height)
             throw new Error('invalid prepared page storage decision');
           const expected = decision.outputs[page.path];
-          if (await classifier.hash(path.join(entry.directory, page.path)) !== expected) throw new Error('prepared page changed during classification');
+          if (await classifier.hash(path.join(directory, page.path)) !== expected) throw new Error('prepared page changed during classification');
           pages.push({ ...page, storage: pageStorage });
         }
         descriptor = { ...descriptor, pages };
       }
-      const { comparisons, ...portable } = decision;
-      return { ...portable, descriptor: compressPortableTilePlan(descriptor), ...(storage ? { storage } : {}), outputs };
+      return { source, settings, calculated: { ...portable, descriptor: compressPortableTilePlan(descriptor),
+        ...(storage ? { storage } : {}), outputs } };
     });
     classifier.save();
     for (const decision of images.decisions) if (imageWarnings.has(decision)) warnings.push(imageWarnings.get(decision));
@@ -421,30 +440,10 @@ async function generateAssetIndex({ root, gameRoot, options, output, includeAsse
       processor: nativeAddon.assets.preparationVersion,
       tileProcessor: nativeAddon.assets.tilePreparationVersion,
       width: options.width, height: options.height,
-      images: imageRecords.map(({ source, ...calculated }) => {
-        const astc = astcSettings(options.assetPreparation.astc);
-        const lossless = (options.assetPreparation.losslessPrefixes || []).some(prefix => hasPathPrefix(source, prefix));
-        const logicalSource = source.replace(/\.(png_|rpgmvp)$/i, '.png').toLowerCase();
-        const explicit = options.assetPreparation.recipes?.find(recipe =>
-          recipe.source.toLowerCase().replace(/\.(png_|rpgmvp)$/i, '.png') === logicalSource);
-        const grid = pictureGrids?.get(logicalSource);
-        const allowAstc = astc.enabled && !lossless;
-        const settings = { astc, lossless };
-        if (explicit) settings.recipe = explicit;
-        else if (grid === null) settings.skipFilenameHash = calculated.sourceHash;
-        else if (grid && calculated.recipe) {
-          settings.recipe = calculated.recipe;
-          settings.inferredRecipe = true;
-        }
-        return { source, settings,
-          calculated: { ...calculated, resolvedSettings: { allowPalettes: options.assetPreparation.allowPalettes ?? false, allowAstc,
-            astcQuality: allowAstc ? astc.quality : null, pageCodec: options.assetPreparation.pageCodec,
-            ...(calculated.workspaceConstrained || calculated.descriptor?.workspaceConstrained
-              ? { workspaceBytes: options.assetPreparation.workspaceBytes } : {}) } } };
-      }), maps: maps && await portableMaps(maps, includeAssets, output, classifier) };
+      images: imageRecords, maps: maps && await portableMaps(maps, includeAssets, output, classifier, logger) };
     if (writeIndex) fs.writeFileSync(path.join(output, 'asset-index.json'), JSON.stringify(index) + '\n');
     return { images: images.total, preparedImages: images.prepared,
-      maps: maps?.selected || 0, warnings: warnings.slice(0, 3), warningCount: warnings.length };
+      maps: index.maps?.entries.length || 0, warnings: warnings.slice(0, 3), warningCount: warnings.length };
   } finally {
     release();
     if (!reusableCache) fs.rmSync(cacheRoot, { recursive: true, force: true });

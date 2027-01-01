@@ -37,8 +37,15 @@ async function encryptionSettings(native, gameRoot, files) {
       sourceIdentity = current;
     }
     const system = JSON.parse(data);
-    return { images: system.hasEncryptedImages === true, audio: system.hasEncryptedAudio === true,
-      key: /^[a-f0-9]{32}$/i.test(system.encryptionKey) ? Buffer.from(system.encryptionKey, 'hex') : null,
+    const images = system.hasEncryptedImages === true, audio = system.hasEncryptedAudio === true;
+    const key = /^[a-f0-9]{32}$/i.test(system.encryptionKey) ? Buffer.from(system.encryptionKey, 'hex') : null;
+    const settingsHash = enabled => crypto.createHash('sha256')
+      .update(JSON.stringify([enabled, key?.toString('hex')])).digest('hex');
+    const mediaHash = crypto.createHash('sha256').update(JSON.stringify([
+      system.hasEncryptedImages ?? false, system.hasEncryptedAudio ?? false, key?.toString('hex')
+    ])).digest('hex');
+    return { images, audio, key, mediaHash, imageHash: settingsHash(images), audioHash: settingsHash(audio),
+      tileSize: system.tileSize || 48,
       hash: files ? files.inspectSync(file, data, 'settings').hash : crypto.createHash('sha256').update(data).digest('hex'),
       sourceIdentity };
   } catch (cause) {

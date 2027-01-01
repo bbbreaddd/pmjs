@@ -109,7 +109,6 @@ const handles = [];
     assert.ok(cold.entries.find(e => e.source === sheet.source).descriptor.pages.every(p => p.storage),
       'regenerated pages preserve hash-bound offline layouts');
     for (const f of fixtures.filter(f => f.name.startsWith('palette'))) {
-      const before = native.images.memory().storageDecisionHits;
       const image = native.images.load(f.source);
       handles.push(image.handle);
       const m = new Uint32Array([1, 0xffffffff, image.handle, 0xffffff, 0, 0, 0]);
@@ -159,14 +158,42 @@ const handles = [];
     handles.push(recovered.handle);
     assert.equal(native.images.memory().storageDecisionHits, before + 1,
       'recovered decisions bind to the current file identity');
+    for (const [field, valid] of [[1, false], [1, true], [3, false], [3, true]]) {
+      native.images.release(handles.pop());
+      drawPacket(native, spritePacket(native, { handle: 0 }, { count: 0 }), false);
+      const entry = { ...record, sourceIdentity: changedField(record.sourceIdentity, field),
+        backingHash: valid ? record.backingHash : '0'.repeat(64) };
+      assert.equal(native.assets.installImageStorageCatalog([entry]), 1);
+      native.assets.consumePreparationInvalidations();
+      const hits = native.images.memory().storageDecisionHits;
+      handles.push(native.images.load(gray.source).handle);
+      assert.equal(native.images.memory().storageDecisionHits, hits + Number(valid));
+      assert.equal(native.assets.consumePreparationInvalidations() & 1, Number(!valid));
+    }
     console.log('Image storage identity recovery passed');
     const lz4Output = path.join(root, 'lz4-bundle');
     fs.mkdirSync(lz4Output);
     const lz4Options = { ...options, assetPreparation: { ...options.assetPreparation, pageCodec: 'lz4' } };
-    const lz4 = await generateAssetIndex({ root: runtime, gameRoot, config: null, options: lz4Options, output: lz4Output, includeAssets: true });
-    assert.equal(lz4.warningCount, 0);
+    const exportOptions = { root: runtime, gameRoot, options: lz4Options, output: lz4Output,
+      cacheRoot: path.join(root, 'offline-cache'), includeAssets: true };
+    assert.equal((await generateAssetIndex(exportOptions)).warningCount, 0);
+    const initial = loadAssetIndex(path.join(lz4Output, 'asset-index.json'), native, lz4Options);
+    const original = initial.images.find(record => record.source === sheet.source);
+    assert.deepEqual(original.recipe, options.assetPreparation.recipes[0]);
+    assert.deepEqual(original.resolvedSettings, {
+      allowPalettes: true, allowAstc: false, astcQuality: null, pageCodec: 'lz4'
+    });
+    const inventories = path.join(exportOptions.cacheRoot, 'preparation-v1');
+    const entries = path.join(inventories, fs.readdirSync(inventories)[0], 'entries');
+    const key = path.basename(path.dirname(original.outputs[0].path));
+    fs.unlinkSync(path.join(entries, key, original.descriptor.pages[0].path));
+    fs.rmSync(path.join(lz4Output, 'assets'), { recursive: true });
+    assert.equal((await generateAssetIndex(exportOptions)).warningCount, 0);
+    assert.ok(fs.readdirSync(entries).some(name => name.startsWith(key + '-')), 'repair used a new directory');
     const lz4Index = loadAssetIndex(path.join(lz4Output, 'asset-index.json'), native, lz4Options);
-    const pages = lz4Index.images.find(r => r.source === sheet.source).descriptor.pages;
+    const repaired = lz4Index.images.find(record => record.source === sheet.source);
+    assert.deepEqual(repaired, original);
+    const pages = repaired.descriptor.pages;
     assert.ok(pages.length && pages.every(p => p.path.endsWith('.pml4') && p.storage.channels === 2));
     assert.equal(lz4Index.pageCodecVersion, native.assets.preparationLz4Version);
     const bootstrap = path.join(lz4Output, 'bootstrap.js');
@@ -198,7 +225,9 @@ const handles = [];
     const installed = await prepareAssets({ ...preparation, pageCodec: 'lz4',
       portableIndex: lz4Index, portableAssetRoot: lz4Output, cacheRoot: path.join(root, 'bundled-cache') });
     assert.equal(installed.error, undefined);
-    assert.ok(installed.indexedPageCopies > 0, 'bundled sparse pages were not reused');
+    const bundled = lz4Index.images.filter(record => record.descriptor?.pages.length);
+    assert.equal(installed.indexedPageCopies, bundled.length, 'repaired pages must also import by checksum');
+    assert.equal(installed.indexedLayoutAttempts, 0);
     const entry = installed.entries.find(e => e.source === residual.source);
     assert.ok(entry && entry.descriptor.pages.every(page => page.storage));
     const image = await native.images.loadAsync(residual.source);

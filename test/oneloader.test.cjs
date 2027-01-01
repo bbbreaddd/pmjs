@@ -622,7 +622,8 @@ test('runner defers preparation until OneLoader publishes the startup overlay an
     const randomName = crypto.randomBytes(32).toString('hex');
     const entries = [
       { path: 'js/plugins/' + randomName + '.js', bytes: Buffer.from('plugin') },
-      { path: 'img/pictures/a.png', bytes: replacement }
+      { path: 'img/pictures/a.png', bytes: replacement },
+      { path: 'languages/help.yaml', bytes: Buffer.from('revision: ' + launch) }
     ];
     const aliases = { ['js/plugins/' + randomName + '.js']: '@assistant/0' };
     const early = await f.native.runtime.oneLoader.publish(entries.slice(0, 1), aliases);

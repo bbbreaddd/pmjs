@@ -191,8 +191,7 @@ function createPreparationLog(details, { log = message => console.log(message), 
       finished = true;
       const time = now();
       phases[current.phase] = (phases[current.phase] || 0) + time - phaseStarted;
-      const status = error ? 'failed' : result.cancelled ? 'cancelled' : result.error ? 'failed' :
-        result.failedFiles || result.installFailures || result.installed < result.prepared ? 'partial' : 'complete';
+      const status = error ? 'failed' : result.status;
       const reused = (result.hits || 0) + (result.indexedNegative || 0) + (result.compilationHits || 0);
       const cache = status !== 'complete' ? 'incomplete' : result.generated ? (reused ? 'mixed' : 'cold') :
         (reused ? 'warm' : 'empty');
@@ -200,7 +199,7 @@ function createPreparationLog(details, { log = message => console.log(message), 
         `codec=${details.codec} verify_hashes=${details.verifyHashes} cache_root=${JSON.stringify(details.cacheRoot)} ` +
         `generated=${result.generated || 0} hits=${result.hits || 0} fallback=${result.fallback ?? result.refused ?? 0} ` +
         `total=${result.total ?? result.maps?.length ?? 0} prepared=${result.prepared ?? result.selected ?? 0} ` +
-        `installed=${result.installed || 0} failed_files=${result.failedFiles || 0} install_failures=${result.installFailures || 0} ` +
+        `installed=${result.installed || 0} failed_files=${result.failedFiles ?? result.retryMaps?.length ?? 0} install_failures=${result.installFailures || 0} ` +
         `hashed_files=${result.validation?.hashedFiles || 0} ` +
         `hashed_bytes=${result.validation?.hashedBytes || 0} reused_files=${result.validation?.reusedFiles || 0} ` +
         `copied_bytes=${result.validation?.copiedBytes || 0} ` +
