@@ -33,7 +33,7 @@
     "empty-character-sprites.js",
     "step-prop-batches.js",
     "weather.js",
-    "mirror-variable.js",
+    "map-refresh.js",
     "empty-picture-sprites.js",
     "picture-handoffs.js",
     "follower-actor.js",
