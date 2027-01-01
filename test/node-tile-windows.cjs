@@ -76,7 +76,8 @@ if(!process.argv.includes('--worker')){
             const before=native.render.stats().tileDrawCalls;
             const actual=draw([view],nearest,transform),middle=native.render.stats().tileDrawCalls;
             assert.equal(actual,draw([ordinary],nearest,transform),'indexed selection preserves pixels: '+JSON.stringify({prepared,x,y,nearest,transform}));
-            assert.equal(middle-before,native.render.stats().tileDrawCalls-middle,'selected batching matches ordinary batching');comparisons++;
+            assert.ok(middle-before<=new Set(selected.filter((_,index)=>index%9===8)).size,
+              'disjoint cells sharing a texture form one indexed draw');comparisons++;
             if(nearest && transform[4]===0.25){assert.equal(draw([view],nearest,transform,null,true),draw([ordinary],nearest,transform,null,true),'offscreen selection preserves pixels');comparisons++;}
           }
         }finally{native.render.releaseTileLayer(ordinary);}

@@ -511,18 +511,20 @@ void Renderer::beginFrame() {
 
 std::size_t Renderer::commandCount() const { return frame_.commands.size(); }
 
-void Renderer::discardCommandsFrom(std::size_t first) {  while (frame_.commands.size() > first) {
-    const RenderCommand command = frame_.commands.back();
-    frame_.commands.pop_back();
+void Renderer::discardCommandsFrom(std::size_t first) {
+  while (frame_.commands.size() > first) {
+    const auto& command = frame_.commands.back();
     if (command.image) images_.endUse(command.image);
     if (command.maskImage) images_.endUse(command.maskImage);
-    if (!command.tileLayer) continue;
-    const auto found = tileLayers_.find(command.tileLayer);
-    if (found == tileLayers_.end() || found->second.queuedReferences == 0) continue;
-    --found->second.queuedReferences;
-    if (found->second.owners == 0 && found->second.queuedReferences == 0 && found->second.viewReferences == 0) {
-      destroyTileLayer(command.tileLayer);
+    if (command.tileLayer) {
+      const auto found = tileLayers_.find(command.tileLayer);
+      if (found != tileLayers_.end() && found->second.queuedReferences != 0) {
+        --found->second.queuedReferences;
+        if (found->second.owners == 0 && found->second.queuedReferences == 0 && found->second.viewReferences == 0)
+          destroyTileLayer(command.tileLayer);
+      }
     }
+    frame_.commands.pop_back();
   }
 }
 
@@ -591,9 +593,13 @@ bool Renderer::queueTiled(ImageHandle image,
 bool Renderer::prepareFourTileBatches(TileLayerResource& layer) {
   if (layer.batchReady) return true;
   layer.fourBatches.clear();
+  constexpr std::size_t attributesPerVertex = 4;
+  const auto verticesForRun = [&](std::size_t indexCount) {
+    return layer.sourceLayer ? indexCount / 6 * windowTileCorners : indexCount;
+  };
   std::size_t attributeCount = 0;
   for (const auto& run : layer.batches)
-    attributeCount += static_cast<std::size_t>(run.count) * 4;
+    attributeCount += verticesForRun(run.count) * attributesPerVertex;
   std::vector<float> attributes(attributeCount);
   std::size_t attributeOffset = 0;
   for (const auto& run : layer.batches) {
@@ -607,7 +613,8 @@ bool Renderer::prepareFourTileBatches(TileLayerResource& layer) {
     if (slot == batch->textureCount) batch->textures[batch->textureCount++] = run;
     if (!batch->count) batch->first = run.first;
     batch->count += run.count;
-    for (int vertex = 0; vertex < run.count; ++vertex) {
+    const auto vertices = verticesForRun(run.count);
+    for (std::size_t vertex = 0; vertex < vertices; ++vertex) {
       attributes[attributeOffset++] = static_cast<float>(slot);
       attributes[attributeOffset++] = static_cast<float>(run.textureWidth);
       attributes[attributeOffset++] = static_cast<float>(run.textureHeight);
@@ -620,13 +627,14 @@ bool Renderer::prepareFourTileBatches(TileLayerResource& layer) {
   while (glGetError() != GL_NO_ERROR) {}
   if (layer.sourceLayer) {
     const auto& source = tileLayers_.at(layer.sourceLayer);
-    const auto bytes = source.tiles.size()*24*sizeof(float);
+    constexpr auto attributesPerTile = windowTileCorners * attributesPerVertex;
+    const auto bytes = source.tiles.size() * attributesPerTile * sizeof(float);
     glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(bytes), nullptr, GL_DYNAMIC_DRAW);
     for (std::size_t begin = 0; begin < layer.selectedTiles.size();) {
       auto end = begin + 1;
       while (end < layer.selectedTiles.size() && layer.selectedTiles[end] == layer.selectedTiles[end-1]+1) ++end;
-      glBufferSubData(GL_ARRAY_BUFFER, static_cast<GLintptr>(layer.selectedTiles[begin]*24*sizeof(float)),
-        static_cast<GLsizeiptr>((end-begin)*24*sizeof(float)), attributes.data()+begin*24);
+      glBufferSubData(GL_ARRAY_BUFFER, static_cast<GLintptr>(layer.selectedTiles[begin] * attributesPerTile * sizeof(float)),
+        static_cast<GLsizeiptr>((end-begin) * attributesPerTile * sizeof(float)), attributes.data() + begin * attributesPerTile);
       begin = end;
     }
     layer.batchBytes = bytes;
@@ -643,7 +651,7 @@ bool Renderer::prepareFourTileBatches(TileLayerResource& layer) {
 }
 
 bool Renderer::prepareTileLayer(TileLayerResource& layer,
-    const std::array<float, 2>& animation, bool nearest) {
+    std::array<float, 2> animation, bool nearest) {
   if (layer.sourceLayer) return prepareTileWindow(layer, nearest);
   if (layer.gridColumns) return false;
   if (layer.tiles.empty()) {
@@ -664,6 +672,7 @@ bool Renderer::prepareTileLayer(TileLayerResource& layer,
     layer.mappedEpoch = images_.textureEpoch();
     return true;
   }
+  if (!layer.hasAnimatedTexels) animation = {};
   if (layer.mappedReady && layer.mappedNearest == nearest &&
       layer.mappedAnimation == animation && layer.mappedEpoch == images_.textureEpoch()) return true;
   std::vector<std::array<float, 4>> mappings(layer.tiles.size());
@@ -874,7 +883,7 @@ std::uint32_t Renderer::createTileLayer(std::vector<TileLayerTile> tiles) {
   return createMappedTileLayer(std::move(tiles));
 }
 
-std::uint32_t Renderer::createMappedTileLayer(std::vector<TileLayerTile> tiles) {
+std::uint32_t Renderer::createMappedTileLayer(std::vector<TileLayerTile> tiles, bool windowSource) {
   constexpr std::size_t kMaxTileCount = 65536U;
   if (tiles.empty() || tiles.size() > kMaxTileCount) return 0;
   TileLayerResource layer;
@@ -890,7 +899,8 @@ std::uint32_t Renderer::createMappedTileLayer(std::vector<TileLayerTile> tiles) 
     }
     layer.images.push_back(tile.image);
   }
-  layer.tileVertices.reserve(tiles.size()*84);
+  const auto corners = windowSource ? windowTileCorners : 6;
+  layer.tileVertices.reserve(tiles.size() * corners * mappedTileVertexSize);
   for (const auto& tile : tiles) {
     const float left = tile.position[0], top = tile.position[1];
     const float right = left+tile.source[2], bottom = top+tile.source[3];
@@ -900,9 +910,16 @@ std::uint32_t Renderer::createMappedTileLayer(std::vector<TileLayerTile> tiles) 
         sx+0.5F,sy+0.5F,sx+tile.source[2]-0.5F,sy+tile.source[3]-0.5F});
     };
     append(left,top,sx,sy); append(right,top,sx+tile.source[2],sy);
-    append(right,bottom,sx+tile.source[2],sy+tile.source[3]); append(left,top,sx,sy);
-    append(right,bottom,sx+tile.source[2],sy+tile.source[3]); append(left,bottom,sx,sy+tile.source[3]);
+    append(right,bottom,sx+tile.source[2],sy+tile.source[3]);
+    if (!windowSource) {
+      append(left,top,sx,sy);
+      append(right,bottom,sx+tile.source[2],sy+tile.source[3]);
+    }
+    append(left,bottom,sx,sy+tile.source[3]);
   }
+  layer.hasAnimatedTexels = std::any_of(tiles.begin(), tiles.end(), [](const auto& tile) {
+    return tile.animation != std::array<float, 2>{};
+  });
   layer.tiles = std::move(tiles);
   glGenVertexArrays(1, &layer.vertexArray); glGenBuffers(1, &layer.vertexBuffer);
   glBindVertexArray(layer.vertexArray); glBindBuffer(GL_ARRAY_BUFFER, layer.vertexBuffer);
@@ -1350,8 +1367,9 @@ std::size_t Renderer::tileGeometryCpuBytes() const {
   std::size_t bytes = 0;
   for (const auto& [_, layer] : tileLayers_) bytes += layer.tiles.capacity()*sizeof(TileLayerTile)+
     layer.tileVertices.capacity()*sizeof(float)+(layer.rowOffsets.capacity()+layer.selectedTiles.capacity())*sizeof(std::uint32_t)+
-    layer.tileEpochs.capacity()*sizeof(std::uint64_t)+layer.resolvedTiles.capacity()*sizeof(TileBatch)+
-    layer.resolvedNearest.capacity()/8+layer.images.capacity()*sizeof(ImageHandle)+layer.batches.capacity()*sizeof(TileBatch)+layer.fourBatches.capacity()*sizeof(FourTileBatch);
+    layer.tileEpochs.capacity()*sizeof(std::uint64_t)+layer.sampleMappings.capacity()*sizeof(TileSampleMapping)+
+    layer.tileSamples.capacity()*sizeof(std::uint32_t)+layer.images.capacity()*sizeof(ImageHandle)+
+    layer.batches.capacity()*sizeof(TileBatch)+layer.fourBatches.capacity()*sizeof(FourTileBatch);
   return bytes;
 }
 std::size_t Renderer::renderTargetBytes() const {

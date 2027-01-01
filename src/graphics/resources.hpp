@@ -451,6 +451,7 @@ class ImageStore {
   std::string textureArtifactFailureReason_;
   ProgramBinaryCache programCache_;
   std::shared_ptr<PreparedPool> preparedPool_;
+  bool preparedPageTexturesChanged_ = false;
   std::unordered_map<std::string, std::weak_ptr<SharedTexture>> preparedTextures_;
   std::unordered_map<std::string, std::weak_ptr<PaletteBacking>> preparedPalettes_;
   std::shared_ptr<SharedTexture> shareTexture(const std::string& key, std::uint32_t texture,
@@ -549,6 +550,7 @@ class ImageStore {
       float width, float height, bool premultiplied);
   std::size_t tileWarmBytes() const;
   void collectTileFiles(const Slot& slot, std::unordered_set<const ImageFileSource*>& files) const;
+  std::pair<std::size_t, std::size_t> tileWarmBudgetUpperBound(const Slot& slot) const;
   std::optional<ImageInfo> insertTileView(std::shared_ptr<TileBacking> backing,
       int width, int height, const std::string& cacheKey);
   bool tileDiagnostics_ = false;

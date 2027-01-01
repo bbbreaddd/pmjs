@@ -1282,7 +1282,16 @@ void Renderer::renderScene() {
   };
   synchronizeImageTextureEpoch();
   bool targetYDown = offscreenRender_;
+  std::uint32_t projectedProgram = 0;
+  bool projectedScene = false, projectedYDown = false;
+  std::array<float, 4> projectedFrame{};
   const auto projectTarget = [&](std::uint32_t program, bool projectScene = true) {
+    if (program == projectedProgram && projectScene == projectedScene &&
+        targetYDown == projectedYDown && rasterFrame == projectedFrame) return;
+    projectedProgram = program;
+    projectedScene = projectScene;
+    projectedYDown = targetYDown;
+    projectedFrame = rasterFrame;
     auto [entry, inserted] = targetProjectionLocations_.try_emplace(program, -1);
     if (inserted) entry->second = glGetUniformLocation(program, "targetProjection");
     // Convert pixel-space projection to this framebuffer's NDC and crop frame.
@@ -1321,7 +1330,15 @@ void Renderer::renderScene() {
   applyBlendMode(activeBlend);
   bool reuseFilterContent = false;
   bool emptyRootIsolation = false;
+  struct TileUniforms {
+    GLuint program = 0;
+    std::array<float, 9> world{};
+    std::array<float, 2> origin{}, animation{};
+    std::array<float, 4> color{};
+    bool nearest = false;
+  } tileInputs;
   for (const auto& operation : operations) {
+    if (!operation.tileLayer) tileInputs.program = 0;
     if (reuseFilterContent && (operation.action == RenderCommand::Action::draw ||
         operation.action == RenderCommand::Action::clearRect)) continue;
     if (operation.action == RenderCommand::Action::clearRect) {
@@ -2115,7 +2132,8 @@ void Renderer::renderScene() {
       const bool usesOverlay = command.appliesMeshPostTintOverlay || triangleMaterial || bitmapMaterial;
       const bool canvasTriangleBitmap = triangleMaterial &&
         triangleMaterial->rasterRule == TriangleBitmapMaterial::RasterRule::canvasFourSample;
-      const bool fourTextures = fourTileTextures_ && layer->second.batches.size() > 1 && !usesOverlay && !command.maskImage &&
+      const bool fourTextures = fourTileTextures_ && !layer->second.groupWindowTextures &&
+        layer->second.batches.size() > 1 && !usesOverlay && !command.maskImage &&
         command.primitive == RenderCommand::Primitive::tileLayer && prepareFourTileBatches(layer->second);
       // Integer unit-scale rasterization places fragments at source texel centers.
       const auto integral = [](float value, float limit) {
@@ -2148,16 +2166,28 @@ void Renderer::renderScene() {
       projectTarget(program);
       activeProgram = program;
       glBindVertexArray(layer->second.vertexArray);
-      glUniform1i(uniforms.targetYDown, targetYDown);
-      glUniformMatrix3fv(uniforms.world, 1, GL_FALSE, world.data());
-      glUniform2f(uniforms.screen, static_cast<float>(width_), static_cast<float>(height_));
-      glUniform2f(uniforms.tileOrigin, layer->second.windowOrigin[0], layer->second.windowOrigin[1]);
-      glUniform2f(uniforms.animation, command.tileAnimation[0],
-                  command.tileAnimation[1]);
-      glUniform4fv(uniforms.color, 1, command.color.data());
-      glUniform1i(uniforms.tileFrameEnabled,
-        command.primitive == RenderCommand::Primitive::tileLayer);
-      glUniform1i(uniforms.nearestSampling, operation.nearest);
+      const bool plainTile = command.primitive == RenderCommand::Primitive::tileLayer &&
+        !usesOverlay && !command.maskImage;
+      const bool sameProgram = plainTile && tileInputs.program == program;
+      if (!sameProgram) {
+        glUniform1i(uniforms.targetYDown, targetYDown);
+        glUniform2f(uniforms.screen, static_cast<float>(width_), static_cast<float>(height_));
+        glUniform1i(uniforms.tileFrameEnabled,
+          command.primitive == RenderCommand::Primitive::tileLayer);
+      }
+      if (!sameProgram || world != tileInputs.world)
+        glUniformMatrix3fv(uniforms.world, 1, GL_FALSE, world.data());
+      if (!sameProgram || layer->second.windowOrigin != tileInputs.origin)
+        glUniform2f(uniforms.tileOrigin, layer->second.windowOrigin[0], layer->second.windowOrigin[1]);
+      if (!sameProgram || command.tileAnimation != tileInputs.animation)
+        glUniform2f(uniforms.animation, command.tileAnimation[0], command.tileAnimation[1]);
+      if (!sameProgram || command.color != tileInputs.color)
+        glUniform4fv(uniforms.color, 1, command.color.data());
+      if (!sameProgram || operation.nearest != tileInputs.nearest)
+        glUniform1i(uniforms.nearestSampling, operation.nearest);
+      if (plainTile)
+        tileInputs = {program, world, layer->second.windowOrigin, command.tileAnimation, command.color, operation.nearest};
+      else tileInputs.program = 0;
       if (usesOverlay) {
         glUniform4fv(uniforms.overlayColor, 1, command.blendColor.data());
         glUniform1i(uniforms.trianglePaintEnabled, triangleMaterial != nullptr);
@@ -2197,7 +2227,7 @@ void Renderer::renderScene() {
                     static_cast<float>(mask->height));
         glUniform1f(uniforms.maskScreenHeight, rasterFrame[3] * rasterResolution);
         glActiveTexture(GL_TEXTURE0);
-      } else {
+      } else if (!sameProgram) {
         glUniform1i(uniforms.maskEnabled, 0);
       }
       if (fourTextures) {

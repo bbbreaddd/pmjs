@@ -397,6 +397,13 @@ class Renderer {
     std::int32_t first = 0, count = 0;
   };
 
+  struct TileSampleMapping {
+    std::array<float, 4> texelOffset{};
+    TileBatch batch;
+    std::uint64_t generation = 0;
+    bool exact = false;
+  };
+
   struct TileLayerResource {
     std::size_t batchBytes = 0;
     std::size_t indexBytes = 0;
@@ -406,10 +413,12 @@ class Renderer {
     std::array<float, 2> windowOrigin{};
     std::vector<std::uint32_t> rowOffsets, selectedTiles;
     std::vector<std::uint64_t> tileEpochs;
-    std::vector<TileBatch> resolvedTiles;
-    std::vector<bool> resolvedNearest;
+    std::vector<std::uint32_t> tileSamples;
+    std::vector<TileSampleMapping> sampleMappings;
     std::uint64_t mappingGeneration = 0, parentMappingGeneration = 0, sourceEpoch = 0;
     bool sourceNearest = true;
+    bool hasAnimatedTexels = false;
+    bool groupWindowTextures = false;
     std::size_t vertexBytes = 0;
     std::uint64_t mappedEpoch = 0;
     std::vector<FourTileBatch> fourBatches;
@@ -436,7 +445,9 @@ class Renderer {
 
   bool prepareFourTileBatches(TileLayerResource& layer);
   bool prepareTileWindow(TileLayerResource& layer, bool nearest);
-  std::uint32_t createMappedTileLayer(std::vector<TileLayerTile> tiles);
+  static constexpr std::size_t windowTileCorners = 4;
+  static constexpr std::size_t mappedTileVertexSize = 14;
+  std::uint32_t createMappedTileLayer(std::vector<TileLayerTile> tiles, bool windowSource = false);
   bool fourTileTextures_ = false;
   int tileBatchTextureLimit_ = 2;
   bool nearestTileShader_ = false;
@@ -447,7 +458,7 @@ class Renderer {
   TileProgramUniforms nearestTileUniforms_, nearestFourTileUniforms_;
 
   std::uint32_t createOrdinaryTileLayer(std::vector<TileLayerTile> tiles);
-  bool prepareTileLayer(TileLayerResource& layer, const std::array<float, 2>& animation, bool nearest);
+  bool prepareTileLayer(TileLayerResource& layer, std::array<float, 2> animation, bool nearest);
 
   struct PrimitiveSurfaceResource {
     std::uint16_t generation = 1;

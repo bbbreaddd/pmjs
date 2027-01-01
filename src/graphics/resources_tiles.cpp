@@ -650,6 +650,14 @@ std::optional<SpriteImageRegion> ImageStore::resolveTileRegion(Slot& slot,
   if (tileDiagnostics_) ++tileFallbacks_["unknown-region"];
   return std::nullopt;
 }
+std::pair<std::size_t, std::size_t> ImageStore::tileWarmBudgetUpperBound(const Slot& slot) const {
+  std::size_t bytes = 0;
+  for (const auto image : slot.tiles->pages->images) if (inspect(image))
+    bytes += residentBytes(slots_[(image & tileIndexMask)-1U]);
+  const auto& prototype = *slot.tiles->prototype;
+  return {bytes, prototype.pages.size() + prototype.snapshots.size()};
+}
+
 std::size_t ImageStore::tileWarmBytes() const {
   std::unordered_set<const TilePages*> active, warm;
   std::size_t bytes = 0;

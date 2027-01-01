@@ -2321,8 +2321,12 @@ void ImageStore::update() {
   ++effectFrameSerial_;
   for (const auto handle : activePreparedFrames_) endUse(handle);
   activePreparedFrames_.clear();
-  trimPreparedPageTextures();
-  std::size_t currentWarmBytes = 0;
+  if (preparedPageTexturesChanged_) {
+    trimPreparedPageTextures();
+    preparedPageTexturesChanged_ = false;
+  }
+  std::size_t warmEntryCount = 0, warmBytesUpper = 0, warmFilesUpper = 0;
+  bool needsBudgetScan = false;
   for (std::size_t index = 0; index < slots_.size(); ++index) {
     auto& slot = slots_[index];
     if (!slot.live) continue;
@@ -2334,6 +2338,23 @@ void ImageStore::update() {
         setCachedPixels(slot, std::nullopt);
       }
     }
+    if (needsBudgetScan || slot.references || slot.pins ||
+        slot.inFlight.load(std::memory_order_acquire) != 0) continue;
+    if (!slot.cacheKey.empty()) {
+      ++warmEntryCount;
+      warmBytesUpper += residentBytes(slot);
+      if (slot.prepared) warmFilesUpper += slot.prepared->pages.size();
+      if (slot.astc) warmFilesUpper += slot.astc->pages.size() + 1;
+    }
+    if (slot.tiles) {
+      const auto [bytes, files] = tileWarmBudgetUpperBound(slot);
+      warmBytesUpper += bytes;
+      if (!slot.cacheKey.empty()) warmFilesUpper += files;
+    }
+    // Count shared memory and file handles independently for each owner
+    // first. Only a possible budget violation needs the deduplicated totals.
+    needsBudgetScan = warmBytesUpper > warmBudgetBytes_ || warmFilesUpper > warmFileLimit ||
+      warmEntryCount > warmEntryLimit || (!warmBudgetBytes_ && warmEntryCount != 0);
   }
   std::erase_if(preparedTextures_, [](const auto& entry) { return entry.second.expired(); });
   std::erase_if(preparedPalettes_, [](const auto& entry) { return entry.second.expired(); });
@@ -2341,7 +2362,8 @@ void ImageStore::update() {
     std::lock_guard lock(preparedPool_->mutex);
     std::erase_if(preparedPool_->pages, [](const auto& entry) { return entry.second.expired(); });
   }
-  currentWarmBytes = warmBytes();
+  if (!needsBudgetScan) return;
+  auto currentWarmBytes = warmBytes();
   auto overBudget = [&]() {
     return currentWarmBytes > warmBudgetBytes_ || warmCount() > warmEntryLimit ||
       warmFileCount() > warmFileLimit || (warmBudgetBytes_ == 0 && warmCount() != 0);
@@ -3379,6 +3401,7 @@ std::optional<ImageInfo> ImageStore::preparedPage(Slot& slot, std::size_t index,
     const auto key = "page:" + page.shared->key + (premultiplied ? "p" : "s");
     if (auto existing = preparedTextures_[key].lock()) {
       shared = std::move(existing); texture = shared->texture; page.storage = shared->storage; ++preparedSharedTextureHits_;
+      preparedPageTexturesChanged_ = true;
       const auto& d = backing.spec->descriptor.pages[index];
       if (acquired) trimPreparedPages();
       return ImageInfo{0, d.width, d.height, texture, premultiplied, false};
@@ -3413,7 +3436,8 @@ std::optional<ImageInfo> ImageStore::preparedPage(Slot& slot, std::size_t index,
     ++textureCreates_; ++textureEpoch_; textureUploadBytes_ += uploaded;
     gpuBytes_ += uploaded; peakGpuBytes_ = std::max(peakGpuBytes_, gpuBytes_);
     shared = shareTexture(key, texture, uploaded, page.storage);
-    if (!shared) backing.gpuBytes += uploaded;
+    if (shared) preparedPageTexturesChanged_ = true;
+    else backing.gpuBytes += uploaded;
     if (acquired) trimPreparedPages();
   }
   const auto& dimensions = backing.spec->descriptor.pages[index];

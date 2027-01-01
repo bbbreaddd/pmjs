@@ -23,8 +23,12 @@ function capture(handles,transform,nearest){
 require('node:test')('split animated cells match ordinary native pixels while scrolling',()=>{
   let comparisons=0;
   try{
-    for(const x of [-1,0,1,3,5])for(let frame=0;frame<4;frame++){
-      for(const f of [accelerated,ordinary]){f.api.updateAnimation(f.map);assert.equal(f.api.prepare(f.map,x,1),true);}
+    for(const wrap of [false,true])for(const x of [-1,0,1,3,5])for(let frame=0;frame<4;frame++){
+      const y=wrap?4:1;
+      for(const f of [accelerated,ordinary]){
+        f.map.horizontalWrap=f.map.verticalWrap=wrap;
+        f.api.updateAnimation(f.map);assert.equal(f.api.prepare(f.map,x,y),true);
+      }
       const expected=[],actual=[],owned=[];
       for(let i=0;i<accelerated.layers.length;i++){
         const rect=accelerated.layers[i].children[0],window=accelerated.context.PMJS.pixi4.tileWindow(rect);
@@ -34,7 +38,7 @@ require('node:test')('split animated cells match ordinary native pixels while sc
         if(p.length){const h=native.render.createTileLayer(p,[image.handle]);expected.push(h);owned.push(h);}
       }
       for(const transform of [[1,0,0,1,0,0],[1,0,0,1,0.25,0.5],[0.9,0.2,-0.2,0.9,8,0]])for(const nearest of [true,false]){
-        assert.deepEqual(capture(actual,transform,nearest),capture(expected,transform,nearest),`window=${x} frame=${frame} nearest=${nearest}`);comparisons++;
+        assert.deepEqual(capture(actual,transform,nearest),capture(expected,transform,nearest),`window=${x},${y} frame=${frame} nearest=${nearest}`);comparisons++;
       }
       owned.forEach(h=>native.render.releaseTileLayer(h));
     }

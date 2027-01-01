@@ -4,8 +4,17 @@
 #include <cmath>
 #include <memory>
 #include <limits>
+#include <map>
+#include <tuple>
 
 namespace pmjs {
+namespace {
+
+void appendCellIndices(std::vector<std::uint32_t>& indices, std::uint32_t first) {
+  indices.insert(indices.end(), {first, first + 1, first + 2, first, first + 2, first + 3});
+}
+
+}  // namespace
 
 std::uint32_t Renderer::createTileSource(std::vector<TileLayerTile> tiles,
     int columns, int rows, float tileWidth, float tileHeight) {
@@ -26,7 +35,7 @@ std::uint32_t Renderer::createTileSource(std::vector<TileLayerTile> tiles,
     offsets[static_cast<std::size_t>(row) * (columns + 1) + columns] = static_cast<std::uint32_t>(index);
   }
   if (index != tiles.size()) return 0;
-  const auto handle = createMappedTileLayer(std::move(tiles));
+  const auto handle = createMappedTileLayer(std::move(tiles), true);
   if (!handle) return 0;
   auto& layer = tileLayers_.at(handle);
   const auto cleanup = [this, handle](TileLayerResource*) { destroyTileLayer(handle); };
@@ -34,9 +43,21 @@ std::uint32_t Renderer::createTileSource(std::vector<TileLayerTile> tiles,
   layer.rowOffsets = std::move(offsets);
   layer.gridColumns = columns; layer.gridRows = rows;
   layer.cellWidth = tileWidth; layer.cellHeight = tileHeight;
+  // Each such quad occupies exactly one disjoint grid cell.
+  layer.groupWindowTextures = tileWidth == std::floor(tileWidth) && tileHeight == std::floor(tileHeight) &&
+    static_cast<double>(columns) * tileWidth < 8388608.0 && static_cast<double>(rows) * tileHeight < 8388608.0;
   layer.tileEpochs.resize(layer.tiles.size());
-  layer.resolvedTiles.resize(layer.tiles.size());
-  layer.resolvedNearest.resize(layer.tiles.size());
+  // Native windows often contain many copies of the same atlas cell.
+  // The sample is shared, while geometry and upload tracking remain per tile.
+  std::map<std::tuple<ImageHandle, float, float>, std::uint32_t> samples;
+  layer.tileSamples.reserve(layer.tiles.size());
+  for (const auto& tile : layer.tiles) {
+    const auto entry = samples.try_emplace(
+      std::tuple{tile.image, tile.source[0], tile.source[1]},
+      static_cast<std::uint32_t>(samples.size())).first;
+    layer.tileSamples.push_back(entry->second);
+  }
+  layer.sampleMappings.resize(samples.size());
   glBindBuffer(GL_ARRAY_BUFFER, layer.vertexBuffer);
   while (glGetError() != GL_NO_ERROR) {}
   glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(layer.tileVertices.size() * sizeof(float)),
@@ -70,13 +91,15 @@ std::uint32_t Renderer::createTileWindow(std::uint32_t sourceHandle,
   }
   if (!selectedCount || source.viewReferences == std::numeric_limits<std::uint32_t>::max()) return 0;
   layer.selectedTiles.reserve(selectedCount);
+  layer.groupWindowTextures = source.groupWindowTextures;
   std::vector<std::uint32_t> indices;
-  indices.reserve(selectedCount * 6);
+  if (!layer.groupWindowTextures) indices.reserve(selectedCount * 6);
   for (auto row = top; row < bottom; ++row) {
     const auto base = static_cast<std::size_t>(row) * (source.gridColumns + 1);
     for (auto tile = source.rowOffsets[base + left]; tile < source.rowOffsets[base + right]; ++tile) {
       layer.selectedTiles.push_back(tile);
-      for (std::uint32_t vertex = 0; vertex < 6; ++vertex) indices.push_back(tile * 6 + vertex);
+      if (!layer.groupWindowTextures)
+        appendCellIndices(indices, tile * windowTileCorners);
     }
   }
   ++source.viewReferences; layer.sourceLayer = sourceHandle;
@@ -89,13 +112,16 @@ std::uint32_t Renderer::createTileWindow(std::uint32_t sourceHandle,
   glEnableVertexAttribArray(3); glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, 14*sizeof(float), reinterpret_cast<void*>(6*sizeof(float)));
   glEnableVertexAttribArray(4); glVertexAttribPointer(4, 4, GL_FLOAT, GL_FALSE, 14*sizeof(float), reinterpret_cast<void*>(10*sizeof(float)));
   glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, layer.indexBuffer);
-  while (glGetError() != GL_NO_ERROR) {}
-  glBufferData(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(indices.size()*sizeof(std::uint32_t)), indices.data(), GL_STATIC_DRAW);
-  const auto error = glGetError();
+  GLenum error = GL_NO_ERROR;
+  if (!indices.empty()) {
+    while (glGetError() != GL_NO_ERROR) {}
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(indices.size()*sizeof(std::uint32_t)), indices.data(), GL_STATIC_DRAW);
+    error = glGetError();
+    if (diagnostics_) ++stats_.bufferUploads;
+  }
   glBindVertexArray(vertexArray_);
   if (error != GL_NO_ERROR) return 0;
   layer.indexBytes = indices.size()*sizeof(std::uint32_t);
-  if (diagnostics_) ++stats_.bufferUploads;
   const auto handle = nextTileLayer_++;
   const auto [entry, inserted] = tileLayers_.try_emplace(handle);
   if (!inserted) return 0;
@@ -113,12 +139,16 @@ bool Renderer::prepareTileWindow(TileLayerResource& layer, bool nearest) {
   if (layer.mappedReady && layer.mappedNearest == nearest && layer.mappedEpoch == images_.textureEpoch() &&
       layer.parentMappingGeneration == source.mappingGeneration) return true;
   std::vector<TileBatch> batches;
+  std::vector<std::vector<std::uint32_t>> textureTiles;
   std::vector<std::uint32_t> changed;
+  constexpr auto floatsPerTile = windowTileCorners * mappedTileVertexSize;
+  constexpr auto pendingUpload = std::numeric_limits<std::uint64_t>::max();
   bool nearestMapping = source.nearestTileGeometry;
   for (std::size_t selected = 0; selected < layer.selectedTiles.size(); ++selected) {
     const auto index = layer.selectedTiles[selected];
     const auto& tile = source.tiles[index];
-    if (source.tileEpochs[index] != source.mappingGeneration) {
+    auto& sample = source.sampleMappings[source.tileSamples[index]];
+    if (sample.generation != source.mappingGeneration) {
       std::optional<SpriteImageRegion> region;
       if (nearest && images_.hasTileBacking(tile.image))
         region = images_.resolveSpriteRegion(tile.image, tile.source[0], tile.source[1], tile.source[2], tile.source[3], true);
@@ -138,23 +168,59 @@ bool Renderer::prepareTileWindow(TileLayerResource& layer, bool nearest) {
         const auto logical = images_.inspect(tile.image);
         exact = logical && logical->width == image->width && logical->height == image->height;
       }
-      const std::array<float, 4> mapping = region ? std::array<float, 4>{
+      sample.texelOffset = region ? std::array<float, 4>{
         region->atlas[0]-region->source[0], region->atlas[1]-region->source[1],
         static_cast<float>(region->logicalWidth), static_cast<float>(region->logicalHeight)} : std::array<float, 4>{};
-      if (!std::equal(mapping.begin(), mapping.end(), source.tileVertices.begin()+index*84+6)) {
-        for (std::size_t vertex = 0; vertex < 6; ++vertex)
-          std::copy(mapping.begin(), mapping.end(), source.tileVertices.begin()+index*84+vertex*14+6);
-        changed.push_back(index);
-      }
-      source.resolvedTiles[index] = {image->texture, image->width, image->height, 0, 6, image->premultiplied, tile.image};
-      source.resolvedNearest[index] = exact;
-      source.tileEpochs[index] = source.mappingGeneration;
+      sample.batch = {image->texture, image->width, image->height, 0, 6, image->premultiplied, tile.image};
+      sample.exact = exact;
+      sample.generation = source.mappingGeneration;
     }
-    nearestMapping = nearestMapping && source.resolvedNearest[index];
-    auto batch = source.resolvedTiles[index];
-    if (batches.empty() || batches.back().texture != batch.texture) {
+    if (source.tileEpochs[index] != source.mappingGeneration) {
+      const auto& offset = sample.texelOffset;
+      if (source.tileEpochs[index] == pendingUpload ||
+          !std::equal(offset.begin(), offset.end(), source.tileVertices.begin() + index * floatsPerTile + 6)) {
+        for (std::size_t vertex = 0; vertex < windowTileCorners; ++vertex)
+          std::copy(offset.begin(), offset.end(), source.tileVertices.begin() +
+            index * floatsPerTile + vertex * mappedTileVertexSize + 6);
+        changed.push_back(index);
+        source.tileEpochs[index] = pendingUpload;
+      } else {
+        source.tileEpochs[index] = source.mappingGeneration;
+      }
+    }
+    nearestMapping = nearestMapping && sample.exact;
+    auto batch = sample.batch;
+    if (layer.groupWindowTextures) {
+      const auto group = std::find_if(batches.begin(), batches.end(), [&](const TileBatch& other) {
+        return other.texture == batch.texture && other.textureWidth == batch.textureWidth &&
+          other.textureHeight == batch.textureHeight && other.premultiplied == batch.premultiplied;
+      });
+      const auto groupIndex = static_cast<std::size_t>(group - batches.begin());
+      if (group == batches.end()) {
+        batch.count = 0;
+        batches.push_back(batch);
+        textureTiles.emplace_back();
+      }
+      textureTiles[groupIndex].push_back(index);
+    } else if (batches.empty() || batches.back().texture != batch.texture) {
       batch.first = static_cast<std::int32_t>(selected*6); batches.push_back(batch);
     } else batches.back().count += 6;
+  }
+  if (layer.groupWindowTextures) {
+    std::vector<std::uint32_t> indices;
+    indices.reserve(layer.selectedTiles.size() * 6);
+    for (std::size_t group = 0; group < textureTiles.size(); ++group) {
+      batches[group].first = static_cast<std::int32_t>(indices.size());
+      for (const auto tile : textureTiles[group]) appendCellIndices(indices, tile * windowTileCorners);
+      batches[group].count = static_cast<std::int32_t>(indices.size()) - batches[group].first;
+    }
+    glBindVertexArray(layer.vertexArray);
+    while (glGetError() != GL_NO_ERROR) {}
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(indices.size()*sizeof(std::uint32_t)),
+      indices.data(), GL_DYNAMIC_DRAW);
+    if (glGetError() != GL_NO_ERROR) return false;
+    layer.indexBytes = indices.size() * sizeof(std::uint32_t);
+    if (diagnostics_) ++stats_.bufferUploads;
   }
   if (!changed.empty()) {
     glBindBuffer(GL_ARRAY_BUFFER, source.vertexBuffer);
@@ -163,11 +229,13 @@ bool Renderer::prepareTileWindow(TileLayerResource& layer, bool nearest) {
       auto end = begin + 1;
       while (end < changed.size() && changed[end] == changed[end-1]+1) ++end;
       const auto first = changed[begin], count = changed[end-1]-first+1;
-      glBufferSubData(GL_ARRAY_BUFFER, static_cast<GLintptr>(first*84*sizeof(float)),
-        static_cast<GLsizeiptr>(count*84*sizeof(float)), source.tileVertices.data()+first*84);
+      glBufferSubData(GL_ARRAY_BUFFER, static_cast<GLintptr>(first * floatsPerTile * sizeof(float)),
+        static_cast<GLsizeiptr>(count * floatsPerTile * sizeof(float)),
+        source.tileVertices.data() + first * floatsPerTile);
       begin = end;
     }
     if (glGetError() != GL_NO_ERROR) return false;
+    for (const auto index : changed) source.tileEpochs[index] = source.mappingGeneration;
     if (diagnostics_) ++stats_.bufferUploads;
   }
   layer.batchReady = false; layer.batches = std::move(batches);
