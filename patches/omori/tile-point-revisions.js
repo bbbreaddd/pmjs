@@ -12,7 +12,7 @@
     var mismatch = !prototype && { missing: 'PIXI.tilemap.RectTileLayer' } || !retained && { missing: 'yedRetainedTiles' } ||
       PMJS.methods.sourceMismatch('RectTileLayer.addRect', prototype.addRect, '2e5c59a3b525c587fe540426e9440684f8d364f56be4064549958e4825196c99') ||
       PMJS.methods.sourceMismatch('RectTileLayer.clear', prototype.clear, '1860d063bad8a58e030acf6a8915935e4ad02cade3ed624f057a1553be3ee614') ||
-      PMJS.methods.sourceMismatch('yedRetainedTiles.flushAnimation', retained.flushAnimation, 'dc59a01520e2211a3b0368eb331beed16c155524927a23e060ab4e374969914a');
+      PMJS.methods.sourceMismatch('yedRetainedTiles.flushAnimation', retained.flushAnimation, '405194db4406e8d4deb12cd74d80f762de8261831f0c67fd13082db93e6b9b68');
     if (mismatch) {
       PMJS.optimizations.refuse(id, 'unrecognized tile writers', mismatch);
       return;

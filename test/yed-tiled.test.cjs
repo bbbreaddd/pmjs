@@ -38,6 +38,18 @@ function fixture(options = {}) {
   Guest.prototype = Object.fromEntries(methodNames.map(name => [name,
     new Function('this.calls.push(' + JSON.stringify(name) + ');')]));
   Guest.prototype.constructor = Guest;
+  if (options.orderedChildren) {
+    Guest.prototype._compareChildOrder = function(a, b) {
+      return (a.z || 0) === (b.z || 0) ?
+        ((a.y || 0) === (b.y || 0) ?
+          (a.priority || 0) - (b.priority || 0) || a.spriteId - b.spriteId : (a.y || 0) - (b.y || 0)) :
+        (a.z || 0) - (b.z || 0);
+    };
+    Guest.prototype._sortChildren = function() {
+      this.calls.push('_sortChildren');
+      this.children.sort(this._compareChildOrder.bind(this));
+    };
+  }
   if (options.deferredPool) {
     Guest.prototype._createPriorityTiles = function() {
       this._priorityTiles = [{ layerId: -1, _hiding: true }, { layerId: -1, _hiding: true }];
@@ -103,6 +115,21 @@ function fixture(options = {}) {
       source = source.replace('d70c76e7841074447fc5ccd4295d0e2a5fb2a71d8a7bdb1860b15ab93fe5ac0b', digest);
     }
   }
+  if (options.mapLevel) {
+    const property = vm.runInContext(`({
+      get currentMapLevel() {
+        const id = parseInt(YED_TiledParameters['Map Level Variable']);
+        return id ? $gameVariables.value(id) : this._currentMapLevel;
+      },
+      set currentMapLevel(value) { this._currentMapLevel = value; }
+    })`, context);
+    const descriptor = Object.getOwnPropertyDescriptor(property, 'currentMapLevel');
+    const owner = Object.create(Object.getPrototypeOf(context.Game_Map.prototype));
+    Object.setPrototypeOf(context.Game_Map.prototype, owner);
+    Object.defineProperty(owner, 'currentMapLevel', descriptor);
+    const hash = crypto.createHash('sha256').update(descriptor.get.toString()).digest('hex');
+    source = source.replace('cd9c0d777cfc22b9405f01ae0b87db05fc8bc5d215aa81e858f0cba04439ef27', hash);
+  }
   vm.runInContext(source, context);
   context.PMJS.plugins.execute('YED_Tiled', function() {});
   context.PMJS.phases.emit('afterGuestPlugins');
@@ -125,10 +152,72 @@ test('reviewed guest producers remain unchanged while retained entry points acti
   assert.deepEqual(map.calls, ['_sortChildren','container']);
 });
 
+test('sorted tile children skip the sort and live depth changes restore guest order', () => {
+  const { context, Guest } = fixture({ orderedChildren: true });
+  const map = new Guest();
+  map.children = vm.runInContext('Array.from({length: 40}, (_, spriteId) => ({spriteId}))', context);
+  map.updateTransform();
+  assert.deepEqual(map.calls, ['container']);
+
+  for (const [key, value] of [['z', -1], ['y', -1], ['priority', -1], ['spriteId', -1]]) {
+    const sprite = map.children.pop();
+    const previous = sprite[key];
+    sprite[key] = value;
+    map.children.push(sprite);
+    map.calls.length = 0;
+    map.updateTransform();
+    assert.deepEqual(map.calls, ['_sortChildren', 'container']);
+    assert.equal(map.children.shift(), sprite);
+    sprite[key] = previous;
+    map.children.push(sprite);
+  }
+
+  map.children.sort = function(compare) {
+    map.calls.push('custom sort');
+    return Array.prototype.sort.call(this, compare);
+  };
+  map.calls.length = 0;
+  map.updateTransform();
+  assert.deepEqual(map.calls, ['_sortChildren', 'custom sort', 'container']);
+});
+
+test('map level variable lookup follows live values, configuration, and parser changes', () => {
+  const { context } = fixture({mapLevel: true});
+  assert.ok(context.PMJS.plugins.yedMapLevel);
+  const map = new context.Game_Map();
+  const settings = context.YED_TiledParameters = {'Map Level Variable': '4'};
+  const values = {4: 3, 6: 7};
+  context.$gameVariables = {value: id => values[id]};
+  assert.equal(map.currentMapLevel, 3);
+  values[4] = 9;
+  assert.equal(map.currentMapLevel, 9);
+  settings['Map Level Variable'] = '6';
+  assert.equal(map.currentMapLevel, 7);
+  context.parseInt = () => 4;
+  assert.equal(map.currentMapLevel, 9);
+  delete context.parseInt;
+  settings['Map Level Variable'] = '0';
+  map.currentMapLevel = 1;
+  assert.equal(map.currentMapLevel, 1);
+});
+
 test('disabled painting leaves guest rendering methods untouched and refuses dependent animation', () => {
   const { context, Guest, original } = fixture({ disabled: [painting] });
   for (const name of methodNames) assert.equal(Guest.prototype[name], original[name]);
   assert.equal(context.PMJS.optimizations.reason(animation), 'refused: requires '+painting);
+});
+
+test('hideOnLevel can skip the pool scan until a live layer declares level visibility', () => {
+  const { Guest, context } = fixture();
+  const map = new Guest();
+  const properties = vm.runInContext('({})', context);
+  map._layers = [{ layerId: 0 }];
+  map.tiledData = { layers: [{ properties }] };
+  map.hideOnLevel(0);
+  assert.deepEqual(map.calls, []);
+  properties.hideOnLevel = 0;
+  map.hideOnLevel(0);
+  assert.deepEqual(map.calls, ['hideOnLevel']);
 });
 
 test('disabled animation preserves guest refresh producer while retaining painting', () => {
@@ -163,6 +252,16 @@ test('instance override permanently restores guest behavior and invalidates reta
   other._paintAllTiles(0, 0);
   assert.deepEqual(other.calls, []);
   assert.deepEqual(operations.at(-1), ['paint', 0, 0]);
+});
+
+test('the wrapped transform checks live tile data once before preparation', () => {
+  const { Guest, context, operations } = fixture();
+  const map = new Guest();
+  let checks = 0;
+  context.PMJS.yedRetainedTiles.supported = value => { checks++; return value.supported !== false; };
+  map.updateTransform();
+  assert.equal(checks, 1);
+  assert.deepEqual(operations, [['prepare', 0, 0]]);
 });
 
 test('unsupported instance falls back without invoking retained producer', () => {

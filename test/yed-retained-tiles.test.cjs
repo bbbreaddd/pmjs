@@ -33,17 +33,21 @@ function fixture(tracked = false) {
   return { api: context.PMJS.yedRetainedTiles, map, rect, sprites, context };
 }
 
-test('animation support ownership rejects replaced hooks without invoking accessors', () => {
+test('retained operations validate their data and reject replaced hooks without invoking accessors', () => {
   const { api } = fixture();
   const operation = api.updateAnimation, predicate = api.supported;
-  assert.equal(api.animationChecksSupport(), true);
+  assert.equal(api.checksSupport('updateAnimation'), true);
+  assert.equal(api.checksSupport('paint'), true);
+  assert.equal(api.checksSupport('prepare'), true);
   api.supported = () => false;
-  assert.equal(api.animationChecksSupport(), false);
+  assert.equal(api.checksSupport('updateAnimation'), false);
+  assert.equal(api.checksSupport('paint'), false);
+  assert.equal(api.checksSupport('prepare'), false);
   api.supported = predicate;
   let reads = 0;
   Object.defineProperty(api, 'updateAnimation', { configurable: true,
     get() { reads++; return operation; } });
-  assert.equal(api.animationChecksSupport(), false);
+  assert.equal(api.checksSupport('updateAnimation'), false);
   assert.equal(reads, 0);
 });
 
@@ -84,6 +88,68 @@ test('subcell movement retains submissions and visible mutation rebuilds', () =>
   map.tiledData.layers[0].data[0] = 2;
   api.prepare(map, 0, 0);
   assert.equal(rect.calls, 8);
+});
+
+test('priority rows use the authored sort band and return to sprites on an equal sort key', () => {
+  const { api, map, context } = fixture();
+  class Row extends Container {
+    constructor() {
+      super();
+      this.renderable = true;
+      this.position = {set: (x, y) => Object.assign(this, {x, y})};
+    }
+  }
+  class Tile extends Container {
+    constructor(_z, textures) { super(); this.textures = textures; this.pointsBuf = []; }
+    addRect(texture, u, v, x, y, width, height) {
+      this.pointsBuf.push(u, v, x, y, width, height, 0, 0, texture);
+    }
+    clear() { this.pointsBuf.length = 0; }
+  }
+  context.PIXI = {Container: Row, tilemap: {RectTileLayer: Tile}};
+  context.Sprite = {_counter: 20};
+  context.pmjsReleaseNativeGeometry = () => {};
+  api.priorityRowPolicy = () => 0;
+  map._isPriorityTile = () => true;
+  map.tiledData.layers[0].data = [1, 2, 0, 0];
+
+  assert.equal(api.prepare(map, 0, 0), true);
+  const rows = context.PMJS.pixi4.priorityTileRows.get(map);
+  assert.equal(rows.nodes.size, 1);
+  assert.equal(map._pmjsActivePriorityTileCount, 0);
+  const [row] = rows.nodes;
+  assert.deepEqual([row.x, row.y, row.z, row.priority], [0, 16, 3, 1]);
+  assert.deepEqual(row.tile.pointsBuf, [0, 0, 0, -16, 16, 16, 0, 0, 0, 16, 0, 16, -16, 16, 16, 0, 0, 0]);
+  const foreign = {visible: true, renderable: true, z: 3, y: 16, priority: 1, spriteId: 3};
+  map.addChild(foreign);
+  assert.equal(api.prepare(map, 0, 0), true);
+  assert.equal(context.PMJS.pixi4.priorityTileRows.has(map), false);
+  assert.ok(row.destroyed);
+  assert.equal(map._pmjsActivePriorityTileCount, 2);
+});
+
+test('approved consecutive priority cells share a centered sprite until repaint or fallback', () => {
+  const { api, map, sprites } = fixture();
+  for (const sprite of sprites) sprite.scale = { x: 1 };
+  map._isPriorityTile = () => true;
+  map.tiledData.layers[0].data = [2, 2, 0, 0];
+  api.prioritySpan = (owner, layer, material) => material.local === 1 ? 16 : 0;
+  assert.equal(api.paint(map, 0, 0), true);
+  assert.equal(map._pmjsActivePriorityTileCount, 1);
+  assert.equal(sprites[0].scale.x, 2);
+  assert.equal(sprites[0].x, 16);
+
+  map.tiledData.layers[0].data[1] = 1;
+  assert.equal(api.prepare(map, 0, 0), true);
+  assert.equal(map._pmjsActivePriorityTileCount, 2);
+  assert.equal(sprites[0].scale.x, 1);
+  assert.equal(sprites[0].x, 8);
+  assert.equal(sprites[1].x, 24);
+
+  map.tiledData.layers[0].data[1] = 2;
+  assert.equal(api.prepare(map, 0, 0), true);
+  api.invalidate(map);
+  assert.equal(sprites[0].scale.x, 1);
 });
 
 test('animation patches only source coordinates without new geometry', () => {
@@ -320,6 +386,26 @@ test('mixed sprite and rectangular animation rebuilds before changing frames', (
   assert.equal(frames, 2);
   assert.equal(rect.calls, 8);
   assert.deepEqual(sprites[0].frame, [16, 0, 16, 32]);
+});
+
+test('priority-only animation leaves unrelated geometry changes detectable', () => {
+  const { api, map, sprites, rect } = fixture();
+  map.tiledData.layers[0].data.fill(2);
+  map.tiledData.layers.push({ type: 'objectgroup', objects: [
+    { gid: 1, visible: true, x: 10, y: 16, height: 16 }
+  ] });
+  assert.equal(api.prepare(map, 0, 0), true);
+  const setFrame = sprites[0].setFrame;
+  sprites[0].setFrame = function(...frame) {
+    setFrame.apply(this, frame);
+    rect.pointsBuf[2] = 99;
+  };
+  assert.equal(api.updateAnimation(map), true);
+  assert.equal(api.flushAnimation(map), true);
+  assert.deepEqual(sprites[0].frame, [16, 0, 16, 16]);
+  sprites[0].setFrame = setFrame;
+  assert.equal(api.prepare(map, 0, 0), true);
+  assert.equal(rect.pointsBuf[2], 0);
 });
 
 test('a null native layer conservatively declines before mutation', () => {

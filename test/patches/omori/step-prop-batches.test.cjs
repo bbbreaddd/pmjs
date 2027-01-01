@@ -181,6 +181,34 @@ test('restores the sprites when a same-priority node enters their traversal inte
   assert.equal(f.released.length, 3);
 });
 
+test('keeps a separate run active after a sort conflict or an event write', () => {
+  for (const cause of ['sort', 'opacity']) {
+    const f = fixture((events, Game_Event) => {
+      const third = new Game_Event(5, 0), fourth = new Game_Event(6, 1);
+      third._stepAnimationBehavior = fourth._stepAnimationBehavior = 'LOOP';
+      events.push(third, fourth);
+    });
+    f.stage._spriteset.update();
+    const [first, second] = f.tilemap.children;
+    assert.equal(f.diagnostics().batches, 2);
+    if (cause === 'sort') f.tilemap.addChild({z: 1, y: 120, spriteId: 8});
+    else f.events[0].setOpacity(128);
+    const updates = f.sprites.slice(2).map(sprite => sprite.updates);
+    const oldFrame = second.children[0];
+    for (let i = 0; i < 9; i++) {
+      f.events.forEach(event => event.tick());
+      f.stage._spriteset.update();
+    }
+    assert.ok(!f.tilemap.children.includes(first));
+    assert.ok(f.tilemap.children.includes(second));
+    assert.notEqual(second.children[0], oldFrame);
+    assert.deepEqual(f.sprites.slice(2).map(sprite => sprite.updates), updates);
+    assert.equal(f.released.length, 3);
+    f.stage.terminate();
+    assert.equal(f.released.length, 7);
+  }
+});
+
 test('restores independent sprite offsets when either end of the batch changes', () => {
   for (const index of [0, 1]) {
     const f = fixture();
@@ -265,6 +293,7 @@ test('preserves both priority bands and detects interleaving in the upper band',
   f.tilemap.addChild(player);
   f.stage._spriteset.update();
   assert.deepEqual(f.tilemap.children.map(node => node.z), [1, 3, 5]);
+  const [lower] = f.tilemap.children;
   assert.equal(f.diagnostics().aboveSprites, 2);
   for (let i = 0; i < 9; i++) {
     f.events.forEach(event => event.tick());
@@ -275,8 +304,8 @@ test('preserves both priority bands and detects interleaving in the upper band',
   f.tilemap.addChild(upper);
   f.stage._spriteset.update();
   f.tilemap._sortChildren();
-  assert.deepEqual(f.tilemap.children, [f.sprites[0], f.sprites[1], player, f.sprites[2], upper, f.sprites[3]]);
-  assert.equal(f.released.length, 6);
+  assert.deepEqual(f.tilemap.children, [lower, player, f.sprites[2], upper, f.sprites[3]]);
+  assert.equal(f.released.length, 3);
 });
 
 test('batches static props above characters using one retained phase', () => {

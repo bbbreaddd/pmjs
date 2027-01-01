@@ -40,7 +40,7 @@
   var ordinaryPass = globalThis.Game_CharacterBase && Game_CharacterBase.prototype.canPass;
   var valid = globalThis.Game_Map && Game_Map.prototype.isValid;
   if (!PMJS.methods.matchesSource(valid, ["e487e7663ad7cd409dd438999f2cc98afc81af6402e3d4a6d47e930ee719149e", "2cf19d9703caeaed1463afffd690e44303a523a2d8b3494c9c00ac657ace1f9b"])) valid = null;
-  var stats = { calls: 0, accelerated: 0, fallback: 0, expanded: 0, finalized: 0, blockedGoals: 0, purityChecks: 0, reachableGoals: 0, eventQueries: 0, eventQueryPasses: 0 };
+  var stats = { calls: 0, accelerated: 0, fallback: 0, expanded: 0, finalized: 0, blockedGoals: 0, purityChecks: 0, reachableGoals: 0, eventQueries: 0, eventQueryPasses: 0, playerQueries: 0 };
   PMJS.mv = PMJS.mv || {};
   PMJS.mv.pathfinding = { diagnostics: function() { return Object.assign({}, stats); } };
   PMJS.optimizations.register({ id: id, owner: 'pmjs-mv', fallback: 'original findDirectionTo' });
@@ -142,10 +142,15 @@
           var minimumDistance = Number.isInteger(limit) && limit >= 0 && Number.isInteger(goalX) && Number.isInteger(goalY) &&
             goalX >= 0 && goalX < width && goalY >= 0 && goalY < height ? Math.max(0, f[start] - limit) : -1;
           var pureSearch = null, eventQuery = null;
-          if (this !== globalThis.$gamePlayer && typeof PMJS.mv.pathfinding.prepareEventSearch === 'function') {
-            eventQuery = PMJS.mv.pathfinding.prepareEventSearch(this, map, limit, goalX, goalY, f[start]);
+          var player = this === globalThis.$gamePlayer;
+          var prepareSearch = player ?
+            PMJS.mv.pathfinding.preparePlayerSearch : PMJS.mv.pathfinding.prepareEventSearch;
+          if (typeof prepareSearch === 'function') {
+            eventQuery = prepareSearch(this, map, limit, goalX, goalY, f[start]);
             if (eventQuery) {
-              pureSearch = true; stats.eventQueries++;
+              pureSearch = true;
+              if (player) stats.playerQueries++;
+              else stats.eventQueries++;
               if (eventQuery.terminal) { stats.blockedGoals++; stats.finalized++; }
             }
           }

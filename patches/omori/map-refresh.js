@@ -9,6 +9,7 @@
     catch (_) { return PMJS.optimizations.refuse(id, 'map refresh sources unavailable'); }
     const map = Game_Map.prototype, event = Game_Event.prototype;
     const variables = Game_Variables.prototype, switches = Game_Switches.prototype;
+    const selfSwitches = Game_SelfSwitches.prototype;
     const change = 'e2504e4282257889f53096fbcd1a662adb603620f88cf590f1cb927ed38e1227';
     const methods = [
       [map, 'refresh', '3664145d545d8756b0fa79bdd38413307aeb885ae443396eba2b8c3a0d5855a8'],
@@ -23,7 +24,8 @@
       [event, 'isTile', '8bc79e7bcdc2a5c2932a7e898c226b7bab9692d676948fed4cc183dbc96045e9'],
       [variables, 'setValue', '07e25170bbcc014e969fba9a3f12d459ab48a4e374688e47e0f8534fda348236'],
       [switches, 'setValue', '2e5161cce5a6d8748a2d039f14da8ac245e9a343b74071c140ca8858ba5fd28d'],
-      [variables, 'onChange', change], [switches, 'onChange', change]
+      [selfSwitches, 'setValue', 'bd366addb4d8dad0fdd16489b59c4a084810c0ec5d7a20fa58c7e1d219537fdf'],
+      [variables, 'onChange', change], [switches, 'onChange', change], [selfSwitches, 'onChange', change]
     ];
     const mismatch = methods.find(([owner, name, hash]) => !PMJS.methods.matchesSource(owner[name], hash));
     if (!identity.reviewed || mismatch) {
@@ -49,15 +51,18 @@
       if (!Array.isArray(list) || list.length > 4096) return;
       const icons = globalThis.$eventData?._data?.eventcon;
       const index = { list, mapId: owner._mapId, database: $dataMap, entries: new Array(list.length),
-        switches: new Map(), variables: new Map(), pending: false, count: 0, selected: [] };
+        switches: new Map(), variables: new Map(), selfSwitches: new Map(),
+        pending: false, count: 0, selected: [] };
       for (let i = 0; i < list.length; i++) {
         const e = list[i];
         if (!e) continue;
         if (!ordinary(e)) return;
         const record = e.event();
-        if (!record || record !== $dataMap.events[i] || e._eventId !== i || !Array.isArray(record.pages)) return;
-        const entry = { event: e, slot: i, record, pages: record.pages, length: record.pages.length, page: e._pageIndex,
-          erased: e._erased, tile: e.isTile(), dirty: false, always: false };
+        const copied = e._copiedEvent === true;
+        if (!record || !copied && record !== $dataMap.events[i] ||
+            e._eventId !== i || !Array.isArray(record.pages)) return;
+        const entry = { event: e, slot: i, mapId: e._mapId, record, pages: record.pages, length: record.pages.length, page: e._pageIndex,
+          erased: e._erased, tile: e.isTile(), dirty: false, copied, always: copied };
         index.entries[i] = entry;
         index.count++;
         for (const page of record.pages) {
@@ -67,6 +72,7 @@
           if (c.switch1Valid) watch(index.switches, c.switch1Id, entry);
           if (c.switch2Valid) watch(index.switches, c.switch2Id, entry);
           if (c.variableValid) watch(index.variables, c.variableId, entry);
+          if (c.selfSwitchValid) watch(index.selfSwitches, e._mapId + ',' + e._eventId + ',' + c.selfSwitchCh, entry);
         }
         // Liquid refreshes indicators independently of page conditions.
         if (icons?.[e._mapId + ',' + e._eventId] || /INDICATOR:/i.test(record.note))
@@ -76,7 +82,7 @@
     }
 
     function ordinary(e) {
-      return !e._spawned && !e._morphed && !e._copiedEvent && e.event === data &&
+      return !e._spawned && !e._morphed && (!e._copiedEvent || e._copiedEvent === true) && e.event === data &&
         e.refresh === refreshEvent && e.meetsConditions === meetsConditions &&
         e.findProperPageIndex === findProperPageIndex && e.isTile === isTile;
     }
@@ -89,7 +95,9 @@
       for (let i = 0; i < list.length; i++) {
         const e = list[i], entry = index.entries[i];
         if (!e && !entry) continue;
-        if (!entry || entry.event !== e || !ordinary(e) || e._eventId !== i || entry.record !== $dataMap.events[i] ||
+        if (!entry || entry.event !== e || !ordinary(e) || e._eventId !== i || e._mapId !== entry.mapId ||
+            entry.copied !== (e._copiedEvent === true) ||
+            entry.record !== (entry.copied ? e.event() : $dataMap.events[i]) ||
             entry.pages !== entry.record.pages || entry.pages.length !== entry.length || entry.page !== e._pageIndex ||
             entry.erased !== e._erased || entry.tile !== e.isTile()) return false;
         if (entry.dirty || entry.always) index.selected.push(entry);
@@ -101,8 +109,13 @@
       const { setValue, onChange } = proto;
       proto.setValue = function(key) {
         const previousTable = writerTable, previousKey = writerKey;
-        writerTable = this.onChange === onChange && Number.isInteger(key) ? table : null;
-        writerKey = key;
+        let tracked = null;
+        if (this.onChange === onChange) {
+          if (table === 'selfSwitches') tracked = selfSwitchKey(key);
+          else if (Number.isInteger(key)) tracked = key;
+        }
+        writerTable = tracked === null ? null : table;
+        writerKey = tracked;
         try { return setValue.apply(this, arguments); }
         finally {
           writerTable = previousTable;
@@ -110,8 +123,21 @@
         }
       };
     }
+    const arrayToString = Array.prototype.toString, arrayJoin = Array.prototype.join;
+    const isProxy = __pmjsBuiltinRequire('node:util').types.isProxy;
+    function selfSwitchKey(key) {
+      if (!Array.isArray(key) || isProxy(key) || Object.getPrototypeOf(key) !== Array.prototype ||
+          key.length !== 3 || Object.hasOwn(key, 'toString') || Object.hasOwn(key, 'join') ||
+          Array.prototype.toString !== arrayToString || Array.prototype.join !== arrayJoin) return null;
+      const mapId = Object.getOwnPropertyDescriptor(key, '0')?.value;
+      const eventId = Object.getOwnPropertyDescriptor(key, '1')?.value;
+      const name = Object.getOwnPropertyDescriptor(key, '2')?.value;
+      return Number.isInteger(mapId) && Number.isInteger(eventId) && typeof name === 'string' ?
+        mapId + ',' + eventId + ',' + name : null;
+    }
     track(variables, 'variables');
     track(switches, 'switches');
+    track(selfSwitches, 'selfSwitches');
 
     map.requestRefresh = function() {
       const index = indexes.get(this);

@@ -6,7 +6,7 @@
     if (!PMJS.optimizations.isEnabled(id)) return;
     var parked = new WeakMap(), characters = new WeakMap(), holders = new WeakMap();
     var stats = { parked:0, wakes:0 };
-    var traversal = null;
+    var traversal = null, distantUpdate;
     function forget(sprite) {
       var record = parked.get(sprite);
       if (!record) return null;
@@ -66,6 +66,7 @@
       stats.parked++;
     }
     var scheduledUpdate = prototype.update = function() {
+      if (distantUpdate && distantUpdate(this)) return;
       var value = update.apply(this, arguments);
       if (canPark(this)) {
         if (traversal && traversal.map === this.parent) traversal.pending.push(this);
@@ -109,6 +110,13 @@
       writer(prototype, method, wakeSprite);
     }
     writer(prototype, 'destroy', forget);
-    PMJS.omoriEmptyCharacterSprites = { diagnostics:function() { return { parked:stats.parked,wakes:stats.wakes }; } };
+    PMJS.omoriEmptyCharacterSprites = {
+      diagnostics: function() { return { parked: stats.parked, wakes: stats.wakes }; },
+      specializeDistantUpdate: function(specialize) {
+        if (distantUpdate || prototype.update !== scheduledUpdate) return false;
+        distantUpdate = specialize(update);
+        return typeof distantUpdate === 'function';
+      }
+    };
   });
 })();

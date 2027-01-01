@@ -90,7 +90,7 @@
       container.spriteId = first.sprite.spriteId;
       container.y = first.y;
       const tail = {z: last.sprite.z, priority: last.sprite.priority, spriteId: last.sprite.spriteId, y: last.y};
-      const run = {entries, container, tail, layers: [], current: null, first};
+      const run = {state, entries, container, tail, layers: [], current: null, first};
       state.runs.push(run);
       (state.runsByDepth[container.z] ||= []).push(run);
       const textures = Array.from(new Set(entries.map(entry => entry.texture.baseTexture)));
@@ -110,38 +110,52 @@
       return true;
     }
 
-    function dispose(state, refreshSprites, fallback) {
-      if (!state || !state.active) return;
-      state.active = false;
-      for (const run of state.runs) {
-        const parent = run.container.parent;
-        let index = parent ? parent.children.indexOf(run.container) : 0;
-        if (parent) parent.removeChild(run.container);
-        for (const entry of run.entries) {
-          parked.delete(entry.event);
-          parked.delete(entry.sprite);
-          if (parent && !entry.sprite.parent && !entry.sprite._destroyed) {
-            parent.addChildAt(entry.sprite, index++);
-            if (refreshSprites) entry.sprite.update();
-          }
+    function restoreRun(run, refreshSprites, fallback) {
+      if (!run || run.restoring) return;
+      run.restoring = true;
+      const {state} = run;
+      state.runs.splice(state.runs.indexOf(run), 1);
+      const depth = state.runsByDepth[run.container.z];
+      depth.splice(depth.indexOf(run), 1);
+      if (!depth.length) delete state.runsByDepth[run.container.z];
+      if (!state.runs.length) state.active = false;
+      const parent = run.container.parent;
+      let index = parent ? parent.children.indexOf(run.container) : 0;
+      if (parent) parent.removeChild(run.container);
+      for (const entry of run.entries) {
+        parked.delete(entry.event);
+        parked.delete(entry.sprite);
+        if (parent && !entry.sprite.parent && !entry.sprite._destroyed) {
+          parent.addChildAt(entry.sprite, index++);
+          if (refreshSprites) entry.sprite.update();
         }
-        for (const rect of run.layers) {
-          layers.delete(rect);
-          pmjsReleaseNativeGeometry(rect, 'tile');
-          rect.destroy();
-        }
-        run.container.destroy();
       }
-      if (fallback) stats.fallbacks++;
+      for (const rect of run.layers) {
+        layers.delete(rect);
+        pmjsReleaseNativeGeometry(rect, 'tile');
+        rect.destroy();
+      }
+      run.container.destroy();
+      if (fallback) {
+        stats.fallbacks++;
+        stats.lastFallback = {mapId: state.mapId, reason: fallback};
+      }
+    }
+
+    function dispose(state, fallback) {
+      if (!state || !state.active) return;
+      while (state.runs.length) restoreRun(state.runs.at(-1), false, fallback);
     }
 
     function reconcile(state) {
       const lead = state.runs[0].first;
       const dx = lead.event.screenX() - lead.x, dy = lead.event.screenY() - lead.y;
-      for (const run of state.runs) {
+      for (let index = 0; index < state.runs.length;) {
+        const run = state.runs[index];
         const first = run.first, stepping = first.period > 1;
         const current = stepping ? phase(first, first.event._pattern) : 0;
         const counter = first.event._animationCount;
+        let changed = null;
         for (const entry of run.entries) {
           const event = entry.event;
           if (event._stepAnime !== stepping || (stepping ?
@@ -153,9 +167,13 @@
               event._realY !== entry.realY || event._stepAnimationBehavior !== entry.behavior ||
               event._spriteOffsetX !== entry.offsetX || event._spriteOffsetY !== entry.offsetY ||
               entry.sprite.z !== entry.z || entry.sprite.parent || !entry.sprite.visible || !entry.sprite.renderable) {
-            dispose(state, true, true);
-            return;
+            changed = event;
+            break;
           }
+        }
+        if (changed) {
+          restoreRun(run, true, 'prop changed: ' + changed._eventId);
+          continue;
         }
         const rect = run.layers[current];
         if (run.current !== rect) {
@@ -165,20 +183,29 @@
         }
         run.container.position.set(dx, first.y + dy);
         run.tail.y = run.entries.at(-1).y + dy;
+        index++;
       }
       const compare = state.tilemap._compareChildOrder;
-      for (const child of state.tilemap.children) {
-        const depth = state.runsByDepth[child.z];
-        if (!depth) continue;
-        for (const run of depth) {
-          if (child === run.container) continue;
-          if (compare.call(state.tilemap, run.container, child) <= 0 &&
-              compare.call(state.tilemap, child, run.tail) < 0) {
-            dispose(state, true, true);
-            return;
+      let recheck;
+      do {
+        recheck = false;
+        checkOrder:
+        for (const child of state.tilemap.children) {
+          const depth = state.runsByDepth[child.z];
+          if (!depth) continue;
+          for (const run of depth) {
+            if (child === run.container) continue;
+            if (compare.call(state.tilemap, run.container, child) <= 0 &&
+                compare.call(state.tilemap, child, run.tail) < 0) {
+              restoreRun(run, true, 'draw order changed: ' +
+                (child._character?._eventId ?? child.spriteId));
+              // Restored sprites can now intersect the ordering interval of another run.
+              recheck = true;
+              break checkOrder;
+            }
           }
         }
-      }
+      } while (recheck && state.active);
       stats.frames++;
     }
 
@@ -186,7 +213,7 @@
       const map = $gameMap, tilemap = spriteset._tilemap;
       if (!tilemap || map.isLoopHorizontal() || map.isLoopVertical() || !map.tiledData ||
           spriteUpdate !== Sprite_Character.prototype.update) return;
-      const state = {map, tilemap, runs: [], runsByDepth: Object.create(null), active: true};
+      const state = {map, mapId: map._mapId, tilemap, runs: [], runsByDepth: Object.create(null), active: true};
       spritesets.set(spriteset, state);
       tilemap._sortChildren();
       const available = new Set(spriteset._characterSprites);
@@ -219,15 +246,15 @@
       if (!runs.length) { state.active = false; return; }
       try {
         for (const entries of runs) if (!compileRun(state, entries)) {
-          dispose(state, false);
+          dispose(state);
           return;
         }
         for (const batch of state.runs) {
           tilemap.addChildAt(batch.container, tilemap.children.indexOf(batch.first.sprite));
           for (const entry of batch.entries) {
             tilemap.removeChild(entry.sprite);
-            parked.set(entry.sprite, state);
-            parked.set(entry.event, state);
+            parked.set(entry.sprite, batch);
+            parked.set(entry.event, batch);
             if (entry.period === 1) stats.staticSprites++;
             if (entry.sprite.z === 5) stats.aboveSprites++;
           }
@@ -236,7 +263,7 @@
         stats.batches += state.runs.length;
         reconcile(state);
       } catch (error) {
-        dispose(state, false, true);
+        dispose(state, 'batch construction failed');
         PMJS.optimizations.refuse(id, String(error.message || error));
       }
     }
@@ -244,7 +271,7 @@
     Spriteset_Map.prototype.update = function () {
       const state = spritesets.get(this);
       if (state?.active && (state.map !== $gameMap || state.tilemap !== this._tilemap ||
-          Sprite_Character.prototype.update !== spriteUpdate)) dispose(state, false, true);
+          Sprite_Character.prototype.update !== spriteUpdate)) dispose(state, 'spriteset changed');
       const result = updateSpriteset.apply(this, arguments);
       if (state?.active) reconcile(state);
       else if (!state && ImageManager.isReady()) admit(this);
@@ -256,7 +283,7 @@
         const original = owner[name];
         if (typeof original !== 'function') continue;
         owner[name] = function () {
-          dispose(parked.get(this), false, true);
+          restoreRun(parked.get(this), false, name);
           return original.apply(this, arguments);
         };
       }
@@ -270,18 +297,17 @@
     watch(Game_Character.prototype, ['forceMoveRoute']);
     const hide = Sprite_Character.prototype.hide;
     Sprite_Character.prototype.hide = function () {
-      const state = parked.get(this);
-      if (state?.active) {
-        for (const run of state.runs) {
-          const index = run.layers.indexOf(run.current);
-          if (index < 0) continue;
+      const run = parked.get(this);
+      if (run) {
+        const index = run.layers.indexOf(run.current);
+        if (index >= 0) {
           for (const entry of run.entries) {
             entry.sprite.x = entry.x + run.container.x;
             entry.sprite.y = entry.y + run.container.y - run.first.y;
             entry.sprite.setFrame(frameX(entry, index), entry.v, entry.width, entry.height);
           }
         }
-        dispose(state, false, true);
+        restoreRun(run, false, 'hide');
       }
       return hide.apply(this, arguments);
     };
@@ -289,7 +315,7 @@
       'startAnimation', 'startBalloon', 'setColorTone', 'setBlendColor', 'createHorrorNoise', 'createHorrorGlitch', 'createHorrorTV', 'destroy']);
     const terminate = Scene_Map.prototype.terminate;
     Scene_Map.prototype.terminate = function () {
-      dispose(spritesets.get(this._spriteset), false);
+      dispose(spritesets.get(this._spriteset));
       return terminate.apply(this, arguments);
     };
     PMJS.omoriStepPropBatches = {diagnostics() { return {...stats}; }};

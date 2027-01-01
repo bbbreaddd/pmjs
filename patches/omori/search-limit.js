@@ -95,9 +95,29 @@
         return (descriptor(Game_Map.prototype, name) || {}).get;
       });
       var eventPosition = Game_CharacterBase.prototype.pos, eventCollision = Game_Event.prototype.isCollidedWithCharacters;
+      var playerMethods = [
+        [Game_Player.prototype, 'isDebugThrough', '8414b382a18b8a863ce10b9277fb3d7ac1d00579502b1a8cd655a1e3427eaad5'],
+        [Game_Player.prototype, 'isMapPassable', '013b17c859d2140b4c8e5bfe0d90538bc4def82d531f408ad49eca75df652735'],
+        [Game_Player.prototype, 'vehicle', 'c5df717484014e0f818174ccbd31c1978a2f71310a0ce668a67fad32b3396d12'],
+        [Game_Player.prototype, 'isPlayer', '59d970ec76aa49dd256286168f3a2fb122e03247533834e3703df8f7590ae7ba'],
+        [Game_Player.prototype, 'isEvent', 'feb57cf5786befc3fbd78772a52a8d3fa3a3350e9df674ddf5ea9319f2f9c834'],
+        [Game_Player.prototype, 'isCollidedWithCharacters', '66cdb0fd5c915072400db085c83e8781cd5b142c687bef69289094e54085b901'],
+        [Game_Player.prototype, 'isCollidedWithFollowers', '94f5f34f9fab3d016b6e7e1782dc49c4b7c39ef124b2acadf796ac5b695f0d70'],
+        [Game_Player.prototype, 'isCollidedWithEvents', 'e8d26ff4dc236f8000c6f0dff377b91a654071a8e15a51127a0e4cd56c72dbbb'],
+        [Game_Map.prototype, 'vehicle', '956fc59155b24063e1e5af66e721f484abbf5da4022208e09f45310491e15069'],
+        [Game_Map.prototype, 'restrictPlayerRegions', '1dda3cba4ed4579865a6b20b77561b23364aa44255dacb77f3b4d8c6a16a95e1'],
+        [Game_Map.prototype, 'allowPlayerRegions', 'ace820828b87cd46b89945b45dce6950c0dcad4342a452ec7276a6c3d96af957']
+      ];
+      var playerReviewed = playerMethods.every(function(row) {
+        var fn = method(row[0], row[1]);
+        if (!PMJS.methods.matchesSource(fn, row[2])) return false;
+        row[2] = fn;
+        return true;
+      });
       var positionGetters = ['x', 'y'].map(function(name) { return (descriptor(Game_CharacterBase.prototype, name) || {}).get; });
       var mismatch = PMJS.methods.sourceMismatch('Game_Map.tiledData', getters[0], 'e687609b1430802d1ccfad336b7fdfb9c13a5a0747799b335420b2b4b4534beb') ||
-        PMJS.methods.sourceMismatch('Game_Map.currentMapLevel', getters[1], 'cd9c0d777cfc22b9405f01ae0b87db05fc8bc5d215aa81e858f0cba04439ef27') ||
+        PMJS.methods.sourceMismatch('Game_Map.currentMapLevel', getters[1],
+          'cd9c0d777cfc22b9405f01ae0b87db05fc8bc5d215aa81e858f0cba04439ef27', PMJS.plugins.yedMapLevel) ||
         PMJS.methods.sourceMismatch('Game_CharacterBase.x', positionGetters[0], 'd1a06e1e325456ed37c44c69edf36e91d5ebda0d2cb75a40b705e6f0902911d3') ||
         PMJS.methods.sourceMismatch('Game_CharacterBase.y', positionGetters[1], '33f22310bb5dd92f04a568e0177b8f961a0db09a04472035da4d9c66c7ce4748');
       if (mismatch) {
@@ -162,6 +182,7 @@
       PMJS.omoriSearchQualification = {
         diagnostics: function() { return Object.assign({ enabled: lifecycleEnabled(), revoked: revoked, dataFiles: dataFiles.size, databaseReviewed: databaseReviewed }, qualificationStats); },
         invalidateMap: invalidateMap,
+        reviewedEventData: function(map) { return lifecycleEnabled() && dataReviewed(map); },
         revoke: function() {
           if (profile) { revoked = true; qualificationStats.revocations++; }
           qualifiedActorLookup = undefined;
@@ -420,7 +441,7 @@
                 followerOptimization && followerOptimization.matchesActorLookup(row[2], current));
             }));
       }
-      PMJS.mv.pathfinding.isPureSearch = function(mover, gameMap, limit, forceFull) {
+      PMJS.mv.pathfinding.isPureSearch = function(mover, gameMap, limit, forceFull, playerSearch) {
         if (!PMJS.optimizations.isEnabled(id) || !Number.isInteger(limit) || limit > 64)
           return reject('query-method-changed');
         var followerPrototype = Game_Follower.prototype;
@@ -437,10 +458,12 @@
             qualifiedActorLookup = actorLookup;
           }
         }
-        if (method(mover, 'isCollidedWithCharacters') !== eventCollision || !known(mover, ['canPass', 'isThrough', 'isDebugThrough', 'isNormalPriority', 'isMapPassable',
-            'isPlayer', 'isEvent', 'isEventRegionForbid', 'isPlayerRegionForbid', 'isEventRegionAllow',
+        if (!playerSearch && (method(mover, 'isCollidedWithCharacters') !== eventCollision ||
+            !known(mover, ['isDebugThrough', 'isMapPassable', 'isPlayer', 'isEvent', 'isCollidedWithPlayerCharacters', 'isCollidedWithEvents'])) ||
+            !known(mover, ['canPass', 'isThrough', 'isNormalPriority',
+            'isEventRegionForbid', 'isPlayerRegionForbid', 'isEventRegionAllow',
             'isPlayerRegionAllow', 'getRegionId', 'reverseDir',
-            'isCollidedWithEvents', 'isCollidedWithVehicles', 'isCollidedWithPlayerCharacters']) || !character(mover) ||
+            'isCollidedWithVehicles']) || !character(mover) ||
             !Number.isFinite(field(mover, '_priorityType'))) return reject('mover-composition');
         if (Object.getPrototypeOf(gameMap) !== Game_Map.prototype || !known(gameMap, ['width', 'height', 'isHalfTile', 'isTiledMap', 'isPassable', 'regionId',
             'restrictEventRegions', 'allowEventRegions', 'events', 'eventsXyNt', 'boat', 'ship', 'mapId']) ||
@@ -449,7 +472,8 @@
             Object.hasOwn(gameMap, 'tiledData') || Object.hasOwn(gameMap, 'currentMapLevel')) return reject('map-composition');
         var parameters = typeof YED_TiledParameters === 'undefined' ? null : YED_TiledParameters;
         var levelParameter = field(parameters, 'Map Level Variable');
-        var forbidden = field($dataMap, 'restrictEventRegions'), allowed = field($dataMap, 'allowEventRegions');
+        var forbidden = field($dataMap, playerSearch ? 'restrictPlayerRegions' : 'restrictEventRegions');
+        var allowed = field($dataMap, playerSearch ? 'allowPlayerRegions' : 'allowEventRegions');
         var missingRegions = forbidden === undefined && allowed === undefined;
         if (field(globalThis.$gameTemp, '_moveAllowPlayerCollision') === unsafe || typeof levelParameter !== 'string' ||
             typeof field(parameters, 'Half-tile movement') !== 'string' ||
@@ -534,6 +558,37 @@
         }
         return true;
       };
+      if (playerReviewed) PMJS.mv.pathfinding.preparePlayerSearch = function(mover, gameMap, limit) {
+        if (limit < 1 || Object.getPrototypeOf(mover) !== Game_Player.prototype ||
+            field(mover, '_through') !== false || field(mover, '_vehicleType') !== 'walk' ||
+            !playerMethods.every(function(row) {
+              var object = row[0] === Game_Map.prototype ? gameMap : mover;
+              return method(object, row[1]) === row[2];
+            }) || !globalThis.EXA || !EXA.FC || typeof field(EXA.FC, 'followerCollision') !== 'boolean' ||
+            !PMJS.mv.pathfinding.isPureSearch(mover, gameMap, limit, false, true) ||
+            mover.isDebugThrough()) return null;
+        var width = gameMap.width(), height = gameMap.height();
+        if (!Number.isSafeInteger(width * height) || width * height > 65536) return null;
+        var blocked = new Uint8Array(width * height);
+        var events = gameMap._events;
+        for (var i = 0; i < events.length; i++) {
+          var event = events[i];
+          if (!event || event._through || event._priorityType !== 1) continue;
+          var hitbox = event._addedHitboxUp !== undefined;
+          var left = Math.max(0,Math.ceil(event.x - (hitbox ? event._addedHitboxLeft : 0)));
+          var right = Math.min(width - 1,Math.floor(event.x + (hitbox ? event._addedHitboxRight : 0)));
+          var top = Math.max(0,Math.ceil(event.y - (hitbox ? event._addedHitboxUp : 0)));
+          var bottom = Math.min(height - 1,Math.floor(event.y + (hitbox ? event._addedHitboxDown : 0)));
+          if (left > right) continue;
+          for (var y = top; y <= bottom; y++) blocked.fill(1, y * width + left, y * width + right + 1);
+        }
+        return {
+          canPass: function(x,y,d,x2,y2) {
+            return x2 >= 0 && y2 >= 0 && x2 < width && y2 < height && mover.isMapPassable(x,y,d) &&
+              !mover.isCollidedWithFollowers(x2,y2) && !blocked[y2 * width + x2] && !mover.isCollidedWithVehicles(x2,y2);
+          }
+        };
+      };
       // Collision state belongs to one synchronous search and is rebuilt for the next call.
       PMJS.mv.pathfinding.prepareEventSearch = function(mover, gameMap, limit, goalX, goalY, distance) {
         var adjacentPlayer = distance === 1 && goalX === field($gamePlayer, '_x') && goalY === field($gamePlayer, '_y') &&
@@ -605,6 +660,11 @@
         if (replacement && current === replacement.method && row[2] === replacement.original) {
           row[2] = current;
           sets.set('isHalfTile', new Set([current]));
+        }
+        var level = (descriptor(Game_Map.prototype, 'currentMapLevel') || {}).get;
+        var levelReplacement = PMJS.plugins.yedMapLevel;
+        if (levelReplacement && level === levelReplacement.method && getters[1] === levelReplacement.original) {
+          getters[1] = level;
         }
         if (!lifecycleEnabled()) return;
         databaseSourcesReviewed();

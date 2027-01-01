@@ -29,9 +29,9 @@
             PMJS.plugins && PMJS.plugins.oliviaSpriteUpdate);
         })) return false;
     methods.forEach(function(entry) { entry[3] = entry[0][entry[1]]; });
-    function idle(child) {
+    function settled(child) {
       var filters = child._horrorFilters;
-      return child.layerId === -1 && child._hiding === true && child.visible === false &&
+      return child.visible === !child._hiding &&
         child.children && child.children.length === 0 &&
         Array.isArray(child._animationSprites) && child._animationSprites.length === 0 &&
         !child._horrorFiltersSource && (!filters || !filters.noiseFilter && !filters.glitchFilter && !filters.tvFilter) &&
@@ -40,9 +40,13 @@
         child.updateHorrorEffects === methods[5][3] && child.updateHorrorNoise === methods[6][3] &&
         child.updateHorrorGlitch === methods[7][3] && child.updateHorrorTV === methods[8][3];
     }
+    function idle(child) {
+      return child.layerId === -1 && child._hiding === true && settled(child);
+    }
     canDefer = function(child) {
       return globalThis.Olivia && Olivia.HorrorEffects === methods[9][0] &&
-        methods.every(function(entry) { return entry[0][entry[1]] === entry[3]; }) && idle(child);
+        methods.every(function(entry) { return entry[0][entry[1]] === entry[3]; }) &&
+        idle(child);
     };
     var startAnimation = base.startAnimation;
     if (typeof startAnimation === 'function') {
@@ -78,7 +82,7 @@
       for (var index = 0; index < count; index++) {
         var child = this.children[index];
         if (!child) continue;
-        if (entry.members.has(child) && idle(child)) {
+        if (entry.members.has(child) && settled(child)) {
           stats.skipped++;
         } else if (child.update) { stats.ordinary++; child.update(); }
       }

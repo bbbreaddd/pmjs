@@ -15,6 +15,7 @@
     "tile-point-revisions.js",
     "static-tile-windows.js",
     "autorun-index.js",
+    "idle-map-queries.js",
     "event-mini-label.js",
     "map-prefetch.js",
     "battle-images.js",
@@ -27,11 +28,14 @@
     "tiled-sprites.js",
     "character-frames.js",
     "offscreen-characters.js",
+    "offscreen-tile-objects.js",
+    "character-projection.js",
     "character-glitch.js",
     "battle-pixi-transforms.js",
     "chain-skill-bitmap.js",
     "empty-character-sprites.js",
     "step-prop-batches.js",
+    "weather-particles.js",
     "weather.js",
     "map-refresh.js",
     "empty-picture-sprites.js",
@@ -40,6 +44,8 @@
     "gamepad-tips.js",
     "video-preload.js",
     "plain-text-codes.js",
+    "event-updates.js",
+    "call-event-maps.js",
     "defeat-preparation.js"
   ]
 }
