@@ -78,18 +78,20 @@ test('generated map indexes omit local source metadata without changing cached d
   const source = Object.freeze({ source: 'img/tilesets/B.png', sourceHash: 'a'.repeat(64),
     snapshot: path.join(root, 'cache/sources/B.png'), sourceIdentity: 'local-identity',
     width: 48, height: 48, regions: [{ rect: [0, 0, 48, 48], atlas: [1, 1, 48, 48], page: 0 }] });
+  const key = 'b'.repeat(64);
   const descriptor = Object.freeze({ version: 1, halo: 1,
     pages: [{ path: 'tiles-0.png', width: 50, height: 50 }], sources: Object.freeze([source]) });
   const preparation = require('../runner/preparation/index.cjs');
   let failedFiles = 1;
+  const outputs = [{ path: 'tiles-0.png', hash: checksum }];
   t.mock.method(preparation, 'prepareGameAssets', async ({ logger }) => {
     const corruptImage = 'img/characters/corrupt.png';
     logger.warn(`[pmjs] asset preparation fallback ${corruptImage}: invalid PNG`);
     return { images: { failedFiles, ordinaryFailures: [{ source: corruptImage }],
       decisions: [], entries: [], decryptedEntries: [] },
     maps: {
-      selected: 1, index: { 1: { identity: 'map-1' } }, entries: [{ identity: 'map-1', directory: root,
-        descriptor, outputs: [{ path: 'tiles-0.png', hash: checksum }] }],
+      maps: [{ mapId: 1, filename: 'Map001.json' }], selected: 1, index: { 1: { identity: key } }, entries: [{ identity: key, directory: root,
+        descriptor, outputs }],
     } };
   });
   const modulePath = require.resolve('../runner/preparation/offline/asset-index.cjs');
@@ -107,8 +109,17 @@ test('generated map indexes omit local source metadata without changing cached d
   assert.equal(descriptor.sources[0].snapshot, snapshot);
   assert.equal(descriptor.sources[0].sourceIdentity, sourceIdentity);
   assert.deepEqual(index.maps.entries[0].outputs,
-    [{ path: 'assets/maps/map-1/tiles-0.png', hash: checksum }]);
+    [{ path: 'assets/maps/' + key + '/tiles-0.png', hash: checksum }]);
   assert.equal(fs.readFileSync(path.join(output, index.maps.entries[0].outputs[0].path), 'utf8'), 'prepared page');
+  descriptor.pages.push({ path: 'tiles-1.png', width: 50, height: 50 });
+  outputs.push({ path: 'tiles-1.png', hash: checksum });
+  fs.writeFileSync(path.join(root, 'tiles-1.png'), 'corrupt');
+  const omitted = await generateAssetIndex({ root, gameRoot, output, includeAssets: true,
+    options: { width: 816, height: 624, assetPreparation: { enabled: true, maps: true } } });
+  assert.equal(omitted.maps, 0);
+  assert.deepEqual(fs.readdirSync(path.join(output, 'assets/maps')), []);
+  assert.match(omitted.warnings.join(' '), /Map001.json.*page changed/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(output, 'asset-index.json'))).maps.entries, []);
   failedFiles = 2;
   await assert.rejects(generateAssetIndex({ root, gameRoot, output, includeAssets: false,
     options: { width: 816, height: 624, assetPreparation: { enabled: true, maps: true } } }), /asset index incomplete/);
@@ -128,6 +139,36 @@ function fixture() {
   const load = () => { fs.writeFileSync(file, JSON.stringify(index)); return loadAssetIndex(file, native, options); };
   return { index, native, options, load, file };
 }
+
+test('offline tile I/O failure omits only the failed map and permits live preparation', async t => {
+  const f = require('./helpers/map-preparation.cjs').fixture(t);
+  const root = path.dirname(f.gameRoot), output = path.join(root, 'bundle');
+  const addon = path.join(root, 'lib/pmjs_native.node');
+  fs.mkdirSync(path.dirname(addon));
+  fs.mkdirSync(output);
+  fs.writeFileSync(addon, '');
+  fs.writeFileSync(path.join(f.gameRoot, 'data/Map002.json'), JSON.stringify({ ...f.map, events: [null] }));
+  const assets = { ...f.native.assets, imageStorageVersion: 1, preparationVersion: { processor: 'fixture' },
+    processImage: () => null,
+    classifyImageStorage: () => ({ version: 1, width: 512, height: 512, channels: 4, paletteBits: 0,
+      source: [0, 1, 2, 3], swizzle: [0, 1, 2, 3] }) };
+  t.mock.method(assets, 'processTiles').mock.mockImplementationOnce(() => { throw new Error('EIO'); });
+  require.cache[addon] = { exports: { assets } };
+  t.after(() => { delete require.cache[addon]; });
+  const { generateAssetIndex } = require('../runner/preparation/offline/asset-index.cjs');
+  const options = { width: 816, height: 624, assetPreparation: { enabled: true, maps: true, recipes: [], pageCodec: 'png' } };
+  const report = await generateAssetIndex({ root, gameRoot: f.gameRoot, output, options, includeAssets: true });
+  assert.match(report.warnings.join(' '), /Map001.json.*EIO/);
+  const { maps } = loadAssetIndex(path.join(output, 'asset-index.json'), { assets }, options);
+  assert.deepEqual(Object.keys(maps.mapInputs), ['Map002.json']);
+  assert.ok(maps.compilations[maps.mapInputs['Map002.json'].compilationKey]);
+  assert.deepEqual(maps.entries.map(entry => entry.mapId), [2]);
+  assert.deepEqual(maps.negativeEntries, []);
+  const { prepareMaps } = require('../runner/preparation/index.cjs');
+  const live = await prepareMaps({ ...f, portableIndex: maps, portableAssetRoot: output });
+  assert.equal(live.installed, 2);
+  assert.equal(f.jobs, 2, 'one offline success and one live retry');
+});
 
 for (const consumer of [false, true]) test(`offline audio indexing ${consumer ? 'materializes for a consumer' : 'keeps metadata without payload copies'}`, async t => {
   const root = temporaryDirectory('audio-index-'), gameRoot = path.join(root, 'game'), output = path.join(root, 'bundle');

@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { readDatabase } = require('../helpers/preparation-db.cjs');
 const { prepareGameAssets, summarizePreparation } = require('../../runner/preparation/index.cjs');
 const { fixture, PNG, hash } = require('./fixtures.cjs');
 
@@ -35,7 +36,7 @@ test('a phase-wide image capability failure retains prior cache entries', async 
   const unavailable = await f.run();
   assert.match(unavailable.images.error, /image preparation is unavailable/);
   assert.equal(fs.existsSync(directory), true);
-  assert.equal(Object.keys(JSON.parse(fs.readFileSync(path.join(first.root, 'preparation-state.json'))).data.results).length, 1);
+  assert.equal(Object.keys(readDatabase(first.root).data.results).length, 1);
   f.options.native.assets.processImage = processImage;
   const recovered = await f.run();
   assert.equal(recovered.images.generated, 0);
@@ -98,10 +99,10 @@ for (const permanent of [false, true]) test('native rejection repairs once and i
   const f = fixture(), install = f.options.native.assets.installPrepared;
   fs.writeFileSync(path.join(f.gameRoot, 'img/pictures/b.png'), PNG);
   let calls = 0;
-  f.options.native.assets.installPrepared = entries => {
+  f.options.native.assets.installPrepared = (entries, capture, detailed, append) => {
     const rejected = entries.filter(entry => entry.source.endsWith('/a.png') && (permanent || calls === 0));
     const accepted = entries.filter(entry => !rejected.includes(entry));
-    calls++; install(accepted);
+    calls++; install(append ? [...f.installed, ...accepted] : accepted);
     return { accepted: accepted.map(entry => entry.source), rejected: rejected.map(entry => ({ id: entry.source, reason: 'fixture rejection' })) };
   };
   const result = await f.run();
@@ -215,7 +216,7 @@ test('configuration transitions retain reusable original and replacement outputs
     fs.writeFileSync(source, Buffer.concat([PNG, Buffer.from(String(index))]));
     await f.run({ preparationIdentity: hash('configuration-' + index) });
   }
-  const state = JSON.parse(fs.readFileSync(path.join(original.root, 'preparation-state.json'))).data;
+  const state = readDatabase(original.root).data;
   assert.equal(state.indices.preparations.length, 4);
   assert.equal(Object.keys(state.results).length, 4);
   assert.equal(fs.existsSync(first), false);

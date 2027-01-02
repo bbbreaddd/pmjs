@@ -6,17 +6,13 @@ const { pipeline } = require('node:stream/promises');
 const { createGzip, gunzip } = require('node:zlib');
 const { promisify } = require('node:util');
 const { readBoundedFile } = require('./files.cjs');
+const catalogPattern = /^startup-catalog(?:-([a-f0-9]{64}))?\.(?:bin|json)$/;
+const catalogStem = identity => identity ? 'startup-catalog-' + identity : 'startup-catalog';
 const maximumStateBytes = 48 * 1024 * 1024;
 const maximumDecodedStateBytes = 64 * 1024 * 1024;
 const decompress = promisify(gunzip);
 const checksumText = value => crypto.createHash('sha256').update(value).digest('hex');
 const checksum = value => checksumText(JSON.stringify(value));
-
-function validState(record) {
-  return record?.version === 1 && record.data && record.checksum === checksum(record.data) &&
-    ['files', 'results', 'indices', 'failures'].every(key => record.data[key] &&
-      typeof record.data[key] === 'object' && !Array.isArray(record.data[key]));
-}
 
 async function readCacheMetadata(filename) {
   const bytes = await readBoundedFile(filename, maximumStateBytes, 'cached preparation metadata');
@@ -28,10 +24,6 @@ async function readCacheMetadata(filename) {
       throw new SyntaxError('invalid compressed preparation metadata: ' + error.message, { cause: error });
     throw error;
   }
-}
-
-async function readState(filename) {
-  return JSON.parse(await readCacheMetadata(filename));
 }
 
 function* metadataChunks(header, serializedData, footer) {
@@ -64,4 +56,11 @@ async function writeCacheMetadata(handle, header, serializedData, footer) {
   }));
 }
 
-module.exports = { maximumDecodedStateBytes, checksumText, checksum, readCacheMetadata, writeCacheMetadata, readState, validState };
+function stable(value) {
+  if (Array.isArray(value)) return value.map(stable);
+  if (value && typeof value === 'object') return Object.fromEntries(
+    Object.keys(value).sort().map(key => [key, stable(value[key])]));
+  return value;
+}
+
+module.exports = { catalogPattern, catalogStem, stable, maximumDecodedStateBytes, checksumText, checksum, readCacheMetadata, writeCacheMetadata };

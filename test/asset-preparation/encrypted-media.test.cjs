@@ -7,7 +7,24 @@ const crypto = require('node:crypto');
 const test = require('node:test');
 const { prepareAssets } = require('../../runner/preparation/index.cjs');
 const { validDescriptor } = require('../../runner/preparation/asset-format.cjs');
-const { PNG, fixture, encryptedFixture } = require('./fixtures.cjs');
+const { PNG, fixture, coarseTimestamp, encryptedFixture } = require('./fixtures.cjs');
+
+test('repairing an encrypted header within a coarse timestamp replaces the failed source hash', async t => {
+  const f = encryptedFixture();
+  const file = path.join(f.gameRoot, f.encryptedImage);
+  const original = fs.readFileSync(file);
+  const broken = Buffer.from(original);
+  broken[16] ^= 1;
+  fs.writeFileSync(file, broken);
+  coarseTimestamp(t, file);
+  const failed = await prepareAssets(f);
+  assert.equal(failed.failedFiles, 1);
+  fs.writeFileSync(file, original);
+  const repaired = await prepareAssets(f);
+  assert.equal(repaired.failedFiles, 0);
+  const entry = repaired.decryptedEntries.find(item => item.source === f.encryptedImage);
+  assert.equal(entry.sourceHash, crypto.createHash('sha256').update(original).digest('hex'));
+});
 
 test('missing encryption configuration remains ordinary unencrypted preparation', async () => {
   const f = fixture();
@@ -61,21 +78,121 @@ test('image and audio preparation share their initial encryption settings read',
   assert.equal(reads, 2, 'read once initially and once to detect changes before audio installation');
 });
 
-test('audio view rejection names the source and reason and prevents catalog publication', async () => {
+test('materialized audio survives image processor changes without an image recipe', async () => {
   const f = encryptedFixture();
   fs.rmSync(path.join(f.gameRoot, 'img'), { recursive: true });
+  const first = await prepareAssets(f);
+  const second = await prepareAssets({ ...f, processorIdentity: { processor: 'revised' }, allowPalettes: true });
+  assert.equal(first.decrypted, 1);
+  assert.equal(second.generated, 0);
+  assert.equal(second.hits, 1);
+  assert.equal(second.decryptedEntries[0].file, first.decryptedEntries[0].file);
+});
+
+test('a rejected audio view with a valid header retries without discarding the catalog', async () => {
+  const f = encryptedFixture();
+  fs.rmSync(path.join(f.gameRoot, 'img'), { recursive: true });
+  f.native.assets.installPreparedCatalog = f.native.assets.installPrepared;
+  f.native.assets.installDerivedCatalog = f.native.assets.installDecrypted;
+  let rejected = false;
   f.native.media = { installAudioViews(entries, detailed) {
     assert.equal(detailed, true);
+    if (rejected) return { accepted: entries.map(entry => entry.source), rejected: [] };
+    rejected = true;
     return { accepted: [], rejected: [{ id: entries[0].source, reason: 'invalid encrypted header' }] };
   } };
   const { prepareGameAssets } = require('../../runner/preparation/index.cjs');
-  const result = await prepareGameAssets({ ...f, fastStartup: true });
+  const { loadCatalog } = require('../../runner/preparation/catalog.cjs');
+  const options = { ...f, fastStartup: true, allowPartial: true };
+  const result = await prepareGameAssets(options);
   result.releaseCacheLease?.();
   assert.equal(result.images.audioViews, 0);
-  assert.equal(result.images.installFailures, 1);
-  assert.equal(result.catalogSaved, false);
+  assert.deepEqual(result.images.audioViewEntries, []);
+  assert.deepEqual(result.images.retryAudio, [f.encryptedAudio]);
+  assert.equal(result.images.failedFiles, 1);
+  assert.equal(result.images.installFailures, 0);
+  assert.equal(result.catalogSaved, true);
   assert.equal(result.outcomeCounts['ordinary-failure'], 1);
   assert.ok(f.warnings.some(message => message.includes(f.encryptedAudio) && message.includes('invalid encrypted header')));
+  const reuse = await loadCatalog(options);
+  assert.equal(reuse.needsImages, true);
+  const repaired = await prepareGameAssets({ ...options, reuse });
+  repaired.releaseCacheLease();
+  assert.equal(repaired.images.audioViews, 1);
+  const warm = await loadCatalog(options);
+  assert.equal(warm.needsPreparation, false);
+  warm.releaseCacheLease();
+});
+
+test('an image addition reuses validated audio views and failures until a new track needs checking', async t => {
+  const { prepareGameAssets } = require('../../runner/preparation/index.cjs');
+  const { loadCatalog } = require('../../runner/preparation/catalog.cjs');
+  const f = encryptedFixture('MV'), assets = f.native.assets;
+  fs.unlinkSync(path.join(f.gameRoot, f.encryptedImage));
+  const broken = 'audio/bgm/Broken.rpgmvo';
+  fs.writeFileSync(path.join(f.gameRoot, broken), Buffer.alloc(3));
+  const calls = [];
+  assets.installPreparedCatalog = assets.installPrepared = entries => {
+    for (const entry of entries) entry.pageIdentities = ['page-id'];
+    return { accepted: entries.map(entry => entry.source), rejected: [] };
+  };
+  assets.installDerivedCatalog = assets.installDecrypted;
+  f.native.media = {
+    installAudioViews(entries) {
+      calls.push('validate');
+      return { accepted: entries.filter(entry => entry.source !== broken).map(entry => entry.source),
+        rejected: entries.filter(entry => entry.source === broken).map(entry => ({ id: entry.source.toLowerCase(), reason: 'short' })) };
+    },
+    installAudioViewCatalog(entries) {
+      calls.push('catalog');
+      return { accepted: entries.map(entry => entry.source), rejected: [] };
+    }
+  };
+  const options = { ...f, fastStartup: true, allowPartial: true };
+  const cold = await prepareGameAssets(options);
+  cold.releaseCacheLease();
+  assert.equal(cold.images.ordinaryFailures[0].source, broken);
+  const stats = t.mock.method(fs.promises, 'stat');
+  fs.writeFileSync(path.join(f.gameRoot, 'img/pictures/new.png'), PNG);
+  const added = await prepareGameAssets({ ...options, reuse: await loadCatalog(options) });
+  added.releaseCacheLease();
+  assert.equal(added.catalogSaved, true);
+  assert.equal(added.images.audioViews, 1);
+  assert.equal(added.images.ordinaryFailures[0].source, broken);
+  assert.deepEqual(calls, ['validate', 'catalog']);
+  assert.ok(!stats.mock.calls.some(call => call.arguments[0] === path.join(f.gameRoot, f.encryptedAudio)));
+  fs.writeFileSync(path.join(f.gameRoot, 'audio/bgm/new.rpgmvo'), f.encrypt(f.audio));
+  const updated = await prepareGameAssets({ ...options, reuse: await loadCatalog(options) });
+  updated.releaseCacheLease();
+  assert.equal(updated.images.audioViews, 2);
+  assert.deepEqual(calls, ['validate', 'catalog', 'validate']);
+});
+
+test('only reusable direct encrypted pages can defer ambiguous source checks', async t => {
+  const f = encryptedFixture('MV');
+  fs.rmSync(path.join(f.gameRoot, 'audio'), { recursive: true });
+  const file = path.join(f.gameRoot, f.encryptedImage);
+  coarseTimestamp(t, file);
+  f.native.assets.encryptedImagePreparation = true;
+  f.native.assets.processImage = fixture().native.assets.processImage;
+  const original = fs.readFileSync(file);
+  fs.writeFileSync(file, Buffer.alloc(original.length));
+  const broken = await prepareAssets(f);
+  assert.equal(broken.ordinaryFailures[0].source, f.encryptedImage);
+  fs.writeFileSync(file, original);
+  const first = await prepareAssets(f);
+  const reused = await prepareAssets(f);
+  assert.equal(reused.hits, 1);
+  assert.equal(reused.validation.hashedBytesByCategory.source || 0, 0);
+  const edited = fs.readFileSync(file);
+  edited[edited.length - 1] ^= 1;
+  fs.writeFileSync(file, edited);
+  fs.unlinkSync(path.join(first.entries[0].directory, 'page-0.png'));
+  const repaired = await prepareAssets(f);
+  assert.equal(repaired.generated, 1);
+  assert.equal(repaired.entries[0].backingHash, crypto.createHash('sha256').update(edited).digest('hex'));
+  const verified = await prepareAssets({ ...f, verifyHashes: true });
+  assert.equal(verified.validation.hashedBytesByCategory.source, edited.length);
 });
 
 for (const engine of ['MV', 'MZ']) test(engine + ' audio views prepare without materializing or hashing the audio payload', async () => {
@@ -251,9 +368,27 @@ for (const engine of ['MV', 'MZ']) {
     for (const [source, bytes] of originals) assert.deepEqual(fs.readFileSync(path.join(f.gameRoot, source)), bytes);
   });
 
+  test(engine + ': changing one encryption flag retains the other media type', async () => {
+    for (const [flag, remove] of [['hasEncryptedAudio', 'encryptedAudio'], ['hasEncryptedImages', 'encryptedImage']]) {
+      const f = encryptedFixture(engine);
+      fs.unlinkSync(path.join(f.gameRoot, f[remove]));
+      const cold = await prepareAssets(f);
+      assert.equal(cold.generated, 1);
+      fs.writeFileSync(f.systemFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(f.systemFile)), [flag]: false }));
+      const warm = await prepareAssets(f);
+      assert.equal(warm.hits, 1);
+      assert.equal(warm.generated, 0);
+    }
+  });
+
   test(engine + ': decrypted media corruption regenerates only its source; key changes never reuse stale output', async () => {
     const f = encryptedFixture(engine);
     const cold = await prepareAssets(f);
+    fs.appendFileSync(f.systemFile, '\n');
+    const reformatted = await prepareAssets(f);
+    assert.equal(reformatted.generated, 0);
+    assert.equal(reformatted.hits, 2);
+    assert.equal(reformatted.decrypted, 2);
     fs.appendFileSync(cold.decryptedEntries.find(entry => entry.source.startsWith('audio/')).file, 'corrupt');
     const repaired = await prepareAssets(f);
     assert.equal(repaired.generated, 1);
@@ -287,6 +422,7 @@ for (const engine of ['MV', 'MZ']) {
       const result = await prepareAssets(f);
       assert.equal(result.decrypted, 1);
       assert.equal(result.fallback, 1);
+      assert.equal(result.ordinaryFailures[0].source, f.encryptedImage);
       assert.equal(f.native.assets.hasDecrypted('img/pictures/a.png'), false);
       assert.equal(f.native.assets.hasDecrypted('audio/bgm/theme.ogg'), true);
       assert.equal(f.jobs, 0);
@@ -445,4 +581,43 @@ test('encryptedImagePreparation processes encrypted PNGs directly without materi
   assert.equal(result.entries[0].source, f.encryptedImage);
   assert.equal(result.entries[0].decryptedFile, undefined);
   assert.equal(validDescriptor(result.entries[0].descriptor), true);
+});
+
+test('a picture addition preserves encrypted media and repairs damaged decrypted output', async () => {
+  const { loadCatalog } = require('../../runner/preparation/catalog.cjs');
+  const { prepareGameAssets } = require('../../runner/preparation/index.cjs');
+  const f = encryptedFixture('MV'), assets = f.native.assets;
+  const install = assets.installDecrypted;
+  assets.installDerivedCatalog = assets.installDecrypted = entries => {
+    for (const entry of entries) entry.fileIdentity = 'fixture';
+    return install(entries);
+  };
+  assets.installPreparedCatalog = assets.installPrepared = entries => {
+    for (const entry of entries) entry.pageIdentities = entry.descriptor.pages.map(() => 'page-id');
+    return { accepted: entries.map(entry => entry.source), rejected: [] };
+  };
+  const options = { ...f, fastStartup: true, allowPartial: true, maps: false };
+  const cold = await prepareGameAssets(options);
+  cold.releaseCacheLease();
+  assert.ok(cold.images.decryptedEntries.length);
+  const picture = path.join(f.gameRoot, 'img/pictures/new.png');
+  fs.writeFileSync(picture, PNG);
+  const reuse = await loadCatalog(options);
+  assert.ok(reuse?.needsImages);
+  const added = await prepareGameAssets({ ...options, reuse });
+  added.releaseCacheLease();
+  assert.equal(added.catalogSaved, true);
+  assert.equal(added.images.generated, 1);
+  assert.equal(added.images.decrypted, cold.images.decrypted);
+  const audio = added.images.decryptedEntries.find(e => e.source === f.encryptedAudio);
+  fs.writeFileSync(audio.file, Buffer.alloc(f.audio.length));
+  fs.unlinkSync(picture);
+  const removed = await prepareGameAssets({ ...options, reuse: await loadCatalog(options) });
+  removed.releaseCacheLease();
+  assert.equal(removed.images.generated, 1);
+  assert.deepEqual(fs.readFileSync(removed.images.decryptedEntries.find(e => e.source === f.encryptedAudio).file), f.audio);
+  assert.equal(removed.images.installed, cold.images.installed);
+  const warm = await loadCatalog(options);
+  assert.equal(warm.needsPreparation, false);
+  warm.releaseCacheLease();
 });

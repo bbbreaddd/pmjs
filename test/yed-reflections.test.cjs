@@ -116,7 +116,7 @@ test('unknown methods, unknown reflection state and replacement maps retain upda
   assert.equal(h.refused(), true); assert.equal(h.scene._characterSprites[1].ticks, 1);
 });
 
-function creationFixture({ enabled = true, recognized = true, updateEffects } = {}) {
+function creationFixture({ enabled = true, recognized = true, updateEffects, effectVersion } = {}) {
   class Container {
     constructor() { this.children = []; }
     addChild(child) { if(child.parent)child.parent.removeChild(child);this.children.push(child);child.parent=this; }
@@ -218,7 +218,7 @@ function creationFixture({ enabled = true, recognized = true, updateEffects } = 
   });
   context.PMJS.plugins.finish();context.PMJS.phases.emit('afterGuestPlugins');
   context.PMJS.phases.emit('afterPlugins');context.PMJS.methods.install();context.PMJS.optimizations.finalize();
-  const policy=enabled && context.PMJS.plugins.yedReflectionSprites?.deferCreation(()=>validity.valid);
+  const policy=enabled && context.PMJS.plugins.yedReflectionSprites?.deferCreation(()=>validity.valid,effectVersion);
   const initial=new Spriteset();initial.createCharacters();
   return {context,Sprite,Reflection,Spriteset,models,player,validity,policy,initial};
 }
@@ -326,6 +326,24 @@ test('a request restores deferred reflections before traversal and updates only 
   assert.deepEqual(scene._characterSprites.filter(sprite => sprite instanceof h.Reflection).map(sprite => sprite.spriteId),
     [counter - 3, counter - 2, counter - 1]);
   assert.equal(h.Sprite._counter, counter);
+});
+
+test('a revised effect state wakes deferred mirrors after idle scans were skipped', () => {
+  let version = 0;
+  const h = creationFixture({effectVersion: () => version});
+  const scene = new h.Spriteset();
+  scene.createCharacters();
+  scene.update();
+  scene.update();
+  assert.equal(h.policy.diagnostics().idleScansAvoided, 1);
+  h.models[0]._horrorFilters = {tvFilter: {}};
+  version++;
+  scene.update();
+  const mirrors = scene._characterSprites.filter(sprite => sprite instanceof h.Reflection);
+  assert.deepEqual(mirrors.map(sprite => sprite.ticks), [1]);
+  h.context.$gameMap._reflection.push({});
+  scene.update();
+  assert.equal(scene._characterSprites.filter(sprite => sprite instanceof h.Reflection).length, 3);
 });
 
 

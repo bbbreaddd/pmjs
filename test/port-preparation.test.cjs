@@ -1,4 +1,6 @@
 'use strict';
+
+const { readDatabase } = require('./helpers/preparation-db.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -352,8 +354,8 @@ test('runner refresh activates new artifact mappings and verification covers the
   assert.equal(storage.get(marker), 'requested-repair', 'intermediate passes cannot consume the request');
   assert.equal(assets.portArtifact(PROCESSOR_ID + '/active').toString(), 'fixture-processed:B');
   assert.equal(oldReader(PROCESSOR_ID + '/active').toString(), 'fixture-processed:A', 'live readers retain their old leased files');
-  const stateFile = path.join(f.cache(), 'preparation-v1', crypto.createHash('sha256').update(JSON.stringify(f.game)).digest('hex').slice(0, 16), 'preparation-state.json');
-  const state = JSON.parse(fs.readFileSync(stateFile)).data;
+  const stateRoot = path.join(f.cache(), 'preparation-v1', crypto.createHash('sha256').update(JSON.stringify(f.game)).digest('hex').slice(0, 16));
+  const state = readDatabase(stateRoot).data;
   assert.ok(state.files[f.source(ACTIVE_SOURCE)].hash);
   lifecycle.complete();
   assert.equal(storage.has(marker), false);

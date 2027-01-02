@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <fcntl.h>
+#include <unistd.h>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -54,6 +56,16 @@ int main() try {
   std::filesystem::create_symlink("System.json", root / "data" / "System.alias");
   std::filesystem::create_symlink(outside, root / "data" / "Outside.alias");
   std::filesystem::create_symlink("Missing.json", root / "data" / "Broken.alias");
+
+  const auto range = fixture.path() / "packed";
+  write(range, "prefix" + std::string(1000000, 'a') + "suffix");
+  const int fd = open(range.c_str(), O_RDONLY);
+  require(fd >= 0, "open range fixture");
+  const std::string expected = "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0";
+  require(pmjs::fileRangeMatches(fd, 6, 1000000, expected), "streamed range omitted data or included adjacent bytes");
+  require(!pmjs::fileRangeMatches(fd, 7, 1000000, expected), "changed final byte accepted");
+  require(!pmjs::fileRangeMatches(fd, 13, 1000000, expected), "short range accepted");
+  close(fd);
 
   const auto linkedRoot = fixture.path() / "linked-game";
   std::filesystem::create_directory_symlink(root, linkedRoot);

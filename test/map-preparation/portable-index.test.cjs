@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const test = require('node:test');
+const { readDatabase } = require('../helpers/preparation-db.cjs');
 const { temporaryDirectory } = require('../helpers/temp.cjs');
 const { png } = require('../helpers/png.cjs');
 const { prepareMaps } = require('../../runner/preparation/index.cjs');
@@ -70,7 +71,7 @@ test('portable map metadata and atlas pages are checked against recipient inputs
   assert.equal(cold.selected,1);
   const identity=Object.values(cold.index)[0].identity;
   const entryDirectory=path.join(cachePath(f),'maps/entries',identity);
-  const state=JSON.parse(fs.readFileSync(path.join(cachePath(f),'preparation-state.json')));
+  const state=readDatabase(cachePath(f));
   const manifest=state.data.results[path.relative(cachePath(f),entryDirectory).split(path.sep).join('/')];
   const bundle=temporaryDirectory('pmjs-map-index-');
   const output=path.join(bundle,'assets/maps',identity,'tiles-0.png');
@@ -130,7 +131,7 @@ test('metadata-only portable map index replays tile atlases without repacking', 
   assert.equal(cold.selected, 1);
   const mapIdentity = Object.values(cold.index)[0].identity;
   const entryDirectory = path.join(cachePath(f), 'maps/entries', mapIdentity);
-  const state = JSON.parse(fs.readFileSync(path.join(cachePath(f), 'preparation-state.json')));
+  const state = readDatabase(cachePath(f));
   const manifest = state.data.results[path.relative(cachePath(f), entryDirectory).split(path.sep).join('/')];
   const portableIndex = {
     compiler: manifest.compiler,
@@ -173,7 +174,7 @@ test('portable negative map decisions skip repacking when inputs and contract ma
   let packCalls = 0;
   f.native.assets.processTiles = async () => {
     packCalls++;
-    throw Object.assign(new Error('tile rectangle cannot be packed exactly'), { code: 'PMJS_TILE_UNSUPPORTED' });
+    throw Object.assign(new Error('message wording changed'), { code: 'PMJS_TILE_UNSUPPORTED', reasonCode: 'inexact-rectangle' });
   };
   const cold = await prepareMaps(f);
   assert.equal(cold.selected, 0);
@@ -199,6 +200,10 @@ test('portable negative map decisions skip repacking when inputs and contract ma
   assert.equal(recipient.refused, 1);
   assert.equal(recipient.indexedNegative, 1);
   assert.equal(packCalls, 0);
+  const legacy = await prepareMaps({ ...f, cacheRoot: temporaryDirectory('pmjs-map-negative-legacy-'),
+    portableIndex: { negativeEntries: [null, { ...cold.negativeDecisions[0], reasonCode: undefined }] } });
+  assert.equal(legacy.indexedNegative, 0);
+  assert.equal(packCalls, 1);
 });
 
 test('portable preparationOrder controls map execution order and deduplicates shared dependency checks', async t => {

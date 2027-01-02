@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const { run } = require('../../runner/index.cjs');
+const { phaseStatus } = require('../../runner/preparation/index.cjs');
 const { createPreparationLog } = require('../../runner/preparation/progress.cjs');
 const { fixture, native } = require('./fixtures.cjs');
 
@@ -25,7 +26,7 @@ test('preparation logs bounded heartbeats, current work and phase durations with
   reporter.heartbeat();
   assert.equal(lines.filter(line => line.includes('event=progress')).length, 1);
   clock = 12000;
-  reporter.finish({ generated: 2, installed: 2, validation: { hashedFiles: 2, hashedBytes: 400 } });
+  reporter.finish({ status: 'complete', generated: 2, installed: 2, validation: { hashedFiles: 2, hashedBytes: 400 } });
   assert.match(lines.at(-1), /status=complete cache=cold duration_ms=12000.0/);
   assert.match(lines.at(-1), /hashed_files=2 hashed_bytes=400/);
   assert.match(lines.at(-1), /phase_ms=\{"start":0,"validate":2000,"prepare":10000\}/);
@@ -50,7 +51,7 @@ test('preparation summaries distinguish cache reuse, partial generation, failure
     const lines = [];
     const reporter = createPreparationLog({ stage: 'images', codec: 'lz4', cacheRoot: '/cache', verifyHashes: false },
       { now: () => 0, log: line => lines.push(line) });
-    reporter.finish(result);
+    reporter.finish({ ...result, status: phaseStatus(result) });
     assert.ok(lines.at(-1).includes(expected), lines.at(-1));
   }
 });
@@ -90,6 +91,28 @@ test('runner logs cold and validated warm preparation before boot and includes t
   assert.ok(imageFinish >= 0 && imageFinish < mapStart);
   assert.ok(lines.some(line => line.includes('stage=maps event=finish status=failed cache=incomplete')));
   assert.ok(lines.some(line => line.includes('preparation event=finish status=failed')));
+});
+
+test('a retryable map failure reports partial preparation for the phase and startup', async t => {
+  const { prepareStartupAssets } = require('../../runner/preparation/startup.cjs');
+  const f = require('../helpers/map-preparation.cjs').fixture(t);
+  const lines = [];
+  t.mock.method(console, 'log', line => lines.push(line));
+  t.mock.method(console, 'warn', () => {});
+  f.native.runtime = {};
+  f.native.pollEvents = () => true;
+  t.mock.method(f.native.assets, 'processTiles', async () => { throw new Error('temporary I/O failure'); }, { times: 1 });
+  const options = { gameRoot: f.gameRoot, saveRoot: path.dirname(f.cacheRoot), rebuildRequest: null,
+    assetPreparation: { enabled: false, maps: true, cacheRoot: f.cacheRoot } };
+  await prepareStartupAssets(options, f.native);
+  const summary = JSON.parse(lines.find(line => line.startsWith('[pmjs] preparation summary ')).split('summary ')[1]);
+  assert.equal(summary.maps.failed, 1);
+  assert.ok(lines.some(line => line.includes('stage=maps event=finish status=partial cache=incomplete')), lines.join('\n'));
+  assert.ok(lines.some(line => line.includes('preparation event=finish status=partial')));
+  lines.length = 0;
+  await prepareStartupAssets(options, f.native);
+  assert.ok(lines.some(line => line.includes('stage=maps event=finish status=complete')));
+  assert.ok(lines.some(line => line.includes('preparation event=finish status=complete')));
 });
 
 test('unnamed native invalidations discard the startup catalog before shutdown', async t => {

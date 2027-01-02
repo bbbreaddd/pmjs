@@ -869,7 +869,7 @@ std::array<std::uint8_t, 4> preparedColor(napi_env env, napi_value object, const
 }
 
 napi_value installPreparedAssetsImpl(napi_env env, napi_callback_info info, bool catalog) try {
-  const auto args = arguments(env, info, 3);
+  const auto args = arguments(env, info, 4);
   const bool capture = !catalog && args.size() > 1 && asBoolean(env, args[1]);
   const bool detailed = args.size() > 2 && asBoolean(env, args[2]);
   PreparationInstallReport report;
@@ -877,7 +877,7 @@ napi_value installPreparedAssetsImpl(napi_env env, napi_callback_info info, bool
   std::uint32_t count = 0;
   check(env, napi_get_array_length(env, args.at(0), &count), "prepared entries must be an array");
   if (count > 100000) throw std::runtime_error("too many prepared image entries");
-  value.images.clearPreparedIndex();
+  if (catalog || args.size() < 4 || !asBoolean(env, args[3])) value.images.clearPreparedIndex();
   std::uint32_t installed = 0;
   using Clock = std::chrono::steady_clock;
   std::chrono::duration<double, std::milli> sourceResolution{}, conversion{}, validation{};
@@ -1122,6 +1122,7 @@ napi_value hasDecryptedAsset(napi_env env, napi_callback_info info) try {
 } catch (const std::exception& error) { napi_throw_error(env, nullptr, error.what()); return nullptr; }
 
 void registerPreparedAssetBindings(napi_env env, napi_value exports) {
+  registerCatalogBindings(env, exports);
   method(env, property(env, exports, "assets"), "installPrepared", installPreparedAssets);
   method(env, property(env, exports, "assets"), "installPreparedCatalog", installPreparedCatalog);
   method(env, property(env, exports, "assets"), "installDerivedCatalog", installDerivedCatalog);

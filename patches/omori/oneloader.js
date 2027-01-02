@@ -3,6 +3,43 @@
   if (!host) return;
   PMJS.omori = PMJS.omori || {};
   var qualifiedSources;
+  function preserveNativeVideoLoaders() {
+    var groups = [
+      [globalThis.PIXI?.VideoBaseTexture, [
+        ['fromUrl', '1229ca1d2f3b5d2ba51b5a3ee75696610f872245786c5a88f1a4145cab5f086a'],
+        ['destroy', '2dd3596dcb63bb2a4e061027924673ddcd6b8bc3f2b1adbcdc00169660885cc2']
+      ]],
+      [globalThis.Graphics, [
+        ['_playVideo', '6f48a345ddc009e90e6be7ac382cc210483a92d10bc06f91ce33c6a78a4d5b47'],
+        ['_onVideoEnd', '6e3a5a93fbddeda5c45aaf5a09cb7ac07bc465e046d37a4051b4656e869349e4']
+      ]]
+    ];
+    var restore = [];
+    for (var [owner, methods] of groups) {
+      if (!owner || typeof owner[methods[0][0]] !== 'function') continue;
+      restore.push([owner, methods.map(function([name, source]) {
+        return [name, source, Object.getOwnPropertyDescriptor(owner, name)];
+      })]);
+    }
+    return function() {
+      var restored = 0;
+      // The published native filesystem already resolves OneLoader movie overrides.
+      for (var [owner, methods] of restore) {
+        if (owner === globalThis.Graphics && owner._video?.src?.startsWith('blob:')) continue;
+        if (!methods.every(function([name, source]) {
+          var current = Object.getOwnPropertyDescriptor(owner, name);
+          return current?.configurable && PMJS.methods.matchesSource(current.value, source);
+        })) continue;
+        for (var [name, , descriptor] of methods) {
+          if (descriptor) Object.defineProperty(owner, name, descriptor);
+          else delete owner[name];
+        }
+        restored++;
+      }
+      if (restored) console.log('[pmjs] OneLoader video loaders restored for the published filesystem: ' + restored);
+    };
+  }
+
   function hookSources() {
     var mods = Array.from($modLoader.knownMods.keys()).sort().map(function(id) {
       var mod = $modLoader.knownMods.get(id);
@@ -107,7 +144,12 @@
           if (NativeHost.runtime.prepareInitialAssets) await NativeHost.runtime.prepareInitialAssets();
           pmjsMvInitializePlugins();
           pmjsMvLoadEntrypoint();
-          if (globalThis.$modLoader && $modLoader.$runScripts) await $modLoader.$runScripts('pre_window_onload', {});
+          if (globalThis.$modLoader && $modLoader.$runScripts) {
+            var restoreVideoLoaders = installed && typeof NativeHost.media?.loadVideoAsync === 'function'
+              ? preserveNativeVideoLoaders() : null;
+            await $modLoader.$runScripts('pre_window_onload', {});
+            if (restoreVideoLoaders) restoreVideoLoaders();
+          }
           if (globalThis.$modLoader && $modLoader.isInTestMode && $modLoader.knownMods && $modLoader.knownMods.has('oneloader') && !$modLoader.config._autoUpdater) {
             $modLoader.config._autoUpdater = { askedYet: false, check: 'deny', lastCheck: Date.now(),
               lastCheckVersion: $modLoader.knownMods.get('oneloader').json.version };

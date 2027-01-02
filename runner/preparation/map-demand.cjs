@@ -4,6 +4,16 @@ const vm = require('node:vm');
 const path = require('node:path');
 
 const COMPILER_VERSION = 'map-demand-v7';
+class MapRefusal extends Error {
+  constructor(reasonCode, message) {
+    super(message);
+    this.reasonCode = reasonCode;
+  }
+}
+
+function mapSettings({ width = 816, height = 624, native }) {
+  return { width, height, tileProcessor: native.assets.tilePreparationVersion };
+}
 function mapContract(map, tileset, tileWidth, tileHeight) {
   return { width: map.width, height: map.height, data: map.data, tilesetId: map.tilesetId, scrollType: map.scrollType,
     events: (map.events || []).map(event => event && (event.pages || []).map(page => page.image && page.image.tileId || 0)),
@@ -25,9 +35,9 @@ function engineTilemap(source, mz) {
 }
 function compileRpgMap({ map, tileset, Tilemap, mz, tileWidth = 48, tileHeight = tileWidth }) {
   if (!Number.isSafeInteger(tileWidth) || !Number.isSafeInteger(tileHeight) ||
-      tileWidth <= 0 || tileHeight <= 0 || tileWidth % 2 || tileHeight % 2) throw new Error('unsupported tile dimensions');
+      tileWidth <= 0 || tileHeight <= 0 || tileWidth % 2 || tileHeight % 2) throw new MapRefusal('unsupported-tile-dimensions', 'unsupported tile dimensions');
   if (!map || !tileset || !Array.isArray(map.data) || map.data.length !== map.width*map.height*6)
-    throw new Error('incomplete map visual planes');
+    throw new MapRefusal('incomplete-map-visual-planes', 'incomplete map visual planes');
   const ids = new Set();
   for (let index = 0; index < map.width*map.height*4; ++index) {
     const id = map.data[index];
@@ -40,9 +50,9 @@ function compileRpgMap({ map, tileset, Tilemap, mz, tileWidth = 48, tileHeight =
   let currentSource, currentRectangles;
   function record(index, x, y, width, height) {
     rectanglesThisPhase++;
-    if (!tileset.tilesetNames[index]) throw new Error('missing configured sheet for tile demand '+index);
+    if (!tileset.tilesetNames[index]) throw new MapRefusal('missing-configured-sheet', 'missing configured sheet for tile demand '+index);
     if (!Number.isSafeInteger(x) || !Number.isSafeInteger(y) ||
-        !Number.isSafeInteger(width) || !Number.isSafeInteger(height)) throw new Error('noninteger tile rectangle');
+        !Number.isSafeInteger(width) || !Number.isSafeInteger(height)) throw new MapRefusal('noninteger-tile-rectangle', 'noninteger tile rectangle');
     const source = 'img/tilesets/'+tileset.tilesetNames[index]+'.png';
     if (source !== currentSource) {
       currentSource = source;
@@ -101,7 +111,7 @@ function compileRpgMap({ map, tileset, Tilemap, mz, tileWidth = 48, tileHeight =
     sources: [...demands].map(([source, rectangles]) => ({ source, rectangles: [...rectangles.values()] })) };
 }
 function compileTiledMap(map) {
-  if (!map || !Array.isArray(map.tilesets) || !Array.isArray(map.layers)) throw new Error('incomplete Tiled map');
+  if (!map || !Array.isArray(map.tilesets) || !Array.isArray(map.layers)) throw new MapRefusal('incomplete-tiled-map', 'incomplete Tiled map');
   const tilesets = [...map.tilesets].sort((a, b) => a.firstgid-b.firstgid);
   const ids = new Set(), preserved = new Set();
   const strip = gid => (Number(gid) >>> 0) & 0x0fffffff;
@@ -110,11 +120,11 @@ function compileTiledMap(map) {
     for (const layer of rows) {
       if (layer.layers) layers(layer.layers);
       if (layer.data) {
-        if (!Array.isArray(layer.data)) throw new Error('compressed Tiled layer is unsupported');
+        if (!Array.isArray(layer.data)) throw new MapRefusal('compressed-tiled-layer', 'compressed Tiled layer is unsupported');
         for (const gid of layer.data) if (strip(gid)) ids.add(strip(gid));
       }
       for (const chunk of layer.chunks || []) {
-        if (!Array.isArray(chunk.data)) throw new Error('compressed Tiled chunk is unsupported');
+        if (!Array.isArray(chunk.data)) throw new MapRefusal('compressed-tiled-chunk', 'compressed Tiled chunk is unsupported');
         for (const gid of chunk.data) if (strip(gid)) ids.add(strip(gid));
       }
       for (const object of layer.objects || []) if (strip(object.gid)) {
@@ -130,7 +140,7 @@ function compileTiledMap(map) {
   // Animation frames may themselves contain animation metadata. Close demand
   // transitively without inventing another clock or changing authored durations.
   for (const gid of ids) {
-    const set = tileset(gid); if (!set) throw new Error('unknown Tiled GID '+gid);
+    const set = tileset(gid); if (!set) throw new MapRefusal('unknown-tiled-gid', 'unknown Tiled GID '+gid);
     let tileIds = idsByTileset.get(set);
     if (!tileIds) idsByTileset.set(set, tileIds = []);
     tileIds.push(gid);
@@ -195,4 +205,4 @@ function geometryEstimate(demand, width, height) {
   }
   return maximum*bytesPerQuad;
 }
-module.exports = { geometryEstimate, COMPILER_VERSION, mapContract, engineTilemap, compileRpgMap, compileTiledMap };
+module.exports = { MapRefusal, mapSettings, geometryEstimate, COMPILER_VERSION, mapContract, engineTilemap, compileRpgMap, compileTiledMap };

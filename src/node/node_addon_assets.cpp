@@ -645,7 +645,7 @@ napi_value classifyImageStorage(napi_env env, napi_callback_info info) try {
   return promise;
 } catch (const std::exception& error) { napi_throw_error(env, nullptr, error.what()); return nullptr; }
 
-napi_value installImageStorage(napi_env env, napi_callback_info info) try {
+napi_value installImageStorageImpl(napi_env env, napi_callback_info info, bool catalog) try {
   const auto args = arguments(env, info, 2);
   const bool detailed = args.size() > 1 && asBoolean(env, args[1]);
   PreparationInstallReport report;
@@ -688,7 +688,7 @@ napi_value installImageStorage(napi_env env, napi_callback_info info) try {
       const auto identity = asString(env, property(env, record, "sourceIdentity"));
       const auto hash = hasProperty(env, record, "backingHash")
         ? asString(env, property(env, record, "backingHash")) : std::string{};
-      if (valid && value.images.installStorageDecision(*path, identity, decision, hash)) ++installed;
+      if (valid && value.images.installStorageDecision(*path, identity, decision, hash, catalog)) ++installed;
       else if (i - installed < 3)
         Log(LogLevel::Warning) << "[pmjs] image storage installation rejected source=" << path->string()
           << " expected=" << identity << " actual=" << Vfs::fileIdentity(*path);
@@ -701,6 +701,9 @@ napi_value installImageStorage(napi_env env, napi_callback_info info) try {
 } catch (const std::exception& error) {
   napi_throw_error(env, nullptr, error.what()); return nullptr;
 }
+napi_value installImageStorage(napi_env env, napi_callback_info info) { return installImageStorageImpl(env, info, false); }
+napi_value installImageStorageCatalog(napi_env env, napi_callback_info info) { return installImageStorageImpl(env, info, true); }
+
 struct TileWork {
   napi_async_work work = nullptr;
   napi_deferred deferred = nullptr;
@@ -710,6 +713,7 @@ struct TileWork {
   std::size_t verifiedRegions = 0;
   std::string error;
   bool unsupported = false;
+  std::string reasonCode;
   bool replay = false;
 };
 napi_value tileDescriptor(napi_env env, const PreparedTileAssets& asset) {
@@ -756,6 +760,11 @@ void executeTiles(napi_env, void* opaque) noexcept {
     else if (work.expected) work.verifiedRegions = verifyTileAssets(work.inputs, *work.expected, work.staging);
     else work.result = prepareTileAssets(work.inputs, work.staging, &sessionTileCache());
   }
+  catch (const TilePackingRefusal& refusal) {
+    work.error = refusal.what();
+    work.unsupported = true;
+    work.reasonCode = refusal.reasonCode;
+  }
   catch (const AssetPreparationUnsupported& error) { work.error = error.what(); work.unsupported = true; }
   catch (const std::exception& error) { work.error = error.what(); }
   catch (...) { work.error = "tile preparation failed"; }
@@ -777,6 +786,7 @@ void completeTiles(napi_env env, napi_status status, void* opaque) {
     napi_value rejection;
     napi_create_error(env, nullptr, string(env, error.what()), &rejection);
     if (work->unsupported) set(env, rejection, "code", string(env, "PMJS_TILE_UNSUPPORTED"));
+    if (!work->reasonCode.empty()) set(env, rejection, "reasonCode", string(env, work->reasonCode));
     napi_reject_deferred(env, work->deferred, rejection);
   }
   napi_delete_async_work(env, work->work);
@@ -1037,6 +1047,7 @@ void registerAssetMethods(napi_env env, napi_value exports) {
   method(env, assets, "requiresOriginalUpload", requiresOriginalUpload);
   method(env, assets, "classifyImageStorage", classifyImageStorage);
   method(env, assets, "installImageStorage", installImageStorage);
+  method(env, assets, "installImageStorageCatalog", installImageStorageCatalog);
   set(env, assets, "imageStorageVersion", number(env, 1));
   method(env, assets, "processTiles", processTiles);
   method(env, assets, "replayTiles", replayTiles);

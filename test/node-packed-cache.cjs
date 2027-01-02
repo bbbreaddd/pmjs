@@ -6,6 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const test = require('node:test');
 const { png } = require('./helpers/png.cjs');
+const { saveImageOutputs } = require('./helpers/preparation-db.cjs');
 const { temporaryDirectory } = require('./helpers/temp.cjs');
 const { packCache, loadPackedCache } = require('../runner/preparation/packed-cache.cjs');
 const native = require(path.resolve(process.argv[2]));
@@ -52,8 +53,7 @@ test('packed prepared pages preserve async loads, texture uploads, pixels and li
     assert(descriptor && descriptor.pages.length);
     assert.equal(descriptor.textureArtifact, 'texture.pmtx');
     const outputs = Object.fromEntries(fs.readdirSync(directory).map(name => [name, hash(fs.readFileSync(path.join(directory, name)))]));
-    const data = { files: {}, results: { ['entries/' + 'a'.repeat(64)]: { outputs } }, indices: {}, failures: {} };
-    fs.writeFileSync(path.join(root, 'preparation-state.json'), JSON.stringify({ version: 1, checksum: hash(JSON.stringify(data)), data }));
+    saveImageOutputs(root, { ['entries/' + 'a'.repeat(64)]: { outputs } });
     const entry = { source: 'sheet.png', directory, descriptor, pageHashes: descriptor.pages.map(page => outputs[page.path]),
       sourceIdentity: native.assets.sourceIdentity('sheet.png'), ...(descriptor.textureArtifact ? { textureHash: outputs[descriptor.textureArtifact] } : {}) };
     function draw(image) {
@@ -193,8 +193,7 @@ test('non-first sparse pages use their own packed header rather than the dense f
     entries.push({ source: name, directory, descriptor, sourceIdentity: native.assets.sourceIdentity(name),
       pageHashes: descriptor.pages.map(page => outputs[page.path]) });
   }
-  const data = { files: {}, results, indices: {}, failures: {} };
-  fs.writeFileSync(path.join(root, 'preparation-state.json'), JSON.stringify({ version: 1, checksum: hash(JSON.stringify(data)), data }));
+  saveImageOutputs(root, results);
   await packCache(root, native.assets);
   const mapping = await loadPackedCache(root, native, { info() {}, warn(message) { assert.fail(message); } });
   assert(mapping.get(path.join(entries[1].directory, entries[1].descriptor.pages[0].path)).offset > 0);
@@ -219,8 +218,7 @@ test('catalog pages tolerate pack inode drift only with matching ranges and veri
     { grid: [1, 1], backdrop: [0, 0, 0, 0] }, path.join(root, source), null, { pageCodec: 'lz4', allowPalettes: true });
   assert(descriptor && descriptor.pages.length);
   const outputs = Object.fromEntries(fs.readdirSync(directory).map(name => [name, hash(fs.readFileSync(path.join(directory, name)))]));
-  const data = { files: {}, results: { [relative]: { outputs } }, indices: {}, failures: {} };
-  fs.writeFileSync(path.join(root, 'preparation-state.json'), JSON.stringify({ version: 1, checksum: hash(JSON.stringify(data)), data }));
+  saveImageOutputs(root, { [relative]: { outputs } });
   try {
     await packCache(root, native.assets);
     await loadPackedCache(root, native, { info() {}, warn(message) { assert.fail(message); } });
@@ -259,8 +257,7 @@ test('installed converter supports initial and repeat batches without initializi
   fs.mkdirSync(path.join(cache, relative), { recursive: true });
   const bytes = Buffer.alloc(40, 42);
   fs.writeFileSync(path.join(cache, relative, 'page-0.pml4'), bytes);
-  const data = { files: {}, results: { [relative]: { outputs: { 'page-0.pml4': hash(bytes) } } }, indices: {}, failures: {} };
-  fs.writeFileSync(path.join(cache, 'preparation-state.json'), JSON.stringify({ version: 1, checksum: hash(JSON.stringify(data)), data }));
+  saveImageOutputs(cache, { [relative]: { outputs: { 'page-0.pml4': hash(bytes) } } });
   let previousPack;
   for (const extra of [[], [], ['--verify-hashes'], ['--compact'], ['--verify-hashes', '--compact']]) {
     const result = require('node:child_process').spawnSync(process.execPath,
@@ -296,8 +293,7 @@ test('an interrupted conversion loads a mixture of packed and loose native pages
     entries.push({ source, directory, descriptor, sourceIdentity: native.assets.sourceIdentity(source),
       pageHashes: descriptor.pages.map(page => outputs[page.path]) });
   }
-  const data = { files: {}, results, indices: {}, failures: {} };
-  fs.writeFileSync(path.join(root, 'preparation-state.json'), JSON.stringify({ version: 1, checksum: hash(JSON.stringify(data)), data }));
+  saveImageOutputs(root, results);
   const rename = fs.promises.rename.bind(fs.promises);
   let publications = 0;
   const failure = t.mock.method(fs.promises, 'rename', async (from, to) => {

@@ -136,31 +136,41 @@
     values.length = cursor;
   }
 
-  function cell(map, layer, x, y) {
-    var width = map._mapWidth, height = map._mapHeight;
-    if (map.horizontalWrap) x = ((x % width) + width) % width;
-    if (map.verticalWrap) y = ((y % height) + height) % height;
-    return x < 0 || y < 0 || x >= width || y >= height ? 0 : layer.data[y * width + x] || 0;
-  }
-
-  // The window's cells of one tile layer, row by row, with cell()'s values. Without wrapping this
-  // reads layer.data directly: the check runs on every frame for every visible cell.
   var cellScratch = [];
   function readCells(map, layer, x, y, size, expected, offset) {
     var width = map._mapWidth, height = map._mapHeight, data = layer.data, count = 0;
-    var wraps = map.horizontalWrap || map.verticalWrap;
+    var wrapX = map.horizontalWrap, wrapY = map.verticalWrap;
     var same = true;
+    var columns = size[0], rows = size[1];
+    if (!wrapX && !wrapY && x >= 0 && y >= 0 && x + columns <= width && y + rows <= height) {
+      if (!expected) cellScratch.length = columns * rows;
+      for (var row = 0; row < rows; row++) {
+        var start = (y + row) * width + x;
+        var end = start + columns;
+        if (expected) {
+          for (var at = start; at < end; at++) {
+            if (expected[offset + count++] !== (data[at] || 0)) same = false;
+          }
+        } else {
+          for (var at = start; at < end; at++) cellScratch[count++] = data[at] || 0;
+        }
+      }
+      return expected ? same : cellScratch;
+    }
     if (!expected) cellScratch.length = size[0] * size[1];
-    for (var row = 0; row < size[1]; row++) {
-      var cy = y + row, inside = cy >= 0 && cy < height, base = cy * width;
-      for (var column = 0; column < size[0]; column++) {
-        var cx = x + column;
-        var value = wraps ? cell(map, layer, cx, cy) :
-          inside && cx >= 0 && cx < width ? data[base + cx] || 0 : 0;
+    var firstX = wrapX ? ((x % width) + width) % width : x;
+    for (var row = 0; row < rows; row++) {
+      var cy = y + row;
+      if (wrapY) cy = ((cy % height) + height) % height;
+      var inside = cy >= 0 && cy < height, base = cy * width, cx = firstX;
+      for (var column = 0; column < columns; column++) {
+        var value = inside && cx >= 0 && cx < width ? data[base + cx] || 0 : 0;
         if (expected) {
           if (expected[offset + count] !== value) same = false;
         } else cellScratch[count] = value;
         count++;
+        cx++;
+        if (wrapX && cx >= width) cx -= width;
       }
     }
     return expected ? same : cellScratch;
@@ -170,6 +180,68 @@
     var id = map._getAnimTileId(material.texture, material.local);
     return [id % material.set.columns * material.set.tilewidth,
       Math.floor(id / material.set.columns) * material.set.tileheight];
+  }
+
+  var prioritySpans = new WeakMap();
+  var priorityRows = new WeakMap(), rejectedRows = new WeakSet();
+  function releaseRowGroups(rows) {
+    for (var group of rows.groups.values()) pmjsReleaseNativeGeometry(group, 'tile');
+    rows.groups.clear();
+  }
+  function clearPriorityRows(map) {
+    var rows = priorityRows.get(map);
+    if (!rows) return;
+    releaseRowGroups(rows);
+    for (var row of rows.byY.values()) {
+      pmjsReleaseNativeGeometry(row.tile, 'tile');
+      if (row.parent === map) map.removeChild(row);
+      row.destroy({children: true});
+    }
+    priorityRows.delete(map);
+  }
+  function preparePriorityRows(map, candidates, policy) {
+    var layerId = policy && !rejectedRows.has(map) ? policy(map, candidates) : undefined;
+    var rows = priorityRows.get(map);
+    if (layerId === undefined) {
+      clearPriorityRows(map);
+      return null;
+    }
+    if (!rows || rows.layerId !== layerId) {
+      clearPriorityRows(map);
+      rows = {layerId: layerId, byY: new Map(), nodes: new Set(), groups: new Map()};
+      priorityRows.set(map, rows);
+    }
+    releaseRowGroups(rows);
+    for (var row of rows.byY.values()) {
+      row.visible = false;
+      row.tile.clear();
+    }
+    return rows;
+  }
+  function addPriorityRow(map, rows, record, material, uv) {
+    var row = rows.byY.get(record.dy);
+    if (!row) {
+      row = new PIXI.Container();
+      row.z = row.zIndex = map._getZIndex(record.layerId);
+      row.priority = map._getPriority(record.layerId);
+      row.spriteId = Sprite._counter++;
+      row.tile = new PIXI.tilemap.RectTileLayer(row.z, record.rect.textures);
+      row.addChild(row.tile);
+      rows.byY.set(record.dy, row);
+      rows.nodes.add(row);
+      map.addChild(row);
+    }
+    row.tile.textures = record.rect.textures;
+    var width = material.set.tilewidth, height = material.set.tileheight;
+    for (var index = 0; index < (record.span || 1); index++)
+      row.tile.addRect(material.texture, uv[0], uv[1], record.dx + index * width, -height, width, height);
+    row.visible = true;
+  }
+  function clearPrioritySpans(map) {
+    var spans = prioritySpans.get(map);
+    if (!spans) return;
+    for (var sprite of spans) sprite.scale.x = 1;
+    prioritySpans.delete(map);
   }
 
   function paint(map, x, y, staticLayers) {
@@ -187,6 +259,8 @@
     var state = { x: x, y: y, staticLayers: staticLayers, staticProvider: api.staticLayers,
       staticSource: map.tiledData, staticLayerArray: map._layers, values: [], records: [], materials: [], dependencies: Object.create(null), generations: [], grid: revision ? [] : null, columns: size[0], rows: size[1] };
     var candidates = [], materials = Object.create(null), fastRects = new WeakSet();
+    state.objectSprites = [];
+    var spanPolicy = api.prioritySpan;
     function collect(gid, layerId, rect, dx, dy, priority, retained) {
       if (!gid) return true;
       if (!Number.isInteger(gid) || gid < 0 || gid >= 0x10000000) return false;
@@ -198,10 +272,27 @@
         material.uv = source(map, material);
         state.materials.push(material);
       }
+      var span = 0;
+      if (priority && rect && spanPolicy) {
+        if (material.spanLayer !== layerId) {
+          material.spanLayer = layerId;
+          material.spanWidth = spanPolicy(map, layerId, material);
+        }
+        span = material.spanWidth;
+      }
+      if (span) {
+        var last = candidates[candidates.length - 1];
+        if (last && last.span && last.material === material && last.layerId === layerId &&
+            last.dy === dy && last.dx + last.span * span === dx) {
+          last.span++;
+          return true;
+        }
+      }
       if (retained) candidates.push({ record: retained, material: material, dx: dx, dy: dy,
         reused: material.set.tilewidth === material.set.tileheight });
       else {
         var record = { material: material, layerId: layerId, rect: rect, dx: dx, dy: dy, priority: priority };
+        if (span) record.span = 1;
         if (state.grid) record.gid = gid;
         candidates.push(record);
       }
@@ -215,13 +306,16 @@
       if (meta.type !== 'tilelayer' || !meta.visible) continue;
       var priority = map._isPriorityTile(layer.layerId);
       var width = map._mapWidth, height = map._mapHeight, data = meta.data;
-      var wraps = map.horizontalWrap || map.verticalWrap;
+      var wrapX = map.horizontalWrap, wrapY = map.verticalWrap;
+      var firstX = wrapX ? ((x % width) + width) % width : x;
       for (var row = 0; row < size[1]; row++) {
-        var cy = y + row, outsideY = cy < 0 || cy >= height, base = cy * width;
+        var cy = y + row;
+        if (wrapY) cy = ((cy % height) + height) % height;
+        var outsideY = cy < 0 || cy >= height, base = cy * width, cx = firstX;
         for (var column = 0; column < size[0]; column++) {
-          var cx = x + column;
-          var gid = wraps ? cell(map, meta, cx, cy) :
-            outsideY || cx < 0 || cx >= width ? 0 : data[base + cx] || 0;
+          var gid = outsideY || cx < 0 || cx >= width ? 0 : data[base + cx] || 0;
+          cx++;
+          if (wrapX && cx >= width) cx -= width;
           if (!gid) continue;
           var retained = null;
           if (reuse && previous.grid[i] && !priority) {
@@ -248,19 +342,32 @@
       }
     }
     map._layers.forEach(function(item) { if (!staticLayers || !staticLayers.has(item)) item.clear(); });
+    clearPrioritySpans(map);
+    var priorityRowState = preparePriorityRows(map, candidates, api.priorityRowPolicy);
+    var spans;
     var active = 0;
     candidates.forEach(function(candidate) {
       var record = candidate.record || candidate, material = candidate.material, uv = material.uv, set = material.set;
       record.material = material; record.dx = candidate.dx; record.dy = candidate.dy;
-      if (record.priority) {
+      if (priorityRowState && record.priority && record.rect && record.layerId === priorityRowState.layerId) {
+        addPriorityRow(map, priorityRowState, record, material, uv);
+        return;
+      } else if (record.priority) {
         if (active === map._priorityTiles.length) PMJS.yedPriorityUpdates?.ensureCapacity?.(map, active + 1);
         var sprite = map._priorityTiles[active];
         if (!sprite) return;
         active++;
         record.sprite = sprite;
         sprite.layerId = record.layerId;
+        if (!record.rect) state.objectSprites.push(sprite);
         sprite.anchor.x = 0.5; sprite.anchor.y = 1;
         sprite.origX = record.dx; sprite.origY = record.dy;
+        if (record.span > 1) {
+          if (!spans) prioritySpans.set(map, spans = []);
+          sprite.scale.x = record.span;
+          sprite.origX += (record.span - 1) * set.tilewidth / 2;
+          spans.push(sprite);
+        }
         sprite.bitmap = map.bitmaps[material.texture];
         sprite.setFrame(uv[0], uv[1], set.tilewidth, set.tileheight);
         sprite.priority = map._getPriority(record.layerId);
@@ -301,7 +408,7 @@
     capture(map, state);
     state.generations = map._layers.map(function(item) { return item.children[0]._pmjsNativeGeneration || 0; });
     map._pmjsPriorityRepaintGeneration = (map._pmjsPriorityRepaintGeneration || 0) + 1;
-    updatePositions(map, x, y);
+    if (!updatePositions(map, x, y)) return paint(map, x, y, staticLayers);
     if (globalThis.$gameMap) {
       map.hideOnLevel($gameMap.currentMapLevel);
       map._pmjsLastHideLevel = $gameMap.currentMapLevel;
@@ -321,7 +428,7 @@
         var material = record.material, uv = sources.get(material);
         if (!uv) { uv = source(map, material); sources.set(material, uv); }
         if (uv[0] === record.uv[0] && uv[1] === record.uv[1]) return;
-        if (!record.sprite && material.set.tilewidth !== material.set.tileheight) rebuild = true;
+        if (record.span > 1 || !record.sprite && material.set.tilewidth !== material.set.tileheight) rebuild = true;
         affected.push(record);
       });
     });
@@ -340,8 +447,11 @@
       rect.modificationMarker = 0;
       if (rect.parent) rect.parent.modificationMarker = 0;
     });
-    state.generations = map._layers.map(function(item) { return item.children[0]._pmjsNativeGeneration || 0; });
-    capture(map, state);
+    // Priority sprites keep their frames outside the rectangle snapshot.
+    if (dirty.size) {
+      state.generations = map._layers.map(function(item) { return item.children[0]._pmjsNativeGeneration || 0; });
+      capture(map, state);
+    }
     map._pmjsChangedAnimKeys = null; map._needsAnimRepaint = false;
     return true;
   }
@@ -409,6 +519,22 @@
       sprite.x = sprite.origX + x * map._tileWidth - ox + (meta.offsetx || 0) + sprite.width / 2;
       sprite.y = sprite.origY + y * map._tileHeight - oy + (meta.offsety || 0) + sprite.height;
     }
+    var rows = priorityRows.get(map);
+    if (rows) {
+      var meta = map.tiledData.layers[rows.layerId];
+      var firstY = y * map._tileHeight - oy + (meta.offsety || 0) + map._tileHeight;
+      var rowX = x * map._tileWidth - ox + (meta.offsetx || 0);
+      for (var [offset, row] of rows.byY) row.position.set(rowX, firstY + offset);
+      for (var child of map.children) {
+        if (rows.nodes.has(child) || !child.visible || !child.renderable) continue;
+        var row = rows.byY.get(child.y - firstY);
+        if (row?.visible && (child.z || 0) === row.z && (child.priority || 0) === row.priority) {
+          // The pool's individual sprite IDs decide ties with other display objects.
+          rejectedRows.add(map);
+          return false;
+        }
+      }
+    }
     return true;
   }
 
@@ -437,18 +563,25 @@
         if ((layer.children[0]._pmjsNativeGeneration || 0) !== state.generations[index]) same = false;
       });
     }
-    if (!same || map._needsRepaint) { if (!paint(map, x, y, staticLayers)) return false; }
-    else if (!flushAnimation(map)) return false;
-    return updatePositions(map, x, y);
+    if (!same || map._needsRepaint) return paint(map, x, y, staticLayers);
+    if (!flushAnimation(map)) return false;
+    return updatePositions(map, x, y) || paint(map, x, y, staticLayers);
   }
 
+  var supportedOperations = { prepare: prepare, paint: paint, updateAnimation: updateAnimation };
+  function checksSupport(name) {
+    var operation = Object.getOwnPropertyDescriptor(api, name);
+    var predicate = Object.getOwnPropertyDescriptor(api, 'supported');
+    return !!(operation && operation.value === supportedOperations[name] &&
+      predicate && predicate.value === supported);
+  }
   var api = { deferPriorityTiles: deferPriorityTiles, activatePriorityTile: activatePriorityTile,
-    wakePriorityTile: wakePriorityTile, restorePriorityTiles: restorePriorityTiles, invalidate: function(map) { states.delete(map); }, supported: supported, paint: paint, prepare: prepare,
+    wakePriorityTile: wakePriorityTile, restorePriorityTiles: restorePriorityTiles,
+    invalidate: function(map) { clearPrioritySpans(map); clearPriorityRows(map); states.delete(map); }, supported: supported, paint: paint, prepare: prepare,
     updatePositions: updatePositions, updateAnimation: updateAnimation, flushAnimation: flushAnimation,
-    animationChecksSupport: function() {
-      var operation = Object.getOwnPropertyDescriptor(api, 'updateAnimation');
-      var predicate = Object.getOwnPropertyDescriptor(api, 'supported');
-      return !!(operation && operation.value === updateAnimation && predicate && predicate.value === supported);
-    } };
+    priorityObjects: function(map) { return states.get(map)?.objectSprites; },
+    checksSupport: checksSupport };
   PMJS.yedRetainedTiles = api;
+  PMJS.pixi4 = PMJS.pixi4 || {};
+  PMJS.pixi4.priorityTileRows = priorityRows;
 })();

@@ -71,8 +71,8 @@ test('precise deferred invalidation repairs only the reported result', async () 
 
 test('live invalidation writes a small marker without reading or changing preparation state', async () => {
   const f = fixture(), first = await f.run();
-  const stateFile = path.join(first.root, 'preparation-state.json');
-  const original = fs.readFileSync(stateFile, 'utf8');
+  const stateFile = path.join(first.root, 'preparation.sqlite');
+  const original = fs.readFileSync(stateFile);
   const readFile = fs.promises.readFile;
   fs.promises.readFile = function(file, ...args) {
     assert.notEqual(String(file), stateFile, 'live invalidation must not parse the full state');
@@ -80,7 +80,7 @@ test('live invalidation writes a small marker without reading or changing prepar
   };
   try { await first.invalidate('img/pictures/a.png'); }
   finally { fs.promises.readFile = readFile; }
-  assert.equal(fs.readFileSync(stateFile, 'utf8'), original);
+  assert.deepEqual(fs.readFileSync(stateFile), original);
   const directory = path.join(first.root, 'invalidations');
   const files = fs.readdirSync(directory);
   assert.equal(files.length, 1);
@@ -229,4 +229,67 @@ test('cache-open failures clear all prepared resources and map failures clear ma
       assert.ok(!calls.some(([name]) => name === 'installPrepared' || name === 'installDecrypted' || name === 'audio'));
     }
   }
+});
+
+test('named native failures invalidate every owner but preserve independent configurations', async t => {
+  const { createInvalidations } = require('../../runner/preparation/startup.cjs');
+  const f = catalogFixture();
+  const first = { ...f.options, preparationIdentity: hash('first') };
+  const shared = { ...first, preparationIdentity: hash('shared') };
+  const other = { ...first, preparationIdentity: hash('other'), processorIdentity: { processor: 'other' } };
+  const prepared = await f.run(first);
+  await f.run(shared);
+  await f.run(other);
+  const assets = f.options.native.assets;
+  assets.consumePreparationInvalidations = () => 1;
+  assets.consumePreparationFailures = () => [Object.values(prepared.records)[0].key];
+  t.mock.method(console, 'warn', () => {});
+  const invalidations = createInvalidations(f.options.native);
+  invalidations.onPrepared(prepared);
+  invalidations.flush(true);
+  await invalidations.drain();
+  const warm = await loadCatalog(other);
+  assert.ok(warm?.images.catalogHit);
+  warm.releaseCacheLease();
+  assert.equal(await loadCatalog(first), null);
+  assert.equal(await loadCatalog(shared), null);
+});
+
+test('native paths identify the installed image variant without scanning unrelated images', async t => {
+  const f = catalogFixture();
+  const files = ['a', 'b', 'c'].map(name => path.join(f.gameRoot, 'img/pictures', name + '.png'));
+  for (const file of files) fs.writeFileSync(file, PNG);
+  const current = { ...f.options, preparationIdentity: hash('current') };
+  const other = { ...f.options, preparationIdentity: hash('other'), processorIdentity: { processor: 'other' } };
+  const prepared = await f.run(current);
+  await f.run(other);
+  const runtime = await loadCatalog(current);
+  await runtime.invalidate(files.slice(0, 2));
+  runtime.releaseCacheLease();
+  const paths = t.mock.method(f.options.native.assets, 'sourcePath');
+  const unaffected = await loadCatalog(other);
+  assert.equal(unaffected?.needsPreparation, false);
+  assert.equal(unaffected.keys.length, 3);
+  assert.ok(!paths.mock.calls.some(call => call.arguments[0] === 'img/pictures/c.png'));
+  unaffected.releaseCacheLease();
+  assert.equal(await loadCatalog(current), null);
+  const repaired = await f.run(current);
+  assert.equal(repaired.images.generated, 2);
+  assert.equal(repaired.images.hits, 1);
+  assert.equal((await f.run(other)).images.generated, 0);
+  assert.equal(prepared.images.installed, 3);
+});
+
+test('an invalidation for a previous generation preserves independent configurations', async () => {
+  const f = catalogFixture();
+  const original = { ...f.options, preparationIdentity: hash('original') };
+  const first = await f.run(original);
+  const variant = { ...original, processorIdentity: { processor: 'new' } };
+  await f.run(variant);
+  const other = { ...variant, preparationIdentity: hash('other') };
+  await f.run(other);
+  await first.invalidate(Object.values(first.records)[0].key);
+  const warm = await loadCatalog(other);
+  assert.equal(warm?.needsPreparation, false);
+  warm.releaseCacheLease();
 });

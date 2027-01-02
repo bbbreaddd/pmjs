@@ -12,12 +12,27 @@
     phaseKey: id, install: function() {
       if (!PMJS.optimizations.isEnabled(id)) return;
       var manager = globalThis.SceneManager;
-      var missing = !manager ? 'SceneManager' :
-        ['snap', 'snapForBackground'].find(function(name) { return typeof manager[name] !== 'function'; }) ||
-        (!globalThis.Bitmap || typeof Bitmap.prototype.blur !== 'function' ? 'Bitmap.blur' : null);
+      var bitmapType = globalThis.Bitmap;
+      var methods = [
+        ['SceneManager.snapForBackground', manager && manager.snapForBackground, [
+          '14b403a62ef6764be1f5116883ab81722af88f6eceeb61fb3cb71ed45de483e2',
+          '28bb05acfd5069899c648571ff3f9df83849f8cdb7900750609c20f9b44425b8'
+        ]],
+        ['SceneManager.snap', manager && manager.snap, '72be5cbc2dd6ecc38179d43feda826ffa121681a659c41da0dd5dee8c7a91519'],
+        ['Bitmap.snap', bitmapType && bitmapType.snap, '0c118df4ef81758820d8d3a73666f7148b2a6ccf4a381cb96845f5866ac756c0']
+      ];
+      for (var method of methods) {
+        var mismatch = PMJS.methods.sourceMismatch(method[0], method[1], method[2]);
+        if (mismatch) {
+          PMJS.optimizations.refuse(id, 'unreviewed background snapshot method', mismatch);
+          return;
+        }
+      }
       var slot = manager && Object.getOwnPropertyDescriptor(manager, '_backgroundBitmap');
-      if (!missing && slot && (!slot.configurable || !('value' in slot))) missing = '_backgroundBitmap';
-      if (missing) { PMJS.optimizations.refuse(id, 'scene background methods unavailable', { missing: missing }); return; }
+      if (typeof bitmapType.prototype.blur !== 'function' || slot && (!slot.configurable || !slot.writable)) {
+        PMJS.optimizations.refuse(id, 'scene background methods unavailable');
+        return;
+      }
 
       var pending = new WeakMap(), taking = null, background = manager._backgroundBitmap;
       Object.defineProperty(manager, '_backgroundBitmap', {
@@ -31,14 +46,17 @@
       function postpone() { pending.set(this, (pending.get(this) || 0) + 1); }
 
       var snap = manager.snap;
-      manager.snap = function() {
+      var bitmapSnap = bitmapType.snap;
+      function capture() {
         var bitmap = snap.apply(this, arguments);
-        if (taking && bitmap && bitmap.blur === Bitmap.prototype.blur) {
+        if (taking && bitmap && globalThis.Bitmap === bitmapType && bitmapType.snap === bitmapSnap &&
+            manager.snap === capture && bitmap.blur === bitmapType.prototype.blur) {
           bitmap.blur = postpone;
           taking.push(bitmap);
         }
         return bitmap;
-      };
+      }
+      manager.snap = capture;
       var snapForBackground = manager.snapForBackground;
       manager.snapForBackground = function() {
         var enclosing = taking, bitmaps = taking = [];

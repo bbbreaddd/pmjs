@@ -309,10 +309,11 @@ std::string Vfs::fileIdentity(const std::filesystem::path& path) {
 namespace {
 bool matchesDependency(const std::filesystem::path& path, std::string& expected, const std::string& hash,
     std::mutex* cacheMutex = nullptr, std::unordered_map<std::string, std::string>* cache = nullptr) {
-  const auto actual = pmjs::fileIdentity(path);
+  bool coarse = false;
+  const auto actual = pmjs::fileIdentity(path, &coarse);
   if (actual.empty()) return false;
-  if (actual == expected) return true;
-  if (!inodeOnlyChange(expected, actual)) return false;
+  if (actual == expected && (!cache || !coarse || hash.empty())) return true;
+  if (!canVerifyContent(expected, actual)) return false;
   const auto cacheKey = actual + '\0' + hash;
   if (cacheMutex && cache) {
     std::lock_guard lock(*cacheMutex);

@@ -472,11 +472,11 @@ ImageFileSource::~ImageFileSource() {
   if (descriptor_ >= 0 && !pack_) close(descriptor_);
 }
 
-bool ImageFileSource::inodeOnlyChangeFrom(const std::string& expected) const {
-  if (!pack_) return inodeOnlyChange(expected, key_);
+bool ImageFileSource::canVerifyAgainst(const std::string& expected) const {
+  if (!pack_) return canVerifyContent(expected, key_);
   const auto suffix = key_.substr(pack_->key_.size());
   return expected.ends_with(suffix) &&
-    inodeOnlyChange(expected.substr(0, expected.size() - suffix.size()), pack_->key_);
+    canVerifyContent(expected.substr(0, expected.size() - suffix.size()), pack_->key_);
 }
 
 bool ImageFileSource::unchanged() const {
@@ -502,6 +502,22 @@ bool ImageFileSource::validEncryptionKey() const {
   return true;
 }
 
+namespace {
+bool validImageFile(const struct stat& info) {
+  return S_ISREG(info.st_mode) && info.st_size > 0 && info.st_size <= 64 * 1024 * 1024;
+}
+}
+
+// Installation records metadata only. Capture rechecks the opened file before use.
+bool ImageStore::identifyImageFile(std::filesystem::path& path, std::string& identity) {
+  std::error_code error;
+  path = std::filesystem::canonical(path, error);
+  struct stat info{};
+  if (error || ::stat(path.c_str(), &info) || !validImageFile(info) || ::access(path.c_str(), R_OK)) return false;
+  identity = fileIdentity(path, info);
+  return true;
+}
+
 std::unique_ptr<ImageFileSource> ImageStore::openFile(const std::filesystem::path& path,
     std::optional<ImageEncryptionKey> encryptionKey) {
   std::error_code error;
@@ -511,12 +527,13 @@ std::unique_ptr<ImageFileSource> ImageStore::openFile(const std::filesystem::pat
   source->descriptor_ = open(resolved.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
   struct stat info{};
   if (source->descriptor_ < 0 || fstat(source->descriptor_, &info) != 0 ||
-      !S_ISREG(info.st_mode) || info.st_size <= 0 || info.st_size > 64 * 1024 * 1024) return nullptr;
+      !validImageFile(info)) return nullptr;
   source->path_ = resolved;
   source->size_ = source->fileSize_ = static_cast<std::size_t>(info.st_size);
   source->modifiedSeconds_ = info.st_mtim.tv_sec;
   source->modifiedNanoseconds_ = info.st_mtim.tv_nsec;
   source->changedSeconds_ = info.st_ctim.tv_sec; source->changedNanoseconds_ = info.st_ctim.tv_nsec;
+  source->coarseTime_ = coarseFileTime(info);
   source->key_ = fileIdentity(resolved, info);
   source->encryptionKey_ = encryptionKey;
   if (encryptionKey) {
@@ -561,6 +578,7 @@ std::shared_ptr<ImageFileSource> ImageStore::openPreparedFile(const std::filesys
   source->pack_ = span.pack; source->descriptor_ = span.pack->descriptor_;
   source->path_ = path.lexically_normal(); source->offset_ = span.offset;
   source->size_ = span.size; source->fileSize_ = span.pack->size_;
+  source->coarseTime_ = span.pack->coarseTime_;
   source->modifiedSeconds_ = span.pack->modifiedSeconds_;
   source->modifiedNanoseconds_ = span.pack->modifiedNanoseconds_;
   source->key_ = span.pack->key_ + "\npacked:" + std::to_string(span.offset) + ":" +
@@ -961,7 +979,7 @@ std::optional<ImageInfo> ImageStore::installDecoded(
   }
   const std::string& cacheKey = source.key();
 
-  const auto* known = storageDecision(source.fileIdentity());
+  const auto* known = storageDecision(source);
   auto created = createDecoded(pixels, known && source.validEncryptionKey() ? known : nullptr);
   if (!created) return std::nullopt;
   const std::size_t index = (created->handle & indexMask) - 1U;
@@ -1088,7 +1106,7 @@ std::size_t ImageStore::decodedStorageBytes(const ImagePixels& pixels) {
 ImageStorageDecision ImageStore::classifyStorage(const ImagePixels& pixels) { return classifyImageStorage(pixels); }
 
 bool ImageStore::installStorageDecision(const std::filesystem::path& path,
-    const std::string& sourceIdentity, ImageStorageDecision decision, const std::string& backingHash) {
+    const std::string& sourceIdentity, ImageStorageDecision decision, const std::string& backingHash, bool catalog) {
   if (sourceIdentity.empty() || decision.width <= 0 || decision.height <= 0 ||
       (!backingHash.empty() && !validContentHash(backingHash)) ||
       decision.width > 16384 || decision.height > 16384 ||
@@ -1101,20 +1119,35 @@ bool ImageStore::installStorageDecision(const std::filesystem::path& path,
   if (decision.hasPixelFacts && decision.opaque && decision.allZero) return false;
   const auto source = openFile(path);
   if (!source) return false;
-  if (source->key() != sourceIdentity &&
-      (!inodeOnlyChange(sourceIdentity, source->key()) ||
-       !fileContentMatches(source->path(), source->key(), backingHash))) return false;
-  storageDecisions_[source->key()] = decision;
+  const bool changed = source->key() != sourceIdentity;
+  if (changed && (!canVerifyContent(sourceIdentity, source->key()) || !validContentHash(backingHash) ||
+      (!catalog && !fileContentMatches(source->path(), source->key(), backingHash)))) return false;
+  const bool verifyOnUse = changed ? catalog : source->coarseTime_;
+  storageDecisions_[source->key()] = {decision, verifyOnUse ? backingHash : std::string{}};
   return true;
 }
 
-const ImageStorageDecision* ImageStore::storageDecision(const std::string& key) const {
+const ImageStorageDecision* ImageStore::storageDecision(const ImageFileSource& source, const PreparedSpec* prepared) {
+  const auto& key = source.fileIdentity();
   auto found = storageDecisions_.find(key);
   if (found == storageDecisions_.end()) {
     const auto separator = key.rfind('\n');
     if (separator != std::string::npos) found = storageDecisions_.find(key.substr(0, separator));
   }
-  return found == storageDecisions_.end() ? nullptr : &found->second;
+  if (found == storageDecisions_.end()) return nullptr;
+  auto& record = found->second;
+  if (!record.pendingHash.empty()) {
+    const bool verified = prepared && (source.coarseTime_ || prepared->sourceIdentity != key) &&
+      prepared->sourceHash == record.pendingHash;
+    if (!verified && !fileContentMatches(source.path(), found->first, record.pendingHash)) {
+      storageDecisions_.erase(found);
+      preparationInvalidations_->fetch_or(1, std::memory_order_relaxed);
+      preparationFailures_->record(source.path().string());
+      return nullptr;
+    }
+    record.pendingHash.clear();
+  }
+  return &record.decision;
 }
 
 std::optional<ImageInfo> ImageStore::createDecoded(const ImagePixels& pixels,
@@ -2288,8 +2321,12 @@ void ImageStore::update() {
   ++effectFrameSerial_;
   for (const auto handle : activePreparedFrames_) endUse(handle);
   activePreparedFrames_.clear();
-  trimPreparedPageTextures();
-  std::size_t currentWarmBytes = 0;
+  if (preparedPageTexturesChanged_) {
+    trimPreparedPageTextures();
+    preparedPageTexturesChanged_ = false;
+  }
+  std::size_t warmEntryCount = 0, warmBytesUpper = 0, warmFilesUpper = 0;
+  bool needsBudgetScan = false;
   for (std::size_t index = 0; index < slots_.size(); ++index) {
     auto& slot = slots_[index];
     if (!slot.live) continue;
@@ -2301,6 +2338,23 @@ void ImageStore::update() {
         setCachedPixels(slot, std::nullopt);
       }
     }
+    if (needsBudgetScan || slot.references || slot.pins ||
+        slot.inFlight.load(std::memory_order_acquire) != 0) continue;
+    if (!slot.cacheKey.empty()) {
+      ++warmEntryCount;
+      warmBytesUpper += residentBytes(slot);
+      if (slot.prepared) warmFilesUpper += slot.prepared->pages.size();
+      if (slot.astc) warmFilesUpper += slot.astc->pages.size() + 1;
+    }
+    if (slot.tiles) {
+      const auto [bytes, files] = tileWarmBudgetUpperBound(slot);
+      warmBytesUpper += bytes;
+      if (!slot.cacheKey.empty()) warmFilesUpper += files;
+    }
+    // Count shared memory and file handles independently for each owner
+    // first. Only a possible budget violation needs the deduplicated totals.
+    needsBudgetScan = warmBytesUpper > warmBudgetBytes_ || warmFilesUpper > warmFileLimit ||
+      warmEntryCount > warmEntryLimit || (!warmBudgetBytes_ && warmEntryCount != 0);
   }
   std::erase_if(preparedTextures_, [](const auto& entry) { return entry.second.expired(); });
   std::erase_if(preparedPalettes_, [](const auto& entry) { return entry.second.expired(); });
@@ -2308,7 +2362,8 @@ void ImageStore::update() {
     std::lock_guard lock(preparedPool_->mutex);
     std::erase_if(preparedPool_->pages, [](const auto& entry) { return entry.second.expired(); });
   }
-  currentWarmBytes = warmBytes();
+  if (!needsBudgetScan) return;
+  auto currentWarmBytes = warmBytes();
   auto overBudget = [&]() {
     return currentWarmBytes > warmBudgetBytes_ || warmCount() > warmEntryLimit ||
       warmFileCount() > warmFileLimit || (warmBudgetBytes_ == 0 && warmCount() != 0);
@@ -2373,16 +2428,22 @@ bool ImageStore::installPrepared(const std::filesystem::path& sourcePath,
                                 const std::string& textureHash) {
   if (descriptor.version != 1 || descriptor.halo < 1 || descriptor.halo > 32 || !checkedImageExtent(descriptor.width, descriptor.height,
       16384, 128U * 1024U * 1024U)) return false;
-  auto original = pageIdentities ? nullptr : openFile(sourcePath);
-  if (pageIdentities ? (expectedSourceIdentity.empty() || pageIdentities->size() != descriptor.pages.size()) :
-      (!original || (!expectedSourceIdentity.empty() && original->key() != expectedSourceIdentity &&
-        !(validContentHash(backingHash) && inodeOnlyChange(expectedSourceIdentity, original->key()))))) return false;
+  auto canonicalSource = sourcePath;
+  std::string sourceIdentity = expectedSourceIdentity;
+  if (pageIdentities) {
+    if (sourceIdentity.empty() || pageIdentities->size() != descriptor.pages.size()) return false;
+  } else {
+    std::string actual;
+    if (!identifyImageFile(canonicalSource, actual)) return false;
+    if (sourceIdentity.empty()) sourceIdentity = std::move(actual);
+    else if (sourceIdentity != actual &&
+             !(validContentHash(backingHash) && canVerifyContent(sourceIdentity, actual))) return false;
+  }
   if ((!backingHash.empty() && !validContentHash(backingHash)) ||
       (!textureHash.empty() && !validContentHash(textureHash)) ||
       (pageHashes && (pageHashes->size() != descriptor.pages.size() ||
         !std::all_of(pageHashes->begin(), pageHashes->end(), validContentHash)))) return false;
   auto spec = std::make_shared<PreparedSpec>();
-  const auto sourceIdentity = expectedSourceIdentity.empty() ? original->key() : expectedSourceIdentity;
   const bool astc = descriptor.compression == "astc-4x4";
   if (!descriptor.compression.empty() && !astc) return false;
   if (astc && (descriptor.uniform || descriptor.blockGrid || !descriptor.cells.empty() ||
@@ -2445,14 +2506,15 @@ bool ImageStore::installPrepared(const std::filesystem::path& sourcePath,
         (astc && (page.width != descriptor.width || page.height != descriptor.height || page.path.extension() != ".astc")) ||
         page.path.empty() || page.path.is_absolute() || page.path.has_parent_path()) return false;
     PreparedSpec::Page prepared;
+    prepared.path = directory / page.path;
     if (pageIdentities) {
-      prepared.path = directory / page.path; prepared.identity = pageIdentities->at(spec->pages.size());
+      prepared.identity = pageIdentities->at(spec->pages.size());
       if (prepared.identity.empty()) return false;
-    } else {
-      auto source = openPreparedFile(directory / page.path);
+    } else if (!packedFiles_.empty()) {
+      auto source = openPreparedFile(prepared.path);
       if (!source) return false;
       prepared.path = source->path(); prepared.identity = source->key();
-    }
+    } else if (!identifyImageFile(prepared.path, prepared.identity)) return false;
     if (pageHashes) prepared.expectedHash = pageHashes->at(spec->pages.size());
     spec->pages.push_back(std::move(prepared));
   }
@@ -2465,8 +2527,7 @@ bool ImageStore::installPrepared(const std::filesystem::path& sourcePath,
   spec->descriptor = std::move(descriptor);
   spec->sourceIdentity = sourceIdentity;
   spec->sourceHash = backingHash;
-  const auto canonicalSource = original ? original->path().string() : sourcePath.string();
-  preparedSources_[canonicalSource] = std::move(spec);
+  preparedSources_[canonicalSource.string()] = std::move(spec);
   return true;
 }
 
@@ -2520,7 +2581,7 @@ std::shared_ptr<ImageStore::PreparedLoad> ImageStore::capturePrepared(
   }
   const auto found = preparedSources_.find(source.path().string());
   if (!spec && found != preparedSources_.end() && found->second->sourceIdentity != source.fileIdentity() &&
-      !(validContentHash(found->second->sourceHash) && inodeOnlyChange(found->second->sourceIdentity, source.fileIdentity()))) {
+      !(validContentHash(found->second->sourceHash) && canVerifyContent(found->second->sourceIdentity, source.fileIdentity()))) {
     preparationInvalidations_->fetch_or(1, std::memory_order_relaxed);
     preparationFailures_->record(source.path().string());
     return nullptr;
@@ -2556,7 +2617,7 @@ std::shared_ptr<ImageStore::PreparedLoad> ImageStore::capturePrepared(
     captured.encryptionKey_ = source.encryptionKey_;
     backing.originalSource = load->original;
   }
-  if (spec->sourceIdentity != source.fileIdentity()) {
+  if (spec->sourceIdentity != source.fileIdentity() || (source.coarseTime_ && !spec->sourceHash.empty())) {
     load->sourceToVerify.reset(new ImageFileSource());
     auto& captured = *load->sourceToVerify;
     captured.descriptor_ = fcntl(source.descriptor_, F_DUPFD_CLOEXEC, 0);
@@ -2574,7 +2635,7 @@ std::shared_ptr<ImageStore::PreparedLoad> ImageStore::capturePrepared(
     auto file = (prototype && i < prototype->pages.size() && prototype->pages[i].source) ?
       prototype->pages[i].source : openPreparedFile(pageSpec.path);
     if (!file || (file->key() != pageSpec.identity &&
-        !(validContentHash(pageSpec.expectedHash) && file->inodeOnlyChangeFrom(pageSpec.identity)))) {
+        !(validContentHash(pageSpec.expectedHash) && file->canVerifyAgainst(pageSpec.identity)))) {
       preparationInvalidations_->fetch_or(1, std::memory_order_relaxed);
       preparationFailures_->record(source.path().string());
       return nullptr;
@@ -2582,7 +2643,8 @@ std::shared_ptr<ImageStore::PreparedLoad> ImageStore::capturePrepared(
     PreparedBacking::Page captured;
     captured.spec = &pageSpec;
     captured.source = std::move(file);
-    captured.verifyHash = captured.source->key() != pageSpec.identity;
+    captured.verifyHash = captured.source->key() != pageSpec.identity ||
+      (captured.source->coarseTime_ && !pageSpec.expectedHash.empty());
     backing.pages.push_back(std::move(captured));
   }
   return load;
@@ -2612,9 +2674,10 @@ bool ImageStore::validatePrepared(PreparedLoad& load, bool retainCpu) {
       return false;
     };
     if (load.sourceToVerify) {
-      const auto bytes = readCapturedBytes(*load.sourceToVerify);
-      const auto offset = load.sourceToVerify->encryptionKey_ ? 16U : 0U;
-      if (!bytes || !contentHashMatches(std::span(*bytes).subspan(offset), backing.spec->sourceHash)) return invalid();
+      // The receipt covers the backing bytes, including any encryption header.
+      const auto& source = *load.sourceToVerify;
+      if (!fileRangeMatches(source.descriptor_, source.offset_, source.size_, backing.spec->sourceHash) ||
+          !source.unchanged()) return invalid();
       load.sourceToVerify.reset();
     }
     const bool deferRecovery = !retainCpu && backing.textureSource &&
@@ -2748,7 +2811,8 @@ std::optional<ImageInfo> ImageStore::installPreparedLoad(const ImageFileSource& 
                     return (cell.crop[2] == 0 || cell.crop[3] == 0) &&
                       std::all_of(cell.fill.begin(), cell.fill.end(), [](std::uint8_t v) { return v == 0; });
                   });
-  if (const auto* known = storageDecision(source.fileIdentity()); known && known->hasPixelFacts &&
+  if (const auto* known = storageDecision(source, slot.prepared->spec.get());
+      known && known->hasPixelFacts &&
       known->width == slot.width && known->height == slot.height) {
     ++storageDecisionHits_;
     slot.knownAllZero = known->allZero;
@@ -3337,6 +3401,7 @@ std::optional<ImageInfo> ImageStore::preparedPage(Slot& slot, std::size_t index,
     const auto key = "page:" + page.shared->key + (premultiplied ? "p" : "s");
     if (auto existing = preparedTextures_[key].lock()) {
       shared = std::move(existing); texture = shared->texture; page.storage = shared->storage; ++preparedSharedTextureHits_;
+      preparedPageTexturesChanged_ = true;
       const auto& d = backing.spec->descriptor.pages[index];
       if (acquired) trimPreparedPages();
       return ImageInfo{0, d.width, d.height, texture, premultiplied, false};
@@ -3371,7 +3436,8 @@ std::optional<ImageInfo> ImageStore::preparedPage(Slot& slot, std::size_t index,
     ++textureCreates_; ++textureEpoch_; textureUploadBytes_ += uploaded;
     gpuBytes_ += uploaded; peakGpuBytes_ = std::max(peakGpuBytes_, gpuBytes_);
     shared = shareTexture(key, texture, uploaded, page.storage);
-    if (!shared) backing.gpuBytes += uploaded;
+    if (shared) preparedPageTexturesChanged_ = true;
+    else backing.gpuBytes += uploaded;
     if (acquired) trimPreparedPages();
   }
   const auto& dimensions = backing.spec->descriptor.pages[index];

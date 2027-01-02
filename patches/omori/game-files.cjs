@@ -1,7 +1,7 @@
 'use strict';
 const crypto = require('node:crypto');
 const path = require('node:path').posix;
-const { isUtf8 } = require('node:buffer');
+const { TextDecoder } = require('node:util');
 const header = Buffer.from('5250474d560000000003010000000000', 'hex');
 const extensions = { '.kel': '.json', '.aubrey': '.json', '.hero': '.yaml', '.pluto': '.yaml',
   '.yml': '.yaml', '.omori': '.js', '.rpgmvp': '.png', '.rpgmvo': '.ogg', '.rpgmvm': '.m4a' };
@@ -19,12 +19,11 @@ function createGameFiles({ native, read, readAsync = async name => read(name), c
     return steamKey;
   }
   function plainText(bytes, name, validateJson = true) {
-    if (!isUtf8(bytes) || bytes.includes(0)) return false;
-    // Encrypted bytes are effectively random. A short run can still be valid text by chance, so
-    // short JSON is parsed as well; at this length it cannot, and parsing would only repeat the
-    // work of the game's own load.
-    if (!validateJson || bytes.length >= 256 || !/\.json$/i.test(name)) return true;
-    try { JSON.parse(bytes.toString('utf8')); return true; } catch { return false; }
+    try {
+      const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+      if (validateJson && /\.json$/i.test(name)) JSON.parse(text);
+      return !text.includes('\0');
+    } catch { return false; }
   }
   function decode(name, input) {
     const bytes = Buffer.from(input), logical = canonical(name);

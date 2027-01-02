@@ -4,186 +4,24 @@ const fs = require('node:fs');
 const fsp = fs.promises;
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { parsePluginManifest } = require('../plugin-manifest.cjs');
+const { gameInputs, engineContract, resolveTiled } = require('./map-sources.cjs');
 const { performance } = require('node:perf_hooks');
-const { resolveFileOverride } = require('../filesystem/file-overrides.cjs');
-const { installationReport } = require('./state.cjs');
+const { installResources } = require('./installation.cjs');
 const { decryptFile } = require('./encryption.cjs');
-const { COMPILER_VERSION, mapContract, geometryEstimate, engineTilemap, compileRpgMap, compileTiledMap } = require('./map-demand.cjs');
+const { COMPILER_VERSION, MapRefusal, mapSettings, mapContract, geometryEstimate, compileRpgMap, compileTiledMap } = require('./map-demand.cjs');
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const identity = object => hash(JSON.stringify(object));
 const HASH = /^[a-f0-9]{64}$/;
 
-async function ordinaryUpperBound(inputs, renderer, files) {
-  if (renderer === 'mz') return inputs.length * 1024 * 1024 * 4;
-  let bytes = 0;
-  for (const input of inputs) {
-    const { header } = await files.inspect(input.file, 'map-source');
-    if (!header || header.length < 24 || header.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a' ||
-        header.readUInt32BE(8) !== 13 || header.toString('ascii', 12, 16) !== 'IHDR') return Infinity;
-    const width = header.readUInt32BE(16), height = header.readUInt32BE(20);
-    if (!width || !height || width > 8192 || height > 8192) return Infinity;
-    // Decoded sources use at most four bytes per pixel; grayscale can use less.
-    bytes += width * height * 4;
-  }
-  return bytes;
-}
+const { packTiles, validTileDescriptor, validateEntry, portableRefusals } = require('./tile-pack.cjs');
 
-function validTileDescriptor(d) {
-  const rect = r => Array.isArray(r) && r.length === 4 && r.every(Number.isSafeInteger) && r[0] >= 0 && r[1] >= 0 && r[2] > 0 && r[3] > 0;
-  if (!d || d.version !== 1 || !Number.isInteger(d.halo) || d.halo < 1 || d.halo > 32 || !Array.isArray(d.pages) || !d.pages.length || d.pages.length > 4096 ||
-      !Array.isArray(d.sources) || !d.sources.length || d.sources.length > 512) return false;
-  for (const page of d.pages) if (!/^tiles-\d+\.png$/.test(page.path) ||
-    !Number.isSafeInteger(page.width) || !Number.isSafeInteger(page.height) ||
-    page.width < 1 || page.height < 1 || page.width > 2048 || page.height > 2048) return false;
-  for (const source of d.sources) {
-    if (!Number.isSafeInteger(source.width) || !Number.isSafeInteger(source.height) ||
-        source.width < 1 || source.height < 1 || source.width > 8192 || source.height > 8192 ||
-        source.width*source.height*4 > 128*1024*1024 ||
-        !Array.isArray(source.regions) || source.regions.length > 65536) return false;
-    for (const r of source.regions) {
-      if (!rect(r.rect) || !rect(r.atlas) || !Number.isInteger(r.page) || !d.pages[r.page] ||
-          r.rect[0]+r.rect[2] > source.width || r.rect[1]+r.rect[3] > source.height ||
-          r.rect[2] !== r.atlas[2] || r.rect[3] !== r.atlas[3]) return false;
-      const page = d.pages[r.page];
-      if (r.atlas[0] < d.halo || r.atlas[1] < d.halo || r.atlas[0]+r.atlas[2]+d.halo > page.width ||
-          r.atlas[1]+r.atlas[3]+d.halo > page.height) return false;
-    }
-  }
-  return true;
-}
-async function validateEntry(directory, key, files, measureSync = (_, operation) => operation()) {
-  async function validate(manifest, reused) {
-    if (manifest.key !== key || manifest.compiler !== COMPILER_VERSION ||
-        manifest.descriptorHash !== measureSync('descriptorHash', () => identity(manifest.descriptor)) ||
-        (manifest.descriptor && !validTileDescriptor(manifest.descriptor)) ||
-        !Array.isArray(manifest.outputs)) return false;
-    if (manifest.outputs.length !== (manifest.descriptor ? manifest.descriptor.pages.length : 0)) return false;
-    if (manifest.outputs.some(page => !page || !/^tiles-\d+\.png$/.test(page.path) || !HASH.test(page.hash))) return false;
-    return files.validateOutputs(directory, manifest.outputs, page => page.hash, async (page, file, checked) => {
-      if (reused && checked.reused) return true;
-      let bytes = checked.header;
-      if (!bytes) {
-        const handle = await fsp.open(file, 'r');
-        bytes = Buffer.alloc(24);
-        try { if ((await handle.read(bytes, 0, bytes.length, 0)).bytesRead !== bytes.length) return false; }
-        finally { await handle.close(); }
-      }
-      const expected = manifest.descriptor.pages.find(p => p.path === page.path);
-      return !!expected && bytes.length >= 24 && bytes.subarray(0, 8).toString('hex') === '89504e470d0a1a0a' &&
-        bytes.readUInt32BE(16) === expected.width && bytes.readUInt32BE(20) === expected.height;
-    });
-  }
-  try {
-    return await files.validatedManifest(directory, validate);
-  } catch (_) { return null; }
-}
-
-function gameInputs(native, files, virtualFiles, verifyHashes = false) {
-  const parsedInputs = new Map();
-  if (!native.fs || typeof native.fs.readBytes !== 'function' || typeof native.fs.readDirectory !== 'function')
-    throw new Error('game filesystem unavailable for map preparation');
-  function resolve(logical) {
-    const prepared = native.runtime?.gameFiles?.resolve?.(logical);
-    if (prepared) return prepared;
-    return resolveFileOverride(logical, virtualFiles.overrides || {}, source => native.fs.exists(source)) || logical;
-  }
-  function read(logical) {
-    return readResolved(resolve(logical));
-  }
-  function readResolved(logical) {
-    const file = native.assets.sourcePath(logical), sourceIdentity = native.assets.sourceIdentity(logical);
-    const contents = native.fs.readBytes(logical);
-    if (!file || contents === null) throw new Error('missing game input '+logical);
-    const bytes = Buffer.from(contents);
-    const capturedIdentity = native.assets.sourceIdentity(logical);
-    if (capturedIdentity !== sourceIdentity && (native.assets.sourcePath(logical) !== file || hash(fs.readFileSync(file)) !== hash(bytes)))
-      throw new Error('game input changed while reading '+logical);
-    const checked = files.inspectSync(file, bytes, 'map-input');
-    if (native.assets.sourceIdentity(logical) !== capturedIdentity) throw new Error('game input changed while recording '+logical);
-    const decoded = native.runtime?.gameFiles?.decode?.(logical, bytes) ?? bytes;
-    return { bytes: Buffer.from(decoded), dependency: { logical, file, sourceIdentity: capturedIdentity, hash: checked.hash } };
-  }
-  function readJson(logical) {
-    logical = resolve(logical);
-    const file = native.assets.sourcePath(logical), sourceIdentity = native.assets.sourceIdentity(logical);
-    const cached = parsedInputs.get(file);
-    if (!verifyHashes && sourceIdentity && cached && cached.dependency.sourceIdentity === sourceIdentity &&
-        native.assets.sourcePath(logical) === file && native.assets.sourceIdentity(logical) === sourceIdentity)
-      return { value: cached.value, dependency: { ...cached.dependency, logical } };
-    const { bytes, dependency } = readResolved(logical), value = JSON.parse(bytes);
-    if (!verifyHashes) {
-      const pending = [value];
-      while (pending.length) {
-        const item = pending.pop();
-        if (!item || typeof item !== 'object') continue;
-        for (const child of Object.values(item)) if (child && typeof child === 'object') pending.push(child);
-        Object.freeze(item);
-      }
-      parsedInputs.set(dependency.file, { value, dependency });
-    }
-    return { value, dependency: { ...dependency } };
-  }
-  async function dependency(logical) {
-    logical = resolve(logical);
-    const file = native.assets.sourcePath(logical);
-    const sourceIdentity = native.assets.sourceIdentity(logical);
-    if (!file || !sourceIdentity) throw new Error('missing game input ' + logical);
-    const checked = await files.inspect(file, 'map-input');
-    const capturedIdentity = native.assets.sourceIdentity(logical);
-    if (native.assets.sourcePath(logical) !== file || capturedIdentity !== sourceIdentity)
-      throw new Error('game input changed while hashing ' + logical);
-    return { logical, file, sourceIdentity: capturedIdentity, hash: checked.hash };
-  }
-  return { read, readJson, dependency, resolve, dependencies: native.runtime?.gameFiles?.dependencies,
-    exists: logical => native.fs.exists(resolve(logical)),
-    directory: logical => native.fs.readDirectory(logical) || [] };
-}
-async function engineContract(game, mz) {
-  const engine = game.read('js/'+(mz ? 'rmmz_core.js' : 'rpg_core.js'));
-  const compilerDependencies = [engine.dependency];
-  for (const logical of game.dependencies || []) compilerDependencies.push(await game.dependency(logical));
-  const pluginDependencies = [];
-  const manifest = game.exists('js/plugins.js') ? game.read('js/plugins.js') : null;
-  if (manifest) {
-    pluginDependencies.push(manifest.dependency);
-    for (const plugin of parsePluginManifest(manifest.bytes.toString('utf8')).plugins)
-      if (plugin.status) pluginDependencies.push(await game.dependency('js/plugins/'+plugin.name+'.js'));
-  }
-  return { Tilemap: engineTilemap(engine.bytes.toString('utf8'), mz), engineHash: engine.dependency.hash,
-    compilerDependencies, pluginDependencies };
-}
-async function resolveTiled(game, map) {
-  const dependencies = [];
-  for (const tileset of map.tilesets || []) if (tileset.source) {
-    const { value, dependency } = game.readJson('maps/'+path.posix.basename(tileset.source.replaceAll('\\', '/')));
-    dependencies.push(dependency);
-    Object.assign(tileset, value);
-  }
-  return { map, dependencies };
-}
-function isPortableNegativeReason(reason) {
-  return reason === 'no visual tile demand' ||
-    reason === 'no compact tile demand' ||
-    reason === 'packed allocations and geometry are not smaller' ||
-    reason === 'tile rectangle cannot be packed exactly';
-}
-
-function mapRefusalReasonKey(reason) {
-  if (reason === 'no visual tile demand') return 'no-visual-tile-demand';
-  if (reason === 'packed allocations and geometry are not smaller') return 'not-smaller';
-  if (typeof reason !== 'string' || !reason) return 'declined';
-  if (reason.startsWith('missing tile source ')) return 'missing-tile-source';
-  if (/^[a-z0-9 -]{1,48}$/i.test(reason)) return reason.toLowerCase().replace(/\s+/g, '-');
-  return 'unsupported-or-declined';
-}
-
-async function prepareMapsPhase({ gameRoot, cacheRoot, native, width = 816, height = 624,
-  virtualFiles = {},
-  shouldCancel = () => false, onProgress = () => {}, logger = console, verifyRegions = false, verifyHashes = false,
-  preparationContext = 'live', portableIndex = null, portableAssetRoot = null, session }) {
+async function prepareMapsPhase(options) {
+  const { width, height, tileProcessor } = mapSettings(options);
+  const { native, virtualFiles = {},
+    shouldCancel = () => false, onProgress = () => {}, logger = console, verifyRegions = false, verifyHashes = false,
+    preparationContext = 'live', portableIndex = null, portableAssetRoot = null, session } = options;
   if (!session) throw new Error('map preparation phase requires a preparation session');
-  cacheRoot = session.root;
+  const cacheRoot = session.root;
   if (!['live', 'offline'].includes(preparationContext)) throw new Error('invalid preparation context');
   const offline = preparationContext === 'offline';
   const indexedMaps = new Map(), indexedNegativeMaps = new Map();
@@ -197,7 +35,7 @@ async function prepareMapsPhase({ gameRoot, cacheRoot, native, width = 816, heig
   const started = performance.now(), root = path.join(cacheRoot, 'maps');
   const result = { enabled: true, selected: 0, refused: 0, generated: 0, hits: 0, negativeHits: 0,
     installed: 0, compilationHits: 0, indexedCopies: 0, indexedReplays: 0, indexedNegative: 0, nativePacks: 0, earlyRefusals: 0, processingMs: 0,
-    verifiedRegions: 0, identityRefreshes: 0, snapshotBytes: 0, additionalSnapshotBytes: 0, pageBytes: 0, durationMs: 0, cancelled: false, maps: [], index: {}, negativeDecisions: [], ordinaryFailures: [], refusalReasons: {} };
+    verifiedRegions: 0, identityRefreshes: 0, snapshotBytes: 0, additionalSnapshotBytes: 0, pageBytes: 0, durationMs: 0, cancelled: false, maps: [], index: {}, negativeDecisions: [], retryMaps: [], refusalReasons: {} };
   const timings = result.timings = {};
   function recordTiming(name, started) {
     const time = timings[name] ||= { calls: 0, durationMs: 0 };
@@ -222,7 +60,7 @@ async function prepareMapsPhase({ gameRoot, cacheRoot, native, width = 816, heig
   const files = session.files;
   const digest = file => files.hash(file, 'map-input');
   const entries = [], keys = [], snapshots = new Map(), snapshotHashes = new Map(), sourceDependencies = new Map();
-  const previousSnapshotReceipts = session.data.indices.maps?.encryptedSnapshots || {};
+  const previousSnapshotReceipts = Object.fromEntries(session.store.snapshots.filter(row => row.receipt).map(row => [row.receipt, row.hash]));
   const encryptedSnapshots = {};
   result.snapshotReceiptHits = result.snapshotDecryptions = 0;
   async function captureSnapshot(input) {
@@ -287,7 +125,7 @@ async function prepareMapsPhase({ gameRoot, cacheRoot, native, width = 816, heig
   }
   function report(phase, source, completed, total) {
     onProgress({ phase: 'map-'+phase, source, completed, total, remaining: total-completed,
-      generated: result.generated, hits: result.hits, fallback: result.refused, sourceBytes: result.snapshotBytes,
+      generated: result.generated, hits: result.hits, fallback: result.refused + result.retryMaps.length, sourceBytes: result.snapshotBytes,
       elapsedMs: performance.now()-started });
   }
   try {
@@ -296,12 +134,11 @@ async function prepareMapsPhase({ gameRoot, cacheRoot, native, width = 816, heig
         (!offline && typeof native.assets.installTileSets !== 'function'))
       throw new Error('tile preparation unavailable in this addon');
 
-    const data = [...new Set(session.inventory.map(file => native.runtime?.gameFiles?.canonical?.(file) || file)
-      .filter(file => /^data\/Map\d+\.json$/i.test(file)).map(file => file.slice(5)))].sort();
+    const data = session.mapNames;
     result.total = data.length;
     if (!data.length) {
       if (!offline) { native.assets.installTileSets([]); native.assets.preparedMapIndex = {}; }
-      session.setIndex('maps', null);
+      session.store.finishMaps([], [], {});
       result.entries = [];
       result.validation = files.stats;
       return result;
@@ -310,14 +147,23 @@ async function prepareMapsPhase({ gameRoot, cacheRoot, native, width = 816, heig
     const game = gameInputs(native, files, virtualFiles, verifyHashes), mz = game.exists('js/rmmz_core.js');
     const systemInput = game.read('data/System.json'), sheetsInput = game.read('data/Tilesets.json');
     const system = JSON.parse(systemInput.bytes), sheets = JSON.parse(sheetsInput.bytes);
-    const encryptionKey = system.hasEncryptedImages && typeof system.encryptionKey === 'string' &&
+    const encryptionKey = system.hasEncryptedImages === true && typeof system.encryptionKey === 'string' &&
       /^[a-f0-9]{32}$/i.test(system.encryptionKey) ? Buffer.from(system.encryptionKey, 'hex') : null;
-    const encryptionSettingsHash = encryptionKey && identity([systemInput.dependency.hash, encryptionKey.toString('hex')]);
+    const encryptionSettingsHash = encryptionKey && hash(encryptionKey);
+    const tileSize = mz ? system.tileSize || 48 : 48;
     const contract = await engineContract(game, mz);
-    const compilerDependencies = [...contract.compilerDependencies, systemInput.dependency, sheetsInput.dependency];
-    const compilerHashes = compilerDependencies.map(input => input.hash);
-    const sharedDependencies = [...compilerDependencies, ...contract.pluginDependencies];
-    session.mapDependencies = [...sharedDependencies];
+    const compilerHashes = [...contract.compilerDependencies.map(input => input.hash),
+      identity({ tileSize, encryptionSettingsHash })];
+    const sheetHashes = new Map();
+    function sheetHash(id) {
+      if (!sheetHashes.has(id)) {
+        const sheet = sheets[id];
+        sheetHashes.set(id, identity(sheet ? [sheet.tilesetNames, sheet.flags] : null));
+      }
+      return sheetHashes.get(id);
+    }
+    const sharedDependencies = [...contract.compilerDependencies, systemInput.dependency, sheetsInput.dependency,
+      ...contract.pluginDependencies];
     const checkedDependencies = new Map();
     async function validateDependencies(dependencies) {
       return measure('dependencyValidation', async () => {
@@ -348,61 +194,17 @@ async function prepareMapsPhase({ gameRoot, cacheRoot, native, width = 816, heig
     await fsp.mkdir(path.join(root, 'sources'), { recursive: true });
     report('validate', '', 0, data.length);
     result.validation = files.stats;
-    let imported = null;
-    if (portableIndex?.compiler === COMPILER_VERSION &&
-        portableIndex.compilations && typeof portableIndex.compilations === 'object' &&
-        portableIndex.mapInputs && typeof portableIndex.mapInputs === 'object') {
-      const rebound = {};
-      const reboundDependencies = new Map();
-      for (const [name, entry] of Object.entries(portableIndex.mapInputs)) {
-        if (!/^Map\d+\.json$/i.test(name) || !Array.isArray(entry?.dependencies)) continue;
-        const dependencies = [];
-        for (const dependency of entry.dependencies) {
-          if (typeof dependency.logical !== 'string' || dependency.logical.includes('..') ||
-              dependency.logical.startsWith('/') || !HASH.test(dependency.hash)) break;
-          const cacheKey = dependency.logical + '\0' + dependency.hash;
-          let resolved = reboundDependencies.get(cacheKey);
-          if (resolved === undefined) {
-            if (game.resolve(dependency.logical) !== dependency.logical) {
-              reboundDependencies.set(cacheKey, null);
-              break;
-            }
-            const file = native.assets.sourcePath(dependency.logical);
-            if (!file || await digest(file).catch(() => null) !== dependency.hash) {
-              reboundDependencies.set(cacheKey, null);
-              break;
-            }
-            resolved = { logical: dependency.logical, file,
-              sourceIdentity: native.assets.sourceIdentity(dependency.logical), hash: dependency.hash };
-            reboundDependencies.set(cacheKey, resolved);
-          } else if (resolved === null) {
-            break;
-          }
-          dependencies.push({ ...resolved });
-        }
-        if (dependencies.length === entry.dependencies.length)
-          rebound[name] = { ...entry, dependencies };
-      }
-      imported = { compiler: COMPILER_VERSION, compilations: portableIndex.compilations,
-        compilationsHash: identity(portableIndex.compilations), mapInputs: rebound,
-        mapInputsHash: identity(rebound) };
-    }
-    if (session.data.indices.maps?.compiler !== COMPILER_VERSION) session.setIndex('maps', null);
-    const previousIndex = session.data.indices.maps || imported;
-    const recompileMapInputs = new Set(previousIndex?.recompileMapInputs || []);
-    const previousCompilationsValid = !!previousIndex?.compilations &&
-      previousIndex.compilationsHash === identity(previousIndex.compilations);
-    const previousInputsValid = !!previousIndex?.mapInputs &&
-      previousIndex.mapInputsHash === identity(previousIndex.mapInputs);
-    const previousCompilations = previousCompilationsValid ? previousIndex.compilations : {};
-    const previousInputs = previousInputsValid ? previousIndex.mapInputs : {};
+    const imported = portableIndex?.compiler === COMPILER_VERSION && portableIndex.mapInputs &&
+      portableIndex.compilations ? portableIndex : null;
+    const compilation = key => session.store.compilation(key, COMPILER_VERSION) || imported?.compilations[key];
     const compilations = {}, mapInputs = {};
     const validatedDependencies = new Map();
-    async function unchangedDependencies(cached) {
+    async function unchangedDependencies(cached, companion) {
       if (!Array.isArray(cached.dependencies) || !cached.dependencies.length) return null;
-      const dependencies = [];
-      for (const input of cached.dependencies) {
-        if (typeof input.logical !== 'string' || !HASH.test(input.hash)) return null;
+      const dependencies = companion ? [companion] : [];
+      for (const input of cached.dependencies.slice(dependencies.length)) {
+        if (typeof input.logical !== 'string' || input.logical.includes('..') ||
+            input.logical.startsWith('/') || !HASH.test(input.hash)) return null;
         const cacheKey = input.logical + '\0' + input.hash + '\0' + (input.file || '');
         let validated = !verifyHashes ? validatedDependencies.get(cacheKey) : undefined;
         if (validated === undefined) {
@@ -412,7 +214,7 @@ async function prepareMapsPhase({ gameRoot, cacheRoot, native, width = 816, heig
           }
           const captured = inspectSource(input.logical);
           const { file, identity: sourceIdentity } = captured || {};
-          const valid = file && file === input.file && await digest(file) === input.hash;
+          const valid = file && await digest(file) === input.hash;
           const checked = valid && inspectSource(input.logical);
           if (!checked || checked.identity !== sourceIdentity || checked.file !== file) {
             if (!verifyHashes) validatedDependencies.set(cacheKey, null);
@@ -440,404 +242,376 @@ async function prepareMapsPhase({ gameRoot, cacheRoot, native, width = 816, heig
           })).sort((a, b) => a.rank - b.rank || a.originalIndex - b.originalIndex).map(item => item.filename);
         })()
       : data;
-    const installationDependencies = new Map();
-    async function prepareMap(filename, index, repair = false) {
-      if (shouldCancel()) { result.cancelled = true; return; }
-      const mapId = Number(filename.match(/\d+/)[0]);
-      report('compile', filename, index, orderedData.length);
-      let declined = false;
-      let stage, dependencies, row = { mapId, filename, selected: false };
-      try {
-        const tiledFile = 'maps/Map'+mapId+'.json';
-        const tiled = game.exists(tiledFile), cachedInputs = repair ? mapInputs[filename] : previousInputs[filename];
-        let demand, compile, visualContract, cachedEntryKey, cachedEntrySources;
-        const compilationKey = inputs => identity({ compiler: COMPILER_VERSION, processor: native.assets.tilePreparationVersion,
-          compilation: true, dependencies: [...compilerHashes, ...inputs.map(input => input.hash)], width, height });
-        if (!recompileMapInputs.has(filename) && cachedInputs && cachedInputs.tiled === tiled) {
-          dependencies = await unchangedDependencies(cachedInputs).catch(() => null);
-          if (dependencies) {
-            const key = compilationKey(dependencies);
-            const cached = repair ? compilations[key] : previousCompilations[key];
-            if (cached && HASH.test(cachedInputs.contractHash)) {
-              demand = { ...cached, contractHash: cachedInputs.contractHash };
-              if (HASH.test(cachedInputs.entryKey || '') && Array.isArray(cachedInputs.entrySources)) {
-                cachedEntryKey = cachedInputs.entryKey;
-                cachedEntrySources = cachedInputs.entrySources;
-              }
-            }
-          }
-        }
-        if (!demand) {
-          if (tiled) {
-            dependencies = [await game.dependency('data/'+filename)];
-            const tiledInput = game.read(tiledFile);
-            dependencies.push(tiledInput.dependency);
-            const resolved = await resolveTiled(game, JSON.parse(tiledInput.bytes));
-            dependencies.push(...resolved.dependencies);
-            compile = () => compileTiledMap(resolved.map);
-            visualContract = () => resolved.map;
-          } else {
-            const input = game.read('data/'+filename);
-            dependencies = [input.dependency];
-            const map = JSON.parse(input.bytes);
-            compile = () => compileRpgMap({ map, tileset: sheets[map.tilesetId], Tilemap: contract.Tilemap,
-              mz, tileWidth: mz ? system.tileSize || 48 : 48 });
-            visualContract = () => mapContract(map, sheets[map.tilesetId],
-              mz ? system.tileSize || 48 : 48, mz ? system.tileSize || 48 : 48);
-          }
-        }
-        const refusalKey = compilationKey(dependencies);
-        const refusalDirectory = path.join(root,'entries',refusalKey);
-        const refusal = await measure('descriptorValidation', () => validateEntry(refusalDirectory, refusalKey, files, measureSync));
-        if (refusal && !recompileMapInputs.has(filename)) {
-          await validateDependencies(verifyHashes ? [...sharedDependencies, ...dependencies] : dependencies);
-          session.mapDependencies.push(...dependencies);
-          declined = true; keys.push(refusalKey); ++result.hits; ++result.negativeHits; throw new Error(refusal.reason);
-        }
+    const mapSources = new Map(), declinedInputs = new Map();
+    function compilationKey(dependencies, tiled, tilesetId, legacy = false) {
+      // The companion document remains a tracked input but supplies no Tiled geometry.
+      const inputs = tiled && !legacy ? dependencies.slice(1) : dependencies;
+      const sheet = legacy ? sheetsInput.dependency.hash : tiled ? null : sheetHash(tilesetId);
+      return identity({ compiler: COMPILER_VERSION, processor: tileProcessor, compilation: true,
+        dependencies: [...compilerHashes, sheet, ...inputs.map(input => input.hash)], width, height });
+    }
+
+    function recordDemand(filename, tiled, dependencies, key, demand, previous) {
+      mapSources.set(filename, dependencies);
+      compilations[key] = demand;
+      mapInputs[filename] = { tiled, dependencies, contractHash: demand.contractHash, compilationKey: key };
+      return { demand, dependencies, cachedEntryKey: previous?.entryKey, cachedEntrySources: previous?.entrySources };
+    }
+
+    async function reuseDemand(filename, tiled, companion, repair) {
+      const input = repair ? mapInputs[filename] :
+        session.store.mapInput(filename, COMPILER_VERSION) || imported?.mapInputs[filename];
+      if (input?.tiled !== tiled || !HASH.test(input.compilationKey)) return;
+      const dependencies = await unchangedDependencies(input, companion).catch(() => null);
+      if (!dependencies) return;
+      const key = input.compilationKey;
+      const cached = repair ? compilations[key] : compilation(key);
+      if (!cached || key !== compilationKey(dependencies, tiled, cached.tilesetId, !Object.hasOwn(cached, 'tilesetId'))) return;
+      if (input.contractHash !== null) {
+        if (!cached.sources || !HASH.test(input.contractHash) || cached.contractHash !== input.contractHash) return;
+        ++result.compilationHits;
+        return recordDemand(filename, tiled, dependencies, key, cached, input);
+      }
+
+      const directory = session.directory('maps/entries', key);
+      const previous = await measure('descriptorValidation', () => validateEntry(directory, key, files, measureSync));
+      if (!previous?.reasonCode) return;
+      await validateDependencies(verifyHashes ? [...sharedDependencies, ...dependencies] : dependencies);
+      keys.push(key);
+      mapSources.set(filename, dependencies);
+      declinedInputs.set(filename, { input: { ...input, dependencies }, tilesetId: cached.tilesetId });
+      ++result.hits;
+      ++result.negativeHits;
+      return previous;
+    }
+
+    async function resolveDemand(filename, mapId, repair) {
+      const logical = 'data/' + filename;
+      const tiledFile = 'maps/Map'+mapId+'.json';
+      const tiled = game.exists(tiledFile);
+      const companion = tiled && await game.dependency(logical);
+      const previous = await reuseDemand(filename, tiled, companion, repair);
+      if (previous) return previous;
+
+      let refusal, compile, visualContract, demand, tilesetId = null;
+      const input = game.read(tiled ? tiledFile : logical);
+      const dependencies = tiled ? [companion, input.dependency] : [input.dependency];
+      let map;
+      try { map = JSON.parse(input.bytes); }
+      catch (error) {
+        // A short read or a decoder returning malformed bytes can be transient.
+        if (!(error instanceof SyntaxError) || hash(input.bytes) !== input.dependency.hash ||
+            !input.bytes.equals(await fsp.readFile(input.dependency.file))) throw error;
+        refusal = { reasonCode: 'invalid-map-json', reason: error.message };
+      }
+      if (!refusal && tiled) {
+        const resolved = await resolveTiled(game, map);
+        dependencies.push(...resolved.dependencies);
+        compile = () => compileTiledMap(resolved.map);
+        visualContract = () => resolved.map;
+      } else if (!refusal) {
+        tilesetId = map?.tilesetId ?? null;
+        compile = () => compileRpgMap({ map, tileset: sheets[map?.tilesetId], Tilemap: contract.Tilemap,
+          mz, tileWidth: tileSize });
+        visualContract = () => mapContract(map, sheets[map?.tilesetId], tileSize, tileSize);
+      }
+      const key = compilationKey(dependencies, tiled, tilesetId);
+      if (!refusal) {
         try {
-          const cached = recompileMapInputs.has(filename) ? null : previousCompilations[refusalKey];
-          if (demand) ++result.compilationHits;
-          else if (cached) {
-            const { renderer, ...prepared } = cached;
-            delete prepared.contract;
-            demand = { renderer, contract: visualContract(), ...prepared };
+          const cached = compilation(key);
+          if (cached?.sources) {
+            demand = { ...cached, contract: visualContract() };
             ++result.compilationHits;
           } else demand = measureSync('compilation', compile);
-          recompileMapInputs.delete(filename);
-          if (!demand.sources.length) throw new Error('no compact tile demand');
+          if (!demand.sources.length) refusal = { reasonCode: 'no-compact-tile-demand', reason: 'no compact tile demand' };
         } catch (error) {
-          recompileMapInputs.delete(filename);
-          declined = true;
-          keys.push(refusalKey);
-          stage = await fsp.mkdtemp(path.join(root,'entries','.stage-'));
-          files.writeManifest(stage, { filename, compiler: COMPILER_VERSION, key: refusalKey,
-            descriptor: null, descriptorHash: identity(null), outputs: [], reason: error.message });
+          if (!(error instanceof MapRefusal)) throw error;
+          refusal = { reasonCode: error.reasonCode, reason: error.message };
+        }
+      }
+      if (refusal) {
+        keys.push(key);
+        await validateDependencies(verifyHashes ? [...sharedDependencies, ...dependencies] : dependencies);
+        if (shouldCancel()) { result.cancelled = true; return; }
+        mapSources.set(filename, dependencies);
+        declinedInputs.set(filename, { tilesetId, input: { tiled, dependencies, contractHash: null, compilationKey: key, entryKey: key } });
+        session.saveArtifact(session.directory('maps/entries', key), { filename, compiler: COMPILER_VERSION, key,
+          dependencies: [...sharedDependencies, ...dependencies].map(input => ({ source: input.logical, hash: input.hash })),
+          descriptor: null, descriptorHash: identity(null), outputs: [], outcome: 'ordinary-choice', ...refusal });
+        ++result.generated;
+        return refusal;
+      }
+      if (demand.contract) {
+        demand.contractHash = identity(demand.contract);
+        delete demand.contract;
+      }
+      if (demand.geometryDensity) {
+        demand.geometryBytes = geometryEstimate(demand, width, height);
+        delete demand.geometryDensity;
+        delete demand.geometryWidth;
+        delete demand.geometryHeight;
+        delete demand.loopHorizontal;
+        delete demand.loopVertical;
+      }
+      demand.tilesetId = tilesetId;
+      return recordDemand(filename, tiled, dependencies, key, demand);
+    }
+
+    async function prepareTiles(filename, index, repair, resolved) {
+      const { demand, dependencies, cachedEntryKey, cachedEntrySources } = resolved;
+      let inputs = [];
+      for (const input of demand.sources) {
+        let dependency = sourceDependencies.get(input.source);
+        if (!dependency || verifyHashes) {
+          let resolvedSource = input.source;
+          let file = native.assets.sourcePath(resolvedSource);
+          let encrypted = false;
+          if (!file && encryptionKey && /\.png$/i.test(input.source)) {
+            const candidate = input.source.replace(/\.png$/i, mz ? '.png_' : '.rpgmvp');
+            const candidateFile = native.assets.sourcePath(candidate);
+            if (candidateFile) { resolvedSource = candidate; file = candidateFile; encrypted = true; }
+          }
+          if (!file) { inputs.push({ ...input, file: null, sourceHash: null }); continue; }
+          const sourceIdentity = native.assets.sourceIdentity(resolvedSource);
+          if (!dependency || dependency.sourceIdentity !== sourceIdentity || dependency.file !== file) {
+            dependency = { logical: resolvedSource, file, sourceIdentity, hash: await digest(file), encrypted };
+            sourceDependencies.set(input.source, dependency);
+            if (resolvedSource !== input.source) sourceDependencies.set(resolvedSource, dependency);
+          }
+          if (native.assets.sourceIdentity(resolvedSource) !== sourceIdentity) throw new Error('tile source changed while hashing');
+        }
+        const { logical: resolvedSource, file, sourceIdentity, hash: sourceHash, encrypted } = dependency;
+        inputs.push({ ...input, resolvedSource, file, sourceHash, sourceIdentity,
+          ...(encrypted ? { encrypted: true, encryptionKey, encryptionSettingsHash } : {}) });
+      }
+      const merged = new Map();
+      for (const input of inputs) {
+        const prior = input.sourceIdentity && merged.get(input.sourceIdentity);
+        if (prior) {
+          const rectangles = new Map([...prior.rectangles,...input.rectangles].map(rect=>[rect.join(','),rect]));
+          prior.rectangles = [...rectangles.values()];
+        } else merged.set(input.sourceIdentity || input.source,input);
+      }
+      inputs = [...merged.values()];
+      const entrySources = inputs.map(({ source, sourceHash }) => ({ source, hash: sourceHash }));
+      const sameSources = Array.isArray(cachedEntrySources) && cachedEntrySources.length === entrySources.length &&
+        entrySources.every((input, index) => HASH.test(input.hash || '') &&
+          cachedEntrySources[index]?.source === input.source && cachedEntrySources[index]?.hash === input.hash);
+      let key;
+      if (HASH.test(cachedEntryKey) && sameSources) {
+        key = cachedEntryKey;
+      } else {
+        key = identity({ compiler: COMPILER_VERSION, processor: tileProcessor,
+          demand, engine: contract.engineHash, width, height,
+          sources: inputs.map(({ source, sourceHash, encryptionSettingsHash }) => ({ source, sourceHash, encryptionSettingsHash })) });
+      }
+      mapInputs[filename] = { ...mapInputs[filename], entryKey: key, entrySources };
+      keys.push(key);
+      let directory = session.directory('maps/entries', key);
+      let manifest = await measure('descriptorValidation', () => validateEntry(directory, key, files, measureSync));
+      let outcome = manifest ? 'reused-local' : 'generated';
+      if (manifest) { ++result.hits; if (!manifest.descriptor) ++result.negativeHits; }
+      else {
+        report('pack', filename, index, data.length);
+        const built = await session.produce('maps/entries', key, async stage => {
+          const packed = await packTiles({ filename, key, inputs, demand, stage, files, native, width, height, tileProcessor,
+            dependencies: [...sharedDependencies, ...dependencies], portableAssetRoot, result,
+            indexed: !repair && indexedMaps.get(key), negative: !repair && indexedNegativeMaps.get(key) });
+          if (!await validateEntry(stage, key, files, measureSync, packed)) throw new Error('tile output validation failed');
           await validateDependencies(verifyHashes ? [...sharedDependencies, ...dependencies] : dependencies);
-          if (shouldCancel()) { result.cancelled=true; return; }
-          await fsp.rm(refusalDirectory,{recursive:true,force:true});
-          await fsp.rename(stage,refusalDirectory); files.publishManifest(stage, refusalDirectory); stage=null; ++result.generated;
-          session.mapDependencies.push(...dependencies);
-          throw error;
-        }
-        if (demand.contract) {
-          demand.contractHash = identity(demand.contract);
-          delete demand.contract;
-        }
-        if (demand.geometryDensity) {
-          demand.geometryBytes = geometryEstimate(demand, width, height);
-          delete demand.geometryDensity;
-          delete demand.geometryWidth;
-          delete demand.geometryHeight;
-          delete demand.loopHorizontal;
-          delete demand.loopVertical;
-        }
-        compilations[refusalKey] = { ...demand };
-        mapInputs[filename] = { tiled, dependencies, contractHash: demand.contractHash, compilationKey: refusalKey };
+          return packed;
+        });
+        if (!built) { result.cancelled = true; return; }
+        ({ directory, manifest } = built);
+        outcome = manifest.outcome;
+        ++result.generated;
+      }
+      const allInputs = [...dependencies, ...inputs.map(input => sourceDependencies.get(input.source)).filter(Boolean)];
+      await validateDependencies(allInputs);
+      mapSources.set(filename, allInputs);
+      return { key, inputs, directory, manifest, outcome };
+    }
+
+    async function registerMap(row, demand, prepared) {
+      const { mapId, filename } = row;
+      const { key, inputs, directory, manifest, outcome } = prepared;
+      for (const input of inputs) input.snapshot = await measure('snapshotCapture', () => captureSnapshot(input));
+      if (verifyRegions) result.verifiedRegions += await native.assets.processTiles(inputs, directory, manifest.descriptor);
+      const pageHashes = new Map(manifest.outputs.map(output => [output.path, output.hash]));
+      const descriptor = { ...manifest.descriptor,
+        pages: manifest.descriptor.pages.map(page => ({ ...page, hash: pageHashes.get(page.path) })),
+        sources: manifest.descriptor.sources.map((source, i) => ({ ...source,
+          source: inputs[i].resolvedSource || inputs[i].source, snapshot: inputs[i].snapshot,
+          sourceHash: inputs[i].snapshotHash || inputs[i].sourceHash, backingHash: inputs[i].sourceHash,
+          sourceIdentity: inputs[i].sourceIdentity }))
+      };
+      for (const page of descriptor.pages) result.pageBytes += await files.size(path.join(directory, page.path));
+      if (!preparedEntries.has(key)) {
+        const entry = { identity: key, directory, descriptor, outputs: manifest.outputs };
+        preparedEntries.set(key, entry);
+        retained.delete(key);
+        entries.push(entry);
+      }
+      result.index[mapId] = { identity: key, renderer: demand.renderer, contractHash: demand.contractHash,
+        sources: inputs.map(input => input.source),
+        resolvedSources: Object.fromEntries(inputs.map(input => [input.source, input.resolvedSource || input.source])),
+        tileWidth: demand.tileWidth, tileHeight: demand.tileHeight };
+      row.selected = true; ++result.selected;
+      session.outcome('map:' + filename, outcome);
+    }
+
+    function decline(row, { reason, reasonCode, key }) {
+      row.reason = reason;
+      row.reasonCode = reasonCode;
+      ++result.refused;
+      result.refusalReasons[reasonCode] = (result.refusalReasons[reasonCode] || 0) + 1;
+      session.outcome('map:' + row.filename, 'ordinary-choice', reasonCode);
+      if (portableRefusals.has(reasonCode))
+        result.negativeDecisions.push({ mapId: row.mapId, identity: key, outcome: 'ordinary-choice', reasonCode, reason });
+    }
+
+    function retryMap(row, reason) {
+      row.selected = false;
+      row.reason = reason;
+      result.retryMaps.push(row.filename);
+      mapSources.delete(row.filename);
+      session.outcome('map:' + row.filename, 'ordinary-failure', reason);
+      logger.warn('[pmjs] map preparation will retry ' + row.filename + ': ' + reason);
+    }
+
+    async function prepareMap(filename, index, repair = false) {
+      if (shouldCancel()) { result.cancelled = true; return; }
+      const row = { mapId: Number(filename.match(/\d+/)[0]), filename, selected: false };
+      report('compile', filename, index, orderedData.length);
+      try {
+        const resolved = await resolveDemand(filename, row.mapId, repair);
+        if (result.cancelled) return;
+        if (resolved.reasonCode) return decline(row, resolved);
+        const { demand } = resolved;
         row.renderer = demand.renderer;
         row.features = demand.features;
-        let inputs = [];
-        for (const input of demand.sources) {
-          let dependency = sourceDependencies.get(input.source);
-          if (!dependency || verifyHashes) {
-            let resolvedSource = input.source;
-            let file = native.assets.sourcePath(resolvedSource);
-            let encrypted = false;
-            if (!file && encryptionKey && /\.png$/i.test(input.source)) {
-              const candidate = input.source.replace(/\.png$/i, mz ? '.png_' : '.rpgmvp');
-              const candidateFile = native.assets.sourcePath(candidate);
-              if (candidateFile) { resolvedSource = candidate; file = candidateFile; encrypted = true; }
-            }
-            if (!file) { inputs.push({ ...input, file: null, sourceHash: null }); continue; }
-            const sourceIdentity = native.assets.sourceIdentity(resolvedSource);
-            if (!dependency || dependency.sourceIdentity !== sourceIdentity || dependency.file !== file) {
-              dependency = { logical: resolvedSource, file, sourceIdentity, hash: await digest(file), encrypted };
-              sourceDependencies.set(input.source, dependency);
-              if (resolvedSource !== input.source) sourceDependencies.set(resolvedSource, dependency);
-            }
-            if (native.assets.sourceIdentity(resolvedSource) !== sourceIdentity) throw new Error('tile source changed while hashing');
-          }
-          const { logical: resolvedSource, file, sourceIdentity, hash: sourceHash, encrypted } = dependency;
-          inputs.push({ ...input, resolvedSource, file, sourceHash, sourceIdentity,
-            ...(encrypted ? { encrypted: true, encryptionKey, encryptionSettingsHash } : {}) });
-        }
-        const merged = new Map();
-        for (const input of inputs) {
-          const prior = input.sourceIdentity && merged.get(input.sourceIdentity);
-          if (prior) {
-            const rectangles = new Map([...prior.rectangles,...input.rectangles].map(rect=>[rect.join(','),rect]));
-            prior.rectangles = [...rectangles.values()];
-          } else merged.set(input.sourceIdentity || input.source,input);
-        }
-        inputs = [...merged.values()];
-        const entrySources = inputs.map(({ source, sourceHash }) => ({ source, hash: sourceHash }));
-        const sameSources = Array.isArray(cachedEntrySources) && cachedEntrySources.length === entrySources.length &&
-          entrySources.every((input, index) => HASH.test(input.hash || '') &&
-            cachedEntrySources[index]?.source === input.source && cachedEntrySources[index]?.hash === input.hash);
-        let key;
-        if (cachedEntryKey && sameSources) {
-          key = cachedEntryKey;
-        } else {
-          key = identity({ compiler: COMPILER_VERSION, processor: native.assets.tilePreparationVersion,
-            demand, dependencies: dependencies.map(dependency => dependency.hash), engine: contract.engineHash, width, height,
-            sources: inputs.map(({ source, sourceHash }) => ({ source, sourceHash })) });
-        }
-        mapInputs[filename] = { ...mapInputs[filename], entryKey: key, entrySources };
-        keys.push(key);
-        let directory = session.directory('maps/entries', key);
-        let manifest = await measure('descriptorValidation', () => validateEntry(directory, key, files, measureSync));
-        let outcome = manifest ? 'reused-local' : 'generated';
-        if (manifest) { ++result.hits; if (!manifest.descriptor) ++result.negativeHits; }
-        else {
-          report('pack', filename, index, data.length);
-          if (fs.existsSync(directory)) directory = session.newDirectory('maps/entries', key);
-          stage = await fsp.mkdtemp(path.join(root, 'entries', '.stage-'));
-          let descriptor, reason;
-          const geometryBytes = geometryEstimate(demand, width, height);
-          const missing = inputs.filter(input => !input.file);
-          if (missing.length) reason = 'missing tile source '+missing.map(input => input.source).join(', ');
-          else if (inputs.every(input => !input.rectangles.length)) reason = 'no visual tile demand';
-          if (!reason && geometryBytes >= await ordinaryUpperBound(inputs, demand.renderer, files)) {
-            reason = 'packed allocations and geometry are not smaller';
-            ++result.earlyRefusals;
-          }
-          if (!reason && !session.repairSources.has(key)) {
-            const negative = indexedNegativeMaps.get(key);
-            if (negative && negative.outcome === 'ordinary-choice' && isPortableNegativeReason(negative.reason)) {
-              reason = negative.reason;
-              ++result.indexedNegative;
-            }
-          }
-          const indexed = Array.isArray(portableIndex?.entries) ? indexedMaps.get(key) : null;
-          if (!reason && !session.repairSources.has(key) && portableAssetRoot && indexed &&
-              validTileDescriptor(indexed.descriptor) &&
-              indexed.descriptor.sources.length === inputs.length &&
-              indexed.outputs?.length === indexed.descriptor.pages.length) {
-            try {
-              for (let i = 0; i < indexed.outputs.length; ++i) {
-                const page = indexed.outputs[i], expected = indexed.descriptor.pages[i];
-                if (!/^assets\/maps\/[a-f0-9]{64}\/tiles-\d+\.png$/.test(page.path) ||
-                    path.basename(page.path) !== expected.path || !HASH.test(page.hash))
-                  throw new Error('invalid indexed map page');
-                const source = path.join(portableAssetRoot, page.path);
-                const checked = await files.copyVerified(source, path.join(stage, expected.path), page.hash, 'map-import');
-                const header = checked.header;
-                if (header.length < 24 || header.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a' ||
-                    header.readUInt32BE(16) !== expected.width || header.readUInt32BE(20) !== expected.height)
-                  throw new Error('indexed map page header differs');
-              }
-              descriptor = indexed.descriptor;
-              ++result.indexedCopies; outcome = 'reused-package';
-            } catch (_) {
-              for (const page of indexed.descriptor.pages)
-                await fsp.rm(path.join(stage, page.path), { force: true });
-            }
-          }
-          if (!reason && !descriptor && !session.repairSources.has(key) && indexed &&
-              validTileDescriptor(indexed.descriptor) &&
-              indexed.descriptor.sources.length === inputs.length &&
-              typeof native.assets.replayTiles === 'function') {
-            const processingStarted = performance.now();
-            try {
-              descriptor = await native.assets.replayTiles(inputs, stage, indexed.descriptor);
-              ++result.indexedReplays;
-            } catch (error) {
-              if (error.code !== 'PMJS_TILE_UNSUPPORTED') throw error;
-              for (const page of indexed.descriptor.pages)
-                await fsp.rm(path.join(stage, page.path), { force: true });
-            } finally { result.processingMs += performance.now() - processingStarted; }
-          }
-          if (!reason && !descriptor) {
-            const processingStarted = performance.now();
-            try { ++result.nativePacks; descriptor = await native.assets.processTiles(inputs, stage); }
-            catch (error) { if (error.code !== 'PMJS_TILE_UNSUPPORTED') throw error; reason = error.message; }
-            finally { result.processingMs += performance.now() - processingStarted; }
-          }
-          if (descriptor && (!validTileDescriptor(descriptor) || descriptor.sources.length !== inputs.length)) throw new Error('invalid tile descriptor');
-          const pageBytes = descriptor ? descriptor.pages.reduce((n, p) => n+p.width*p.height*4, 0) : 0;
-          // Both straight and premultiplied pages are prewarmed. Retained CPU
-          // geometry and four additional vertex attributes are included in admission.
-          const metadataBytes = descriptor ? descriptor.sources.reduce((sum,source)=>sum+192+source.regions.length*36,256)+descriptor.pages.length*128 : 0;
-          const ordinaryBytes = demand.renderer === 'mz' ? inputs.length*1024*1024*4 : descriptor?.ordinaryBytes || 0;
-          const compactBytes = pageBytes*2+geometryBytes+metadataBytes;
-          if (!reason && compactBytes >= ordinaryBytes) reason = 'packed allocations and geometry are not smaller';
-          if (reason) {
-            for (const page of descriptor?.pages || []) await fsp.rm(path.join(stage, page.path));
-            descriptor = null;
-          }
-          const outputs = [];
-          for (const page of descriptor ? descriptor.pages : []) outputs.push({ path: page.path, hash: await files.hash(path.join(stage, page.path), 'output') });
-          manifest = { filename, compiler: COMPILER_VERSION, processor: native.assets.tilePreparationVersion,
-            dependencies: [...sharedDependencies, ...dependencies, ...inputs].map(input => ({ source: input.logical || input.source, hash: input.hash || input.sourceHash })),
-            settings: { width, height }, outcome: descriptor ? outcome : 'ordinary-choice', key, descriptor, descriptorHash: identity(descriptor), outputs,
-            reason, estimates: { pageBytes, geometryBytes, metadataBytes, ordinaryBytes, compactBytes } };
-          // Publish the complete result only after its outputs validate.
-          files.writeManifest(stage, manifest);
-          if (!await validateEntry(stage, key,files)) throw new Error('tile output validation failed');
-          if (shouldCancel()) { result.cancelled = true; return; }
-          await validateDependencies(verifyHashes ? [...sharedDependencies, ...dependencies] : dependencies);
-          await fsp.rename(stage, directory); files.publishManifest(stage, directory); stage = null; ++result.generated;
-        }
-        await validateDependencies([...dependencies, ...inputs.map(input => sourceDependencies.get(input.source)).filter(Boolean)]);
-        Object.assign(row, manifest.estimates);
-        if (!manifest.descriptor) {
-          declined = true;
-          if (manifest.outcome === 'ordinary-choice' && isPortableNegativeReason(manifest.reason)) {
-            result.negativeDecisions.push({
-              mapId: Number(mapId),
-              identity: key,
-              outcome: 'ordinary-choice',
-              reason: manifest.reason
-            });
-          }
-          throw new Error(manifest.reason);
-        }
-        for (const input of inputs) input.snapshot = await measure('snapshotCapture', () => captureSnapshot(input));
-        if (verifyRegions) result.verifiedRegions += await native.assets.processTiles(inputs, directory, manifest.descriptor);
-        const pageHashes = new Map(manifest.outputs.map(output => [output.path, output.hash]));
-        const descriptor = { ...manifest.descriptor,
-          pages: manifest.descriptor.pages.map(page => ({ ...page, hash: pageHashes.get(page.path) })),
-          sources: manifest.descriptor.sources.map((source, i) => ({ ...source,
-            source: inputs[i].resolvedSource || inputs[i].source, snapshot: inputs[i].snapshot,
-            sourceHash: inputs[i].snapshotHash || inputs[i].sourceHash, backingHash: inputs[i].sourceHash,
-            sourceIdentity: inputs[i].sourceIdentity }))
-        };
-        installationDependencies.set(filename, [...dependencies,
-          ...inputs.map(input => sourceDependencies.get(input.source))]);
-        entries.push({ identity: key, directory, descriptor, outputs: manifest.outputs });
-        result.index[mapId] = { identity: key, renderer: demand.renderer, contractHash: demand.contractHash,
-          sources: inputs.map(input => input.source),
-          resolvedSources: Object.fromEntries(inputs.map(input => [input.source, input.resolvedSource || input.source])),
-          tileWidth: demand.tileWidth, tileHeight: demand.tileHeight };
-        row.selected = true; ++result.selected;
-        session.outcome('map:' + filename, outcome);
-        for (const page of descriptor.pages) result.pageBytes += await files.size(path.join(directory, page.path));
+        const prepared = await prepareTiles(filename, index, repair, resolved);
+        if (result.cancelled) return;
+        Object.assign(row, prepared.manifest.estimates);
+        if (!prepared.manifest.descriptor) return decline(row, prepared.manifest);
+        await registerMap(row, demand, prepared);
       } catch (error) {
-        row.reason = error.message; ++result.refused;
-        if (declined) {
-          const reasonKey = mapRefusalReasonKey(error.message);
-          result.refusalReasons[reasonKey] = (result.refusalReasons[reasonKey] || 0) + 1;
-          session.outcome('map:' + filename, 'ordinary-choice', reasonKey);
-        } else {
-          session.outcome('map:' + filename, 'ordinary-failure', error.message);
-          if (dependencies?.length) {
-            const failureDependencies = dependencies
-              .filter(dep => dep && typeof dep.logical === 'string' && typeof dep.file === 'string' &&
-                HASH.test(dep.hash || '') && typeof (files.receipts[dep.file]?.identity || dep.sourceIdentity) === 'string')
-              .map(dep => ({ source: dep.logical, file: dep.file,
-                identity: files.receipts[dep.file]?.identity || dep.sourceIdentity, hash: dep.hash }));
-            if (failureDependencies.length === dependencies.length)
-              result.ordinaryFailures.push({ source: filename, reason: error.message, dependencies: failureDependencies });
-          }
-          logger.warn('[pmjs] map preparation ordinary ' + filename + ': ' + error.message);
-        }
+        retryMap(row, error.message);
       } finally {
-        if (stage) await fsp.rm(stage, { recursive: true, force: true });
         result.maps.push(row);
+        if (!result.cancelled) report('validate', filename, Math.min(index + 1, data.length), data.length);
       }
-      report('validate', filename, Math.min(index + 1, data.length), data.length);
+    }
+    const preparedEntries = new Map(), retained = new Map(), retainedNames = new Set();
+    const reuse = session.reuse?.mapChanges && session.reuse;
+    const tileEntries = new Map(reuse ? reuse.maps.entries.map(entry => [entry.identity, entry]) : []);
+    const ownedInputs = new Map();
+    if (reuse) for (const dep of reuse.mapDependencies) for (const name of dep.owners || []) {
+      if (!ownedInputs.has(name)) ownedInputs.set(name, []);
+      ownedInputs.get(name).push(dep);
+    }
+    function retainMap(filename) {
+      if (!reuse || reuse.mapChanges.has(filename)) return false;
+      const mapId = Number(filename.match(/\d+/)[0]);
+      const index = reuse.maps.index[mapId];
+      const entry = tileEntries.get(index?.identity), deps = ownedInputs.get(filename);
+      // A different configuration may own the latest database index.
+      if (!entry || !deps?.length || !session.store.mapMatches(filename, entry.identity, COMPILER_VERSION) ||
+          !entry.descriptor.sources.every(source => deps.some(dep => dep.logical === source.source &&
+            dep.hash === (source.backingHash || source.sourceHash)))) return false;
+      if (!session.retainCatalogEntry(entry.directory, entry.identity)) return false;
+      for (const dep of deps) session.activeInputs.add(dep.file);
+      retainedNames.add(filename);
+      mapSources.set(filename, deps);
+      keys.push(entry.identity);
+      result.index[mapId] = index;
+      if (!preparedEntries.has(entry.identity)) retained.set(entry.identity, entry);
+      ++result.selected;
+      ++result.hits;
+      session.outcome('map:' + filename, 'reused-local');
+      result.maps.push({ mapId, filename, selected: true, renderer: index.renderer });
+      return true;
     }
     for (const [index, filename] of orderedData.entries()) {
+      if (!shouldCancel() && retainMap(filename)) continue;
       await prepareMap(filename, index);
       if (result.cancelled) break;
     }
     if (!result.cancelled) {
       await validateDependencies(sharedDependencies);
       report('validate', '', data.length, data.length);
-      await files.save();
       if (!offline) {
-        const activate = (batch, append = false) => {
-          for (const entry of batch) for (const source of entry.descriptor.sources)
-            source.sourceIdentity = sourceDependencies.get(source.source).sourceIdentity;
-          report('install', '', data.length, data.length);
-          const installed = measureSync('nativeInstallation', () =>
-            installationReport(native.assets.installTileSets(batch, true, true, append), 'tile sets'));
-          if (installed.timings) {
-            const { convertedEntries, conversionMs, validationMs } = installed.timings;
-            for (const [name, durationMs] of [['nativeConversion', conversionMs], ['nativeValidation', validationMs]]) {
-              const timing = timings[name] ||= { calls: 0, durationMs: 0 };
-              timing.calls += convertedEntries;
-              timing.durationMs += durationMs;
+        await installResources({
+          assets: native.assets, kind: 'maps', entries, retained: [...retained.values()], result, shouldCancel,
+          async beforeInstall(batch, retry) {
+            if (retry) await validateDependencies(sharedDependencies);
+            for (const entry of batch) for (const source of entry.descriptor.sources)
+              source.sourceIdentity = sourceDependencies.get(source.source).sourceIdentity;
+            report('install', '', data.length, data.length);
+          },
+          async onRejected(rejected, final) {
+            const reasons = new Map(rejected.map(item => [item.id, item.reason]));
+            const failures = result.maps.filter(row => reasons.has(result.index[row.mapId]?.identity));
+            if (!final) result.maps = result.maps.filter(row => !reasons.has(result.index[row.mapId]?.identity));
+            for (const key of reasons.keys()) {
+              const entry = preparedEntries.get(key) || retained.get(key);
+              session.discard(entry.directory);
+              preparedEntries.delete(key);
+              retained.delete(key);
+            }
+            for (const row of failures) {
+              const key = result.index[row.mapId].identity;
+              const reason = reasons.get(key);
+              for (const dep of mapSources.get(row.filename))
+                snapshots.delete(dep.hash);
+              retainedNames.delete(row.filename);
+              delete result.index[row.mapId];
+              --result.selected;
+              if (!final) {
+                logger.warn('[pmjs] map preparation repair ' + row.filename + ': ' + reason);
+                await prepareMap(row.filename, data.length, true);
+                if (result.cancelled) break;
+                continue;
+              }
+              retryMap(row, reason);
             }
           }
-          return installed;
-        };
-        const removeRejected = (batch, rejected) => {
-          const reasons = new Map(rejected.map(item => [item.id, item.reason]));
-          for (const entry of batch) if (reasons.has(entry.identity)) {
-            session.discard(entry.directory);
-            session.repairSources.add(entry.identity);
-            for (const source of entry.descriptor.sources) {
-              const dependency = sourceDependencies.get(source.source);
-              snapshots.delete(dependency.hash);
-            }
-          }
-          return result.maps.filter(row => reasons.has(result.index[row.mapId]?.identity)).map(row => {
-            const reason = reasons.get(result.index[row.mapId].identity);
-            delete result.index[row.mapId];
-            row.selected = false;
-            row.reason = reason;
-            --result.selected;
-            return { row, reason };
-          });
-        };
-        const initial = activate(entries);
-        const repairs = removeRejected(entries, initial.rejected);
-        const accepted = new Set(initial.accepted);
-        const installed = entries.filter(entry => accepted.has(entry.identity));
-        entries.length = 0;
-        if (repairs.length && !shouldCancel()) {
-          const repairRows = new Set(repairs.map(item => item.row));
-          result.maps = result.maps.filter(row => !repairRows.has(row));
-          for (const { row, reason } of repairs) {
-            logger.warn('[pmjs] map preparation repair ' + row.filename + ': ' + reason);
-            await prepareMap(row.filename, data.length, true);
-            if (result.cancelled) break;
-          }
-          if (!result.cancelled && entries.length) {
-            await validateDependencies(sharedDependencies);
-            const retry = activate(entries, true);
-            const retryAccepted = new Set(retry.accepted);
-            installed.push(...entries.filter(entry => retryAccepted.has(entry.identity)));
-            for (const { row, reason } of removeRejected(entries, retry.rejected)) {
-              ++result.refused;
-              session.outcome('map:' + row.filename, 'ordinary-failure', reason);
-              const dependencies = installationDependencies.get(row.filename).map(dep => ({
-                source: dep.logical, file: dep.file, hash: dep.hash,
-                identity: files.receipts[dep.file]?.hash === dep.hash ? files.receipts[dep.file].identity : undefined
-              }));
-              if (dependencies.every(dep => typeof dep.identity === 'string'))
-                result.ordinaryFailures.push({ source: row.filename, reason, dependencies, kind: 'installation' });
-              logger.warn('[pmjs] map preparation ordinary ' + row.filename + ': ' + reason);
-            }
-            result.activation = { accepted: [...initial.accepted, ...retry.accepted], rejected: retry.rejected };
-          } else result.activation = { accepted: initial.accepted, rejected: [] };
-        } else result.activation = initial;
-        entries.splice(0, entries.length, ...installed);
+        });
       } else {
         for (const entry of entries) for (const source of entry.descriptor.sources)
           source.sourceIdentity = sourceDependencies.get(source.source).sourceIdentity;
+        result.entries = entries;
       }
-      result.installed = entries.length;
+      result.retained = retainedNames.size;
+      result.installed = Object.keys(result.index).length;
       result.maps.sort((a, b) => a.mapId - b.mapId);
       if (shouldCancel()) { result.cancelled = true; throw new Error('map preparation cancelled'); }
       if (!offline) native.assets.preparedMapIndex = result.index;
-      result.entries = entries;
       report('cleanup', '', data.length, data.length);
+      for (const entry of result.entries) for (const source of entry.descriptor.sources) {
+        const hash = source.backingHash || source.sourceHash;
+        snapshots.set(hash, source.snapshot);
+        snapshotHashes.set(hash, source.sourceHash);
+        const receipt = hash + ':' + encryptionSettingsHash;
+        if (previousSnapshotReceipts[receipt] === source.sourceHash) encryptedSnapshots[receipt] = source.sourceHash;
+      }
       const retainedKeys = [...keys];
       for (const snapshot of snapshots.values()) {
         const match = /^entries\/([^/]+)\//.exec(path.relative(cacheRoot, snapshot).split(path.sep).join('/'));
         if (match) retainedKeys.push(match[1]);
       }
-      const reusablePreviousIndex = previousIndex === session.data.indices.maps &&
-        previousCompilationsValid && previousInputsValid;
-      const nextIndex = { compiler: COMPILER_VERSION, keys: retainedKeys, snapshots: [...snapshotHashes.values()], encryptedSnapshots,
-        compilations, compilationsHash: identity(compilations), mapInputs, mapInputsHash: identity(mapInputs),
-        recompileMapInputs: [...recompileMapInputs] };
+      const hashes = [...snapshotHashes.values()];
+      session.mapFiles = [...retainedKeys, ...hashes];
+      session.mapDependencies = [...sharedDependencies];
+      for (const [name, inputs] of mapSources)
+        for (const input of inputs) session.mapDependencies.push({ ...input, owners: [name] });
+      for (const [name, input] of Object.entries(mapInputs))
+        session.store.saveMap(name, COMPILER_VERSION, input, compilations[input.compilationKey]);
+      for (const [name, { input, tilesetId }] of declinedInputs)
+        session.store.saveMap(name, COMPILER_VERSION, input, { tilesetId });
+      session.store.finishMaps([...retainedNames, ...declinedInputs.keys(), ...Object.keys(mapInputs)], hashes, encryptedSnapshots);
       result.compilations = compilations;
       result.mapInputs = mapInputs;
-      session.setIndex('maps', nextIndex, reusablePreviousIndex);
-      await files.save();
-
     }
   } catch (error) {
     if (!offline) {
@@ -846,10 +620,11 @@ async function prepareMapsPhase({ gameRoot, cacheRoot, native, width = 816, heig
     }
     result.error = error.message;
     for (const row of result.maps) if (row.selected) { row.selected = false; row.reason = error.message; }
-    result.refused += result.selected; result.selected = result.installed = 0; result.index = {};
+    result.selected = result.installed = 0; result.index = {};
     logger.warn('[pmjs] map preparation unavailable: '+error.message);
   } finally {
     native.assets?.releaseTileCache?.();
+    result.fallback = result.error ? result.total : result.refused + result.retryMaps.length;
     result.durationMs = performance.now()-started;
   }
   return result;

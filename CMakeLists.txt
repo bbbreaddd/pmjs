@@ -196,6 +196,7 @@ add_library(pmjs_native MODULE
   src/node/node_addon_video.cpp
   src/node/node_addon_platform.cpp
   src/node/node_addon_resources.cpp
+  src/node/node_addon_catalog.cpp
   src/node/node_addon_assets.cpp
   src/node/node_addon_runtime.cpp)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/third_party/effekseer.LICENSE" PMJS_EFFECTS_LICENSE)

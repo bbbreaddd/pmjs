@@ -123,6 +123,14 @@ test('event queries stay local to the search and never accelerate the player', (
   h.realm.$gamePlayer = h.character;
   assert.equal(h.character.findDirectionTo(4,1), reference.character.findDirectionTo(4,1));
   assert.equal(prepared, 1);
+  let playerPasses = 0;
+  h.realm.PMJS.mv.pathfinding.preparePlayerSearch = (mover) => ({
+    canPass(x,y,d) { playerPasses++; return mover.canPass(x,y,d); }
+  });
+  assert.equal(h.character.findDirectionTo(4,1), reference.character.findDirectionTo(4,1));
+  assert.equal(h.realm.PMJS.mv.pathfinding.diagnostics().playerQueries, 1);
+  assert.ok(playerPasses > 0);
+  assert.equal(prepared, 1);
   delete h.realm.$gamePlayer;
   h.realm.PMJS.mv.pathfinding.prepareEventSearch = () => { throw Error('event query'); };
   assert.throws(() => h.character.findDirectionTo(4,1), /event query/);

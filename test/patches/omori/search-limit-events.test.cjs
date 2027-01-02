@@ -127,7 +127,7 @@ test('admitted events retain live collision fields and still reject changed inst
 
 test('reviewed maps reuse method qualification while other searches recheck it', () => {
   const start = source.indexOf('PMJS.mv.pathfinding.isPureSearch = function');
-  const end = source.indexOf("if (method(mover, 'isCollidedWithCharacters')", start);
+  const end = source.indexOf("if (!playerSearch && (method(mover, 'isCollidedWithCharacters')", start);
   const firstActorLookup = function actor() {};
   let actorLookup = firstActorLookup;
   let recognizedMethods = true;
@@ -251,29 +251,65 @@ test('party readiness checks live values and rejects changed actor selection', (
   assert.equal(ready(record, player), false);
 });
 
-test('boot admits the late YED half-tile method for both the prototype and map instances', () => {
+test('uninitialized restrictions require live zero regions including unwrapped edge reads', () => {
+  const start = source.indexOf('var width = gameMap.width()', source.indexOf('PMJS.mv.pathfinding.isPureSearch ='));
+  const end = source.indexOf('\n      };', start);
+  const context = vm.createContext({
+    isProxy: require('node:util').types.isProxy, field: (object, key) => object[key],
+    lookupGetter: Object.prototype.__lookupGetter__, reject: () => false,
+    level: 0, limit: 1, mover: {x: 0, y: 2}, missingRegions: true,
+    terrainRecords: new WeakMap(), qualificationStats: {terrainHits: 0, terrainAudits: 0},
+    $dataMap: {}, tileData: {}
+  });
+  vm.runInContext(`
+    const cells = Array(20).fill(0);
+    const gameMap = {
+      width: () => 4, height: () => 5, isLoopHorizontal: () => true, isLoopVertical: () => false,
+      _regions: [cells], _collisionMap: [Array(20).fill(0)], _arrowCollisionMap: [Array(20).fill(15)]
+    };
+    function qualify(lifetime) { ${source.slice(start, end)} }
+  `, context);
+  const cells = vm.runInContext('cells', context);
+  assert.equal(context.qualify(true), true);
+  // Moving left from (0,2) lands at (3,2), but the region lookup reads index 7.
+  cells[7] = 20;
+  assert.equal(context.qualify(true), false);
+  assert.equal(context.qualificationStats.terrainHits, 1);
+  assert.equal(context.qualify(false), false);
+  cells[7] = 0;
+  delete cells[9];
+  assert.equal(context.qualify(false), false);
+  Object.defineProperty(cells, 9, {get() { throw new Error('region getter ran'); }});
+  assert.equal(context.qualify(true), false);
+});
+
+test('boot admits the reviewed late YED replacements and retains unknown method guards', () => {
   const start = source.indexOf("PMJS.phases.on('beforeBoot'");
   const boot = source.slice(start, source.indexOf('if (!lifecycleEnabled()) return;', start));
-  const lookup = source.slice(source.indexOf('function method('), source.indexOf('function array('));
+  const lookup = source.slice(source.indexOf('function descriptor('), source.indexOf('function array('));
   const original = () => false, replacement = () => true, other = () => true;
   for (const [installed, captured] of [
     [original, original], [replacement, original], [other, original], [replacement, other]
   ]) {
     function Game_Map() {}
     Game_Map.prototype.isHalfTile = installed;
+    Object.defineProperty(Game_Map.prototype, 'currentMapLevel', {get: installed});
     const methods = [[Game_Map.prototype, 'isHalfTile', original]];
+    const getters = [undefined, original];
     const sets = new Map([['isHalfTile', new Set([original])]]);
     const context = vm.createContext({
-      Game_Map, methods, sets, id: 'search-limit',
+      Game_Map, methods, sets, getters, id: 'search-limit',
       isProxy: require('node:util').types.isProxy, hasOwn: Object.hasOwn,
       lookupGetter: Object.prototype.__lookupGetter__, unsafe: {},
-      PMJS: { plugins: { yedHalfTile: { method: replacement, original: captured } },
+      PMJS: { plugins: { yedHalfTile: { method: replacement, original: captured },
+        yedMapLevel: { method: replacement, original: captured } },
         optimizations: { isEnabled: () => true }, phases: { on: (_, __, callback) => callback() } }
     });
     vm.runInContext(lookup + boot + '});', context);
     const map = new Game_Map();
     const accepted = installed === replacement && captured === original;
     assert.equal(methods[0][2], accepted ? replacement : original);
+    assert.equal(getters[1], accepted ? replacement : original);
     assert.equal(context.known(map, ['isHalfTile']), installed === original || accepted);
     map.isHalfTile = other;
     assert.equal(context.known(map, ['isHalfTile']), false);

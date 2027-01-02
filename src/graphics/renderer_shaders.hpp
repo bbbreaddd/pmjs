@@ -305,6 +305,24 @@ constexpr const char* fragmentSource = R"(#version 300 es
       vec4 accumulated = vec4(0.0);
       float totalWeight = 0.0;
       float randomOffset = pixi5 ? pmjsZoomRandom(coord) : pmjsRandom(sampleUv * imageDimensions);
+      // A full Pixi 5 kernel has no radius cutoff. Keep the loop count
+      // constant and the two Y inversions outside the repeated lookup.
+      if (pixi5 && imageYDown && sampleLimit == 32.0) {
+        for (int i = 0; i < 32; i += 4) {
+          vec4 percent = (vec4(float(i)) + vec4(0.0, 1.0, 2.0, 3.0) + randomOffset) / 32.0;
+          vec4 weight = 4.0 * (percent - percent * percent);
+          accumulated += texture(image, coord + direction * percent.x) * weight.x;
+          totalWeight += weight.x;
+          accumulated += texture(image, coord + direction * percent.y) * weight.y;
+          totalWeight += weight.y;
+          accumulated += texture(image, coord + direction * percent.z) * weight.z;
+          totalWeight += weight.z;
+          accumulated += texture(image, coord + direction * percent.w) * weight.w;
+          totalWeight += weight.w;
+        }
+        outputColor = accumulated / max(totalWeight, 0.00001) * vertexColor;
+        return;
+      }
       for (int sampleIndex = 0; sampleIndex < 32; ++sampleIndex) {
         if (!pixi5 && float(sampleIndex) > sampleLimit) break;
         float percent = (float(sampleIndex) + randomOffset) / 32.0;

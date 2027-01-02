@@ -106,36 +106,3 @@ test('decoded layers retain payloads only when the consumer requests them', () =
   streaming.dispose();
   assert.deepEqual(written, [['data/file.json', '{}'], ['data/file.json', '{}']]);
 });
-
-test('OMORI text files are recognised as plain or encrypted by their bytes', () => {
-  const crypto = require('node:crypto');
-  const { createGameFiles } = require('../patches/omori/game-files.cjs');
-  const key = '0123456789abcdef0123456789abcdef';
-  const files = createGameFiles({ native: {}, read: () => Buffer.from("key = '" + key + "'") });
-  const encrypt = text => {
-    const iv = crypto.randomBytes(16), cipher = crypto.createCipheriv('aes-256-ctr', key, iv);
-    return Buffer.concat([iv, cipher.update(text), cipher.final()]);
-  };
-  const short = '{"a":1}', long = JSON.stringify({ text: 'Ünïcode ☀ '.repeat(80) });
-  for (const text of [short, long, '\ufeff' + long]) {
-    assert.equal(files.decode('data/x.json', Buffer.from(text)).toString(), text);
-    for (let round = 0; round < 50; round++) {
-      assert.equal(files.decode('data/x.KEL', encrypt(text)).toString(), text);
-      assert.equal(files.decode('data/x.HERO', encrypt(text)).toString(), text);
-    }
-  }
-  const malformed = long.slice(0, -1);
-  assert.equal(files.decode('data/x.json', Buffer.from(malformed)).toString(), malformed);
-  assert.equal(files.decode('data/x.json', Buffer.from('{"a":')).toString(), '{"a":');
-  assert.throws(() => files.decode('data/x.json', Buffer.from([0xff, 0xfe, 0, 1])), /truncated/);
-  assert.throws(() => files.decode('data/x.json', crypto.randomBytes(600)), /cannot decode/);
-});
-
-test('a long plain JSON file is not parsed to recognise it', t => {
-  const { createGameFiles } = require('../patches/omori/game-files.cjs');
-  const files = createGameFiles({ native: {}, read() {} });
-  const bytes = Buffer.from(JSON.stringify({ text: 'x'.repeat(1000) }));
-  const parse = t.mock.method(JSON, 'parse');
-  assert.equal(files.decode('data/x.json', bytes).length, bytes.length);
-  assert.equal(parse.mock.callCount(), 0);
-});

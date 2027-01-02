@@ -42,7 +42,7 @@ function storageClassifier(assets, cacheRoot, verifiedFiles = {}) {
     hash: checksumOf,
     async classify(source, encryption) {
       const checksum = await checksumOf(source);
-      const id = encryption ? hash(JSON.stringify([checksum, encryption.hash])) : checksum;
+      const id = encryption ? hash(JSON.stringify([checksum, encryption.imageHash ?? encryption.hash])) : checksum;
       if (!pending.has(id)) {
         const work = (async () => {
           const storage = validStorageDecision(saved[id]) ? saved[id] :

@@ -81,9 +81,10 @@ function assertPixels(image, expected) {
 }
 
 async function main() {
-  const inodeScenarios = ['source', 'page', 'source-hash', 'page-hash', 'metadata', 'legacy', 'held'];
+  const inodeScenarios = ['source', 'page', 'source-hash', 'page-hash', 'metadata', 'legacy', 'held', 'remount', 'ctime-hash', 'mtime', 'mtime-hash'];
   const inodeFixtures = new Map(inodeScenarios.map(scenario => [scenario, fixture('inode:' + scenario)]));
   const coldRecovery = fixture('cold-inode');
+  const binaryFixtures = [fixture('binary-abort'), fixture('binary-page')];
   const sharedOrdinary = fixture('ordinary-shared-page');
   const sharedVerified = fixture('verified-shared-page');
   const rehydrationFixtures = [fixture('legacy-rehydration'), fixture('hashed-rehydration')];
@@ -254,6 +255,25 @@ async function main() {
     native.images.release(image.handle);
     native.images.release(withPixels.handle);
   }
+  const { encodeCatalog } = require('../runner/preparation/binary-catalog.cjs');
+  for (const [index, prepared] of binaryFixtures.entries()) {
+    const page = path.join(prepared.directory, 'page-0.png');
+    const sourceHash = hashFile(path.join(root, prepared.source));
+    const record = { ...prepared, sourceIdentity: native.assets.sourceIdentity(prepared.source),
+      sourceHash, backingHash: sourceHash, pageHashes: [hashFile(page)] };
+    assert.equal(native.assets.installPrepared([record], true), 1);
+    const [, , images, tiles] = encodeCatalog({ root, entries: [record], tiles: [] }, 12);
+    fs.writeFileSync(page, 'damaged');
+    native.assets.consumePreparationInvalidations();
+    if (!index) {
+      assert.throws(() => native.assets.installBinaryCatalog(images, Buffer.from([1, 0, 0, 0])), /count/);
+    } else assert.equal(native.assets.installBinaryCatalog(images, tiles), 1);
+    const image = await native.images.loadAsync(prepared.source);
+    assertPixels(image, prepared.pixels);
+    assert.equal(native.assets.consumePreparationInvalidations() & 1, index,
+      index ? 'a corrupted page falls back on first use' : 'a failed tile section removes previously installed images');
+    native.images.release(image.handle);
+  }
   const coldRecord = { ...coldRecovery, sourceIdentity: changedField(native.assets.sourceIdentity(coldRecovery.source), 6),
     backingHash: hashFile(path.join(root, coldRecovery.source)),
     pageHashes: [hashFile(path.join(coldRecovery.directory, 'page-0.png'))] };
@@ -295,7 +315,12 @@ async function main() {
       record.sourceIdentity = changedField(record.sourceIdentity, scenario === 'metadata' ? 5 : 6);
     if (scenario === 'page' || scenario === 'page-hash' || scenario === 'held')
       record.pageIdentities[0] = changedField(record.pageIdentities[0], 6);
-    if (scenario === 'source-hash') record.backingHash = '0'.repeat(64);
+    if (scenario === 'remount' || scenario === 'ctime-hash') {
+      record.sourceIdentity = changedField(changedField(record.sourceIdentity, 7), 1);
+      record.pageIdentities[0] = changedField(record.pageIdentities[0], 2);
+    }
+    if (scenario.startsWith('mtime')) record.sourceIdentity = changedField(native.assets.sourceIdentity(prepared.source), 3);
+    if (scenario === 'source-hash' || scenario === 'ctime-hash' || scenario === 'mtime-hash') record.backingHash = '0'.repeat(64);
     if (scenario === 'page-hash') record.pageHashes[0] = '0'.repeat(64);
     if (scenario === 'legacy') { delete record.backingHash; delete record.pageHashes; }
     assert.equal(native.assets.installPreparedCatalog([record]), 1);
@@ -315,9 +340,9 @@ async function main() {
     } else promise = native.images.loadAsync(prepared.source);
     const image = await promise;
     assertPixels(image, prepared.pixels);
-    const accepted = ['source', 'page', 'held'].includes(scenario);
+    const accepted = ['source', 'page', 'held', 'remount', 'mtime'].includes(scenario);
     assert.equal(entry(image).gpuBytes === 0, accepted,
-      scenario + ': inode-only recovery must verify captured content before prepared readiness');
+      scenario + ': metadata recovery must verify captured content before prepared readiness');
     assert.equal(native.assets.consumePreparationInvalidations() & 1, Number(!accepted),
       scenario + ': rejected identities or content must invalidate the catalog');
     native.images.release(image.handle);

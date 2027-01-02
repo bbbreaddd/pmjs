@@ -7,7 +7,14 @@ const crypto = require('node:crypto');
 const test = require('node:test');
 const { temporaryDirectory } = require('./helpers/temp.cjs');
 const { fileIdentity, preparationFiles } = require('../runner/preparation/files.cjs');
-const copyFiles = () => preparationFiles({ data: { files: {} }, checkpoint: async () => {} });
+function filesFor(session, verify) {
+  session.store = {
+    receipt(file) { return session.data.files[file]; },
+    saveReceipt(file, receipt) { session.data.files[file] = receipt; session.markDirty?.(); }
+  };
+  return preparationFiles(session, verify);
+}
+const copyFiles = () => filesFor({ data: { files: {} }, checkpoint: async () => {} });
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 
 test('verified writes hash streamed bytes once and retain an owned header', async () => {
@@ -100,6 +107,21 @@ test('failed reads do not publish receipts and a subsequent verification succeed
   assert.equal((await files.inspect(source)).hash, hash(bytes));
 });
 
+test('small files tolerate short reads and reject premature EOF without caching a partial hash', async t => {
+  const file = path.join(temporaryDirectory('short-reads-'), 'source');
+  const bytes = Buffer.from(Array.from({ length: 100 }, (_, index) => index));
+  fs.writeFileSync(file, bytes);
+  const files = await copyFiles(), read = fs.readSync;
+  let calls = 0;
+  t.mock.method(fs, 'readSync', (fd, buffer, offset, length, position) =>
+    ++calls === 2 ? 0 : read(fd, buffer, offset, Math.min(length, 17), position));
+  await assert.rejects(files.inspect(file), /changed while verifying/);
+  assert.equal(files.receipts[file], undefined);
+  const verified = await files.inspect(file);
+  assert.equal(verified.hash, hash(bytes));
+  assert.deepEqual(verified.header, bytes.subarray(0, 64));
+});
+
 test('synchronous verification retains an owned small header rather than the source buffer', async () => {
   const root = temporaryDirectory('verified-header-'), source = path.join(root, 'source');
   const bytes = Buffer.alloc(4 * 1024 * 1024, 73);
@@ -150,7 +172,7 @@ test('an in-root symlink replaced with an escaping target during hashing is reje
   const outside = path.join(root, 'outside');
   fs.writeFileSync(target, 'inside'); fs.writeFileSync(outside, 'outside'); fs.symlinkSync(target, link);
   const session = { gameRoot, data: { files: {} }, checkpoint: async () => {} };
-  const files = await preparationFiles(session), realpath = fs.promises.realpath;
+  const files = await filesFor(session), realpath = fs.promises.realpath;
   let checks = 0;
   t.mock.method(fs.promises, 'realpath', async (...args) => {
     if (path.resolve(String(args[0])) === link && ++checks === 2) {
@@ -204,7 +226,11 @@ for (const mode of ['mutate', 'replace', 'interrupt', 'replace-output']) test('c
 });
 
 for (const mode of ['async', 'sync']) for (const scenario of [
+  { name: 'FUSE inode drift with a coarse timestamp', field: 'ino', type: 0x65735546, coarse: true },
   { name: 'FUSE inode drift', field: 'ino', type: 0x65735546, reused: true },
+  { name: 'exFAT inode drift with stable birth time', field: 'ino', type: 0x2011bab0, reused: true },
+  { name: 'exFAT inode drift without birth time', field: 'ino', type: 0x2011bab0, birth: 0n },
+  { name: 'exFAT replaced file', field: 'birthtimeNs', type: 0x2011bab0 },
   { name: 'ordinary filesystem inode change', field: 'ino', type: 0xef53 },
   { name: 'FUSE modification time change', field: 'mtimeNs', type: 0x65735546 },
   { name: 'FUSE change time change', field: 'ctimeNs', type: 0x65735546 },
@@ -218,9 +244,16 @@ for (const mode of ['async', 'sync']) for (const scenario of [
   const root = temporaryDirectory('receipt-inode-'), file = path.join(root, 'source');
   const bytes = Buffer.from('unchanged asset');
   fs.writeFileSync(file, bytes);
+  // Control timestamp precision independently of the fixture volume.
+  const stat = fs.lstatSync(file, { bigint: true });
+  if (scenario.coarse) stat.ctimeNs = stat.mtimeNs = 1000000000n;
+  else stat.ctimeNs = stat.mtimeNs + 5n;
+  stat.birthtimeNs = scenario.birth ?? 1n;
+  t.mock.method(fs, 'statSync', () => stat);
+  t.mock.method(fs, 'lstatSync', () => stat);
   let dirty = 0;
   const session = { data: { files: {} }, markDirty() { dirty++; }, checkpoint: async () => {} };
-  const initial = await preparationFiles(session);
+  const initial = await filesFor(session);
   await initial.inspect(file);
   const receipt = session.data.files[file];
   dirty = 0;
@@ -228,21 +261,19 @@ for (const mode of ['async', 'sync']) for (const scenario of [
     const fields = receipt.identity.split(':'); fields[1] = 'invalid';
     receipt.identity = fields.join(':');
   }
-  const stat = fs.lstatSync(file, { bigint: true });
-  const changed = { ...stat, [scenario.field]: stat[scenario.field] + 1n, isFile: () => true, isSymbolicLink: () => false };
-  t.mock.method(fs.promises, 'lstat', async () => changed);
-  t.mock.method(fs.promises, 'stat', async () => changed);
-  t.mock.method(fs, 'lstatSync', () => changed);
+  const current = scenario.field === 'size' ? Buffer.concat([bytes, Buffer.from('!')]) : bytes;
+  if (current !== bytes) fs.writeFileSync(file, current);
+  ++stat[scenario.field];
   t.mock.method(fs, 'statfsSync', () => {
     if (scenario.type === null) throw new Error('unavailable');
     return { type: scenario.type };
   });
-  const files = await preparationFiles(session, scenario.verify);
-  const checked = mode === 'sync' ? files.inspectSync(file, bytes) : await files.inspect(file);
-  assert.equal(checked.hash, hash(bytes));
+  const files = await filesFor(session, scenario.verify);
+  const checked = mode === 'sync' ? files.inspectSync(file, current) : await files.inspect(file);
+  assert.equal(checked.hash, hash(current));
   assert.equal(files.stats.hashedFiles, scenario.reused ? 0 : 1);
   assert.equal(files.stats.reusedFiles, scenario.reused ? 1 : 0);
-  if (scenario.reused) {
+  if (scenario.reused || scenario.coarse) {
     assert.equal(session.data.files[file], receipt, 'inode drift must not rewrite the state');
     assert.equal(dirty, 0);
   }
@@ -252,13 +283,13 @@ for (const mode of ['async', 'sync']) test(mode + ' symlink receipts retain stri
   const root = temporaryDirectory('receipt-symlink-'), file = path.join(root, 'source'), link = path.join(root, 'link');
   const bytes = Buffer.from('unchanged asset'); fs.writeFileSync(file, bytes); fs.symlinkSync(file, link);
   const session = { gameRoot: root, data: { files: {} }, checkpoint: async () => {} };
-  await (await preparationFiles(session)).inspect(link);
+  await (await filesFor(session)).inspect(link);
   const before = fs.statSync(file, { bigint: true });
   const changed = { ...before, ino: before.ino + 1n, isFile: () => true };
   t.mock.method(fs.promises, 'stat', async () => changed);
   t.mock.method(fs, 'statSync', () => changed);
   t.mock.method(fs, 'statfsSync', () => ({ type: 0x65735546 }));
-  const files = await preparationFiles(session);
+  const files = await filesFor(session);
   if (mode === 'sync') files.inspectSync(link, bytes);
   else await files.inspect(link);
   assert.equal(files.stats.hashedFiles, 1);
@@ -272,13 +303,13 @@ test('old encrypted image receipts upgrade their header once without hashing the
   const identity = fileIdentity(fs.statSync(file, { bigint: true }));
   const session = { data: { files: { [file]: { identity, hash: hash(bytes), header: bytes.subarray(0, 32).toString('base64') } } } };
   const open = t.mock.method(fs.promises, 'open');
-  const first = await preparationFiles(session);
-  const upgraded = await first.inspect(file, 'source', 40);
+  const first = await filesFor(session);
+  const upgraded = await first.inspect(file, 'source', { minimumHeaderBytes: 40 });
   assert.deepEqual(upgraded.header, bytes.subarray(0, 64));
   assert.equal(upgraded.hash, hash(bytes));
   assert.equal(first.stats.hashedFiles, 0);
   assert.equal(open.mock.callCount(), 1);
-  const next = await preparationFiles(session);
-  assert.deepEqual((await next.inspect(file, 'source', 40)).header, upgraded.header);
+  const next = await filesFor(session);
+  assert.deepEqual((await next.inspect(file, 'source', { minimumHeaderBytes: 40 })).header, upgraded.header);
   assert.equal(open.mock.callCount(), 1);
 });

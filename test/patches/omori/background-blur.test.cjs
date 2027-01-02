@@ -10,9 +10,13 @@ function fixture({ enabled = true, before = '' } = {}) {
     PMJS_GAME_CONFIG: { disableOptimizations: enabled ? [] : ['omori.background-blur'] } });
   vm.runInContext(`
     var blurs = [], next = 0;
-    class Bitmap { constructor() { this.id = ++next; } blur() { blurs.push(this.id); } }
-    class Base {
+    class Bitmap {
+      constructor() { this.id = ++next; }
       static snap() { return new Bitmap(); }
+      blur() { blurs.push(this.id); }
+    }
+    class Base {
+      static snap() { return Bitmap.snap(); }
       static snapForBackground() { this._backgroundBitmap = this.snap(); this._backgroundBitmap.blur(); }
       static backgroundBitmap() { return this._backgroundBitmap; }
     }
@@ -20,7 +24,13 @@ function fixture({ enabled = true, before = '' } = {}) {
     var SceneManager = class extends Base {
       static snapForBackground(blur = true) { this._backgroundBitmap = this.snap(); if (blur) this._backgroundBitmap.blur(); }
     };
-    globalThis.SceneManager = SceneManager; globalThis.Bitmap = Bitmap; ${before}`, context);
+    globalThis.SceneManager = SceneManager; globalThis.Bitmap = Bitmap;
+    var reviewed = {
+      'SceneManager.snapForBackground': SceneManager.snapForBackground,
+      'SceneManager.snap': SceneManager.snap,
+      'Bitmap.snap': Bitmap.snap
+    }; ${before}`, context);
+  context.PMJS.methods.sourceMismatch = (name, method) => context.reviewed[name] === method ? null : { name };
   runModule(context, 'patches/omori/background-blur.js');
   context.PMJS.phases.emit('afterGuestPlugins');
   const run = code => vm.runInContext(code, context);
@@ -53,12 +63,19 @@ test('unblurred snapshots and plain snapshots stay as they are', () => {
   assert.deepEqual(h.blurs(), [2]);
 });
 
-test('a bitmap the snapshot method hands elsewhere is blurred before it returns', () => {
+test('a snapshot method that exposes the background through another reference keeps immediate blur', () => {
   const h = fixture({ before: `
-    SceneManager.snapForBackground = function() { var extra = this.snap(); extra.blur(); this.extra = extra; this._backgroundBitmap = this.snap(); };` });
+    SceneManager.snapForBackground = function() { const bitmap = this.snap(); bitmap.blur(); this.extra = this._backgroundBitmap = bitmap; };` });
   h.run('SceneManager.snapForBackground()');
+  assert.match(h.state(), /unreviewed background snapshot method/);
   assert.deepEqual(h.blurs(), [1]);
   assert.equal(h.run("Object.hasOwn(SceneManager.extra, 'blur')"), false);
+});
+
+test('a late bitmap snapshot override keeps immediate blur', () => {
+  const h = fixture();
+  h.run('Bitmap.snap = function() { return new Bitmap(); }; SceneManager.snapForBackground()');
+  assert.deepEqual(h.blurs(), [1]);
 });
 
 test('the disabled state and unknown managers keep immediate blurs', () => {

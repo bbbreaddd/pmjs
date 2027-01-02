@@ -11,15 +11,6 @@ function fixture(module, setup) {
   vm.runInContext(fs.readFileSync(require.resolve('../patches/omori/'+module+'.js'),'utf8'),c);
   return source => vm.runInContext(source,c);
 }
-test('mirror integer writes notify for changes and preserve other variable assignments',()=>{
-  const run=fixture('mirror-variable',`function Game_Variables(){this._data=[];this.calls=0;}
-    Game_Variables.prototype.setValue=function(id,value){this.calls++;this._data[id]=value;};
-    var v=new Game_Variables();`);
-  run('v.setValue(17,0);v.setValue(17,0)');assert.equal(run('v.calls'),1);
-  run('v.setValue(17,1);v.setValue(17,0);v.setValue(18,0);v.setValue(18,0)');assert.equal(run('v.calls'),5);
-  run('v.setValue(17,0.5);v.setValue(17,0.5);v.setValue(17,"0")');assert.equal(run('v.calls'),8);
-  run('v.setValue(17,1e20);v.setValue(17,1e20)');assert.equal(run('v.calls'),10);
-});
 test('empty pictures skip only after cleanup; showing, children and effects keep updates',()=>{
   const setup=`var picture=null;
     function Sprite_Picture(){this.visible=true;this.bitmap={};this._pictureName='old';this.children=[];this._horrorFilters={};this.calls=0;}

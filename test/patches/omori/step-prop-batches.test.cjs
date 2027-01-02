@@ -69,13 +69,20 @@ function fixture(configure = () => {}) {
     }
     patternWidth() { return 48; }
     patternHeight() { return 48; }
+    characterBlockX() { return (this._character._characterIndex || 0) % 4 * 3; }
+    characterBlockY() { return Math.floor((this._character._characterIndex || 0) / 4) * 4; }
+    characterPatternX() { return this._character.pattern(); }
+    characterPatternY() { return ((this._character._direction || 2) - 2) / 2; }
     setFrame(x, y, width, height) { this.texture._frame = {x, y, width, height}; }
     hide() { this.visible = false; }
     update() {
       if (this._labelDelay > 0) this._labelDelay--;
       this.x = this._character.screenX();
       this.y = this._character.screenY();
-      this.texture._frame.x = this._character.pattern() * 48;
+      if (!this.skipFrame) {
+        this.texture._frame.x = (this.characterBlockX() + this.characterPatternX()) * 48;
+        this.texture._frame.y = (this.characterBlockY() + this.characterPatternY()) * 48;
+      }
       this.updates++;
     }
   }
@@ -145,6 +152,24 @@ test('advances the prebuilt frames from ordinary event updates and releases all 
   assert.equal(f.released.length, 3);
 });
 
+test('offscreen props enter the viewport on the current animation frame and facing', () => {
+  const f = fixture(events => { events[1]._characterIndex = 5; });
+  f.camera.x = 800;
+  for (const sprite of f.sprites) sprite.skipFrame = true;
+  f.events[1]._direction = 6;
+  for (let i = 0; i < 18; i++) f.events.forEach(event => event.tick());
+  f.stage._spriteset.update();
+  assert.equal(f.diagnostics().sprites, 2);
+  f.camera.x = 0;
+  f.stage._spriteset.update();
+  const [batch] = f.tilemap.children;
+  assert.equal(batch.x, -800);
+  assert.deepEqual(batch.children[0].points.map(point => point.slice(1, 3)), [[96, 0], [144, 288]]);
+  for (let i = 0; i < 9; i++) f.events.forEach(event => event.tick());
+  f.stage._spriteset.update();
+  assert.deepEqual(batch.children[0].points.map(point => point.slice(1, 3)), [[0, 0], [192, 288]]);
+});
+
 test('restores the sprites when a same-priority node enters their traversal interval', () => {
   const f = fixture();
   f.stage._spriteset.update();
@@ -154,6 +179,34 @@ test('restores the sprites when a same-priority node enters their traversal inte
   f.tilemap._sortChildren();
   assert.deepEqual(f.tilemap.children, [f.sprites[0], other, f.sprites[1]]);
   assert.equal(f.released.length, 3);
+});
+
+test('keeps a separate run active after a sort conflict or an event write', () => {
+  for (const cause of ['sort', 'opacity']) {
+    const f = fixture((events, Game_Event) => {
+      const third = new Game_Event(5, 0), fourth = new Game_Event(6, 1);
+      third._stepAnimationBehavior = fourth._stepAnimationBehavior = 'LOOP';
+      events.push(third, fourth);
+    });
+    f.stage._spriteset.update();
+    const [first, second] = f.tilemap.children;
+    assert.equal(f.diagnostics().batches, 2);
+    if (cause === 'sort') f.tilemap.addChild({z: 1, y: 120, spriteId: 8});
+    else f.events[0].setOpacity(128);
+    const updates = f.sprites.slice(2).map(sprite => sprite.updates);
+    const oldFrame = second.children[0];
+    for (let i = 0; i < 9; i++) {
+      f.events.forEach(event => event.tick());
+      f.stage._spriteset.update();
+    }
+    assert.ok(!f.tilemap.children.includes(first));
+    assert.ok(f.tilemap.children.includes(second));
+    assert.notEqual(second.children[0], oldFrame);
+    assert.deepEqual(f.sprites.slice(2).map(sprite => sprite.updates), updates);
+    assert.equal(f.released.length, 3);
+    f.stage.terminate();
+    assert.equal(f.released.length, 7);
+  }
 });
 
 test('restores independent sprite offsets when either end of the batch changes', () => {
@@ -240,6 +293,7 @@ test('preserves both priority bands and detects interleaving in the upper band',
   f.tilemap.addChild(player);
   f.stage._spriteset.update();
   assert.deepEqual(f.tilemap.children.map(node => node.z), [1, 3, 5]);
+  const [lower] = f.tilemap.children;
   assert.equal(f.diagnostics().aboveSprites, 2);
   for (let i = 0; i < 9; i++) {
     f.events.forEach(event => event.tick());
@@ -250,8 +304,8 @@ test('preserves both priority bands and detects interleaving in the upper band',
   f.tilemap.addChild(upper);
   f.stage._spriteset.update();
   f.tilemap._sortChildren();
-  assert.deepEqual(f.tilemap.children, [f.sprites[0], f.sprites[1], player, f.sprites[2], upper, f.sprites[3]]);
-  assert.equal(f.released.length, 6);
+  assert.deepEqual(f.tilemap.children, [lower, player, f.sprites[2], upper, f.sprites[3]]);
+  assert.equal(f.released.length, 3);
 });
 
 test('batches static props above characters using one retained phase', () => {

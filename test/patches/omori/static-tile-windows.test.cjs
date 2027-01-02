@@ -34,6 +34,34 @@ test('source, display, dimensions, bindings and resource release replace attachm
     assert.ok(a.api.staticLayerDiagnostics().attachments>1);
   }
 });
+test('replacing a viewport reuses an unchanged native tile source', () => {
+  const a = fixture(), b = fixture(false);
+  compare(a, b, 1, 1);
+  a.api.clearStaticTileCache();
+  const before = a.api.staticLayerDiagnostics();
+  for (const f of [a, b]) f.map._width += 16;
+  compare(a, b, 2, 1);
+  const after = a.api.staticLayerDiagnostics();
+  assert.ok(after.attachments > before.attachments);
+  assert.ok(after.cacheHits > before.cacheHits);
+});
+
+test('texture changes only rebuild windows that use the changed slot', () => {
+  const f = fixture();
+  const rect = f.layers[0].children[0];
+  const texture = handle => ({baseTexture: {source: {_nativeImage: {handle}}}});
+  rect.textures.push(texture(2));
+  assert.equal(f.api.prepare(f.map, 0, 0), true);
+  const windowFor = () => f.context.PMJS.pixi4.tileWindow(rect);
+  const first = windowFor();
+  rect.textures[1] = texture(3);
+  assert.equal(f.api.prepare(f.map, 0, 0), true);
+  assert.equal(windowFor(), first);
+  rect.textures[0] = texture(4);
+  assert.equal(f.api.prepare(f.map, 0, 0), true);
+  assert.notEqual(windowFor(), first);
+  assert.equal(windowFor().bindings[0], 4);
+});
 test('fallback materializes the last prepared arrays before ordinary callbacks run',()=>{
   const a=fixture(),b=fixture(false);compare(a,b,1,1);const observed=[[],[]];
   for(const [i,f] of [a,b].entries()){
@@ -71,9 +99,18 @@ test('source cache releases its ownership after the last layer owner retires',()
   cleanup(last);
   assert.equal(a.sources.size,0,'repeated cleanup cannot release another owner');
 });
-test('wrapping and unreviewed sources remain ordinary',()=>{
-  const a=fixture(),b=fixture(false);a.map.horizontalWrap=b.map.horizontalWrap=true;
-  compare(a,b,-1,1);assert.equal(a.sources.size,0);assert.equal(fixture(false).refusals.length,1);
+test('wrapped native windows match ordinary tiles across both map edges',()=>{
+  for(const [wrapX,wrapY] of [[true,false],[false,true],[true,true]]){
+    const a=fixture(),b=fixture(false);
+    for(const f of [a,b]){
+      f.map.horizontalWrap=wrapX;f.map.verticalWrap=wrapY;
+      f.map.tiledData.layers[2].data[0]=3;
+      f.map.tiledData.layers[2].data[29]=3;
+    }
+    for(const [x,y] of [[-1,-1],[5,4],[6,5],[11,9],[-7,-6]])compare(a,b,x,y);
+    assert.ok(a.api.staticLayerDiagnostics(a.map).active.layers>0);
+  }
+  assert.equal(fixture(false).refusals.length,1);
 });
 
 test('mixed layers follow animation frames across windows and reconstruct ordinary order',()=>{
@@ -100,21 +137,28 @@ test('uniform animated geometry stays bounded by the visible window',()=>{
   assert.equal(f.api.staticLayerDiagnostics(f.map).cacheBytes,0);
 });
 
-test('animated windows look up each distinct tile once and rebuild only when a frame or the window changes',()=>{
-  const f=fixture();
-  f.map._mapWidth=100;f.map._mapHeight=100;
-  for(const meta of f.map.tiledData.layers)meta.data=new Array(10000).fill(3).map((gid,index)=>index%97===0?0:gid);
-  f.api.prepare(f.map,5,5);
-  const view=f.context.PMJS.pixi4.tileWindow(f.layers[0].children[0]).animatedLayer;
-  let lookups=0,shown=null;const original=f.map._getAnimTileId;
-  f.map._getAnimTileId=function(texture,local){lookups++;return shown===null?original.call(this,texture,local):shown;};
-  f.api.staticLayers(f.map,5,5);
-  const perFrame=lookups,generation=view._pmjsNativeGeneration,before=view.pointsBuf;
-  assert.ok(before.length>9*perFrame,'many cells share the looked up tile');
-  f.api.staticLayers(f.map,5,5);
-  assert.equal(lookups,2*perFrame);assert.equal(view._pmjsNativeGeneration,generation);assert.equal(view.pointsBuf,before);
-  shown=0;f.api.staticLayers(f.map,5,5);shown=1;f.api.staticLayers(f.map,5,5);
-  const changed=view._pmjsNativeGeneration;assert.ok(changed>generation);
-  f.api.staticLayers(f.map,5,5);assert.equal(view._pmjsNativeGeneration,changed);
-  f.api.staticLayers(f.map,6,5);assert.equal(view._pmjsNativeGeneration,changed+1);
+test('reviewed animated tile queries are shared, while a replacement reads every cell', () => {
+  const a = fixture();
+  const b = fixture(false);
+  const ordinary = a.map._getAnimTileId;
+  let calls = 0;
+  a.map._getAnimTileId = function(texture, id) {
+    calls++;
+    return ordinary.call(this, texture, id);
+  };
+  a.map._getAnimTileId.reviewed = true;
+  compare(a, b, 0, 0);
+  assert.equal(calls, 1);
+  calls = 0;
+  compare(a, b, 0, 0);
+  assert.equal(calls, 1);
+
+  a.map._getAnimTileId = function(texture, id) {
+    calls++;
+    return ordinary.call(this, texture, id);
+  };
+  for (const f of [a, b]) f.api.updateAnimation(f.map);
+  calls = 0;
+  compare(a, b, 0, 0);
+  assert.equal(calls, 6);
 });

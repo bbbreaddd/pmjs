@@ -229,6 +229,39 @@ test('warm compilation preserves descriptors and map contracts; changed and dama
   assert.equal(changedFlags.compilationHits,0);assert.notDeepEqual(changedFlags.index,beforeFlags);
 });
 
+test('nonvisual edits reuse tile pages and refresh map input hashes', async t => {
+  const f = fixture(t), first = await prepareMaps(f);
+  const name = 'Map001.json';
+  fs.writeFileSync(path.join(f.gameRoot, 'data', name), JSON.stringify({ ...f.map, note: 'updated story text' }));
+  const edited = await prepareMaps(f);
+  assert.deepEqual(edited.index, first.index);
+  assert.equal(edited.generated, 0);
+  assert.notEqual(edited.mapInputs[name].dependencies[0].hash, first.mapInputs[name].dependencies[0].hash);
+  assert.equal((await prepareMaps(f)).compilationHits, 1);
+  assert.equal(f.jobs, 1);
+});
+
+test('tileset changes recompile only the affected map and preserve unrelated refusals', async t => {
+  const f = fixture(t), file = path.join(f.gameRoot, 'data/Tilesets.json');
+  const sheets = JSON.parse(fs.readFileSync(file));
+  sheets.push(structuredClone(sheets[1]));
+  fs.writeFileSync(file, JSON.stringify(sheets));
+  fs.writeFileSync(path.join(f.gameRoot, 'data/Map002.json'), JSON.stringify({ ...f.map, tilesetId: 2 }));
+  fs.writeFileSync(path.join(f.gameRoot, 'data/Map003.json'), JSON.stringify({ ...f.map, data: [] }));
+  const first = await prepareMaps(f);
+  const reads = t.mock.method(f.native.fs, 'readBytes');
+  sheets[1].name = 'renamed';
+  sheets[2].flags[1] = 16;
+  fs.writeFileSync(file, JSON.stringify(sheets));
+  const edited = await prepareMaps(f);
+  assert.equal(edited.installed, 2);
+  assert.equal(edited.negativeHits, 1);
+  assert.equal(edited.timings.compilation.calls, 1);
+  assert.deepEqual(edited.index[1], first.index[1]);
+  assert.notEqual(edited.index[2].contractHash, first.index[2].contractHash);
+  assert.deepEqual(reads.mock.calls.map(call => call.arguments[0]).filter(name => /^data\/Map/.test(name)), ['data/Map002.json']);
+});
+
 test('warm map output keys are reused only while tile source hashes match', async t => {
   const f = fixture(t), cold = await prepareMaps(f);
   const before = readIndex(f).mapInputs['Map001.json'].entryKey;
@@ -386,9 +419,14 @@ test('Tiled compilation tracks its companion RPG Maker map without reading it in
   assert.ok(first.mapInputs['Map001.json'].dependencies.some(input => input.logical === companion));
   assert.ok(!reads.mock.calls.some(call => call.arguments[0] === companion));
 
+  reads.mock.resetCalls();
   fs.appendFileSync(path.join(f.gameRoot, companion), ' ');
+  fs.appendFileSync(path.join(f.gameRoot, 'data/Tilesets.json'), ' ');
   const changed = await prepareMaps(f);
-  assert.equal(changed.compilationHits, 0);
+  assert.equal(changed.compilationHits, 1);
   assert.equal(changed.installed, 1);
-  assert.ok(!reads.mock.calls.some(call => call.arguments[0] === companion));
+  assert.equal(changed.generated, 0);
+  assert.deepEqual(changed.index, first.index);
+  assert.notEqual(changed.mapInputs['Map001.json'].dependencies[0].hash, first.mapInputs['Map001.json'].dependencies[0].hash);
+  assert.ok(!reads.mock.calls.some(call => [companion, tiled].includes(call.arguments[0])));
 });

@@ -178,3 +178,5 @@ function encode(kind, node, type, particleContext, particleValues, scratch, tint
 }
 return { createEmission: createEmission, encode: encode };
 })();
+
+var nativeStockSceneEncode = PMJS.pixi4.sceneEncoding.encode;

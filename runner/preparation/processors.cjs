@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { inventory } = require('./discovery.cjs');
 const { fileIdentity, readBoundedFile } = require('./files.cjs');
 
 const MAX_INPUT_BYTES = 128 * 1024 * 1024;
@@ -253,6 +254,7 @@ async function prepareForRun({ gameRoot, bundleRoot, descriptors, adapters = [],
   const resolved = new Map(), assets = session.native.assets, files = session.files;
   session.processorFiles = new Set();
   session.portDependencies = new Map();
+  session.portArtifactHashes = {};
   session.portDiscoveries = [];
   const sourcePath = logical => assets.sourcePath?.(logical) || fileInside(gameRoot, logical);
   const records = await processorRecords({ bundleRoot, descriptors, adapters, logger, files, session });
@@ -294,17 +296,16 @@ async function prepareForRun({ gameRoot, bundleRoot, descriptors, adapters = [],
           const inputHash = await files.hash(input, 'port-input');
           session.portDependencies.set(entry.source, { source: entry.source, file: input, ...files.receipts[input] });
           const key = hash(Buffer.from(JSON.stringify([identity, entry.id, entry.source, inputHash, discoveryInputs.map(input => [input.source, input.hash])])));
-          let directory = session.directory('port/' + desc.id, key);
-          let output = path.join(directory, 'data.pma1');
+          const directory = session.directory('port/' + desc.id, key);
+          const output = path.join(directory, 'data.pma1');
           const previous = session.readManifest(directory);
           if (previous?.sourceHash === inputHash && previous.processor === identity) {
             if (previous.descriptor === null) { session.touch(directory); session.outcome('port:' + id, 'ordinary-choice'); continue; }
             if (await files.hash(output, 'output').catch(() => null) === previous.outputs['data.pma1']) {
+              session.portArtifactHashes[id] = previous.outputs['data.pma1'];
               session.touch(directory); session.outcome('port:' + id, 'reused-local'); resolved.set(id, output); continue;
             }
           }
-          if (fs.existsSync(directory)) directory = session.newDirectory('port/' + desc.id, key);
-          output = path.join(directory, 'data.pma1');
           const dependencies = [{ source: entry.source, hash: inputHash }, ...discoveryInputs.map(({ source, hash }) => ({ source, hash }))];
           let encoded, outcome = 'generated';
           const packaged = desc.outputs?.find(record => record.id === entry.id && record.source === entry.source && record.sourceSha256 === inputHash);
@@ -334,23 +335,20 @@ async function prepareForRun({ gameRoot, bundleRoot, descriptors, adapters = [],
             throw new Error('port input changed while preparing');
           if (declined) {
             const record = { id, key, source: entry.source, sourceHash: inputHash, processor: identity, dependencies, outcome: 'ordinary-choice', descriptor: null, outputs: {} };
-            session.data.results[path.relative(session.root, directory).split(path.sep).join('/')] = record;
-            session.markDirty();
-            session.touch(directory); session.outcome('port:' + id, 'ordinary-choice');
+            session.saveArtifact(directory, record);
+            session.outcome('port:' + id, 'ordinary-choice');
             continue;
           }
-          await fs.promises.mkdir(path.dirname(directory), { recursive: true });
-          const stage = await fs.promises.mkdtemp(path.join(path.dirname(directory), '.stage-'));
-          try {
+          const built = await session.produce('port/' + desc.id, key, async stage => {
             await fs.promises.writeFile(path.join(stage, 'data.pma1'), encoded, { flag: 'wx' });
             const outputHash = await files.hash(path.join(stage, 'data.pma1'), 'output');
-            files.writeManifest(stage, { id, key, source: entry.source, sourceHash: inputHash, processor: identity,
-              dependencies, outcome, descriptor: { id }, outputs: { 'data.pma1': outputHash } });
-            await fs.promises.rename(stage, directory);
-            files.publishManifest(stage, directory);
-            session.outcome('port:' + id, outcome);
-            resolved.set(id, output);
-          } finally { await fs.promises.rm(stage, { recursive: true, force: true }); }
+            return { id, key, source: entry.source, sourceHash: inputHash, processor: identity,
+              dependencies, outcome, descriptor: { id }, outputs: { 'data.pma1': outputHash } };
+          });
+          if (!built) break;
+          session.outcome('port:' + id, outcome);
+          session.portArtifactHashes[id] = built.manifest.outputs['data.pma1'];
+          resolved.set(id, path.join(built.directory, 'data.pma1'));
         } catch (error) { session.outcome('port:' + id, 'ordinary-failure', error.message); logger.warn(`[pmjs] port preparation ${id} unavailable: ${error.message}`); }
       }
     } catch (error) {
@@ -358,7 +356,6 @@ async function prepareForRun({ gameRoot, bundleRoot, descriptors, adapters = [],
       logger.warn(`[pmjs] port preparation ${desc.id} unavailable: ${error.message}`);
     }
   }
-  await files.save();
   return resolved;
 }
 
@@ -379,5 +376,57 @@ function reader(files, decompressArtifact, { hashes = {}, onInvalid = () => {} }
     catch { onInvalid(name); return null; }
   };
 }
-module.exports = { buildPortPreparation, verifyPortDescriptor, prepareForRun, reader,
+
+const processorDiscovery = options => options.portDescriptors?.length ? [] :
+  [...new Set([...discoverBundledProcessors(options.bundleRoot), ...discoverAdapterProcessors(options.adapters)])].sort();
+
+function processorInputs(options, session) {
+  const prior = session.reuse?.needsPort ? null : session.reuse?.processorInputs;
+  const discoveredProcessors = processorDiscovery(options);
+  const files = session.processorFiles || Object.keys(prior?.processorHashes || {});
+  const processorHashes = {};
+  for (const file of [...new Set([...discoveredProcessors, ...files])].sort())
+    processorHashes[file] = hash(fs.readFileSync(file));
+  for (const file of files) {
+    const expected = prior ? prior.processorHashes[file] : session.files.receipts[file]?.hash;
+    if (expected !== processorHashes[file]) throw new Error('processor file hash mismatch: ' + file);
+  }
+  return { discoveredProcessors, processorHashes,
+    portDependencies: prior?.portDependencies || [...(session.portDependencies?.values() || [])],
+    portDiscoveries: prior?.portDiscoveries || session.portDiscoveries || [] };
+}
+
+async function validateProcessors(options, data, checks) {
+  const { verifyDependency } = checks;
+  const { native, gameRoot, cacheRoot } = options;
+  if (JSON.stringify(data.discoveredProcessors) !== JSON.stringify(processorDiscovery(options)))
+    throw new Error('processor discovery changed');
+  for (const [file, expected] of Object.entries(data.processorHashes))
+    if (hash(await fs.promises.readFile(file)) !== expected) throw new Error('processor file changed: ' + file);
+  for (const dependency of data.portDependencies) {
+    if (!dependency || typeof dependency.source !== 'string' || !/^[a-f0-9]{64}$/.test(dependency.hash || ''))
+      throw new Error('invalid port source dependency');
+    const resolve = () => native.assets.sourcePath?.(dependency.source) || path.join(gameRoot, dependency.source);
+    if (!await verifyDependency(dependency, resolve))
+      throw new Error('port source changed: ' + dependency.source);
+  }
+  if (data.portDiscoveries.length) {
+    const files = await inventory(gameRoot, native, cacheRoot, options.sourceRoots);
+    checks.inventory = files;
+    for (const discovery of data.portDiscoveries) {
+      if (!Object.hasOwn(data.processorHashes, discovery.processor)) throw new Error('invalid port discovery processor');
+      delete require.cache[discovery.processor];
+      const processor = loadProcessor(discovery.processor);
+      const inputs = [];
+      const outputs = selectedOutputs(processor, files,
+        source => native.assets.sourcePath?.(source) || path.join(gameRoot, source),
+        (source, file, bytes) => inputs.push({ source, hash: hash(bytes) }));
+      if (JSON.stringify(outputs.map(({ id, source }) => ({ id, source }))) !== JSON.stringify(discovery.outputs) ||
+          JSON.stringify(inputs) !== JSON.stringify(discovery.inputs))
+        throw new Error('port source discovery changed');
+    }
+  }
+}
+
+module.exports = { processorInputs, validateProcessors, buildPortPreparation, verifyPortDescriptor, prepareForRun, reader,
   loadProcessor, selectedOutputs, relative, discoverAdapterProcessors, discoverBundledProcessors };

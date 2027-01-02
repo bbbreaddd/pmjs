@@ -69,7 +69,7 @@ test('native tile replay rejects conflicting overlaps, releases tile cache, and 
   // Budget refusal must not be exported as a portable negative decision.
   const budgetFixture = fixture(t);
   budgetFixture.native.assets.processTiles = async () => {
-    throw Object.assign(new Error('tile packing exceeds the working storage budget'), { code: 'PMJS_TILE_UNSUPPORTED' });
+    throw Object.assign(new Error('message wording changed'), { code: 'PMJS_TILE_UNSUPPORTED', reasonCode: 'tile-budget' });
   };
   const budgetRefused = await prepareMaps(budgetFixture);
   assert.equal(budgetRefused.refused, 1);
@@ -148,7 +148,7 @@ for (const encrypted of [false, true]) test('catalog rebinds relocated tile sour
   const jobs = f.jobs;
   const options = publish('random-two');
   t.mock.method(fs, 'statfsSync', () => ({ type: 0x65735546 }));
-  const reads = t.mock.method(fs, 'createReadStream');
+  const reads = t.mock.method(fs, 'openSync');
   const identities = t.mock.method(native.assets, 'sourceIdentity');
   drift = true;
   const warm = await loadCatalog(options);
@@ -161,6 +161,11 @@ for (const encrypted of [false, true]) test('catalog rebinds relocated tile sour
     3, 'one source identity capture during catalog rebinding plus two fixture installation checks');
   assert.equal(warm.needsPreparation, false);
   assert.equal(f.jobs, jobs);
+  reads.mock.resetCalls();
+  const repeated = await loadCatalog(options);
+  assert.equal(repeated?.needsPreparation, false);
+  assert.ok(!reads.mock.calls.some(call => call.arguments[0] === path.join(mounted, tile)));
+  repeated.releaseCacheLease();
   const changedOptions = publish('random-three', '// changed plugin');
   const changed = await loadCatalog(changedOptions);
   assert.equal(changed.needsMaps, true);
@@ -175,53 +180,96 @@ for (const encrypted of [false, true]) test('catalog rebinds relocated tile sour
   after.releaseCacheLease();
 });
 
-test('native tile repair appends only rejected maps and retains a usable partial catalog', async t => {
-  const { loadCatalog } = require('../../runner/preparation/catalog.cjs');
-  const f = fixture();
-  fs.writeFileSync(path.join(f.gameRoot, 'data/Map002.json'), JSON.stringify({ ...f.map, events: [null] }));
-  const assets = f.native.assets;
-  assets.installPreparedCatalog = assets.installDerivedCatalog = () => ({ accepted: [], rejected: [] });
-  let rejected, installed = [];
+test('maps with identical visuals install and repair one shared tile set', async t => {
+  const f = fixture(t);
+  fs.writeFileSync(path.join(f.gameRoot, 'data/Map002.json'), JSON.stringify({ ...f.map, note: 'different story' }));
   const batches = [];
-  assets.installTileSets = (entries, capture, detailed, append) => {
-    if (!append) installed = [];
+  f.native.assets.installTileSets = entries => {
+    const ids = entries.map(entry => entry.identity);
+    batches.push(ids);
+    return batches.length === 1
+      ? { accepted: [], rejected: ids.map(id => ({ id, reason: 'fixture rejection' })) }
+      : { accepted: ids, rejected: [] };
+  };
+  const maps = await prepareMaps(f);
+  const id = maps.index[1].identity;
+  assert.equal(maps.index[2].identity, id);
+  assert.deepEqual(batches, [[id], [id]]);
+  assert.equal(maps.entries.length, 1);
+  assert.equal(maps.installed, 2);
+  assert.equal(f.jobs, 2);
+});
+
+for (const incremental of [false, true]) test(incremental
+  ? 'incremental tile repair preserves the changed map when a retained map is rejected'
+  : 'native tile repair appends only rejected maps and retains a usable partial catalog', async t => {
+  const { loadCatalog } = require('../../runner/preparation/catalog.cjs');
+  const f = fixture(t), assets = f.native.assets;
+  fs.writeFileSync(path.join(f.gameRoot, 'data/Map002.json'), JSON.stringify({ ...f.map, events: [null] }));
+  assets.installPreparedCatalog = assets.installDerivedCatalog = () => ({ accepted: [], rejected: [] });
+  const installed = new Set(), batches = [];
+  let rejected;
+  assets.installTileSetCatalog = assets.installTileSets = (entries, capture, detailed, append) => {
+    if (!append) installed.clear();
     batches.push(entries.map(entry => entry.identity));
-    rejected ||= entries.at(-1)?.identity;
+    if (!incremental) rejected ||= entries.at(-1)?.identity;
     const accepted = entries.filter(entry => entry.identity !== rejected);
     for (const entry of accepted) {
-      entry.pageIdentities = ['page'];
-      entry.snapshotIdentities = ['snapshot'];
+      if (capture) {
+        entry.pageIdentities = ['page'];
+        entry.snapshotIdentities = ['snapshot'];
+      }
+      installed.add(entry.identity);
     }
-    installed.push(...accepted.map(entry => entry.identity));
     return { accepted: accepted.map(entry => entry.identity),
       rejected: entries.filter(entry => entry.identity === rejected).map(entry => ({ id: entry.identity, reason: 'fixture rejection' })) };
   };
-  assets.installTileSetCatalog = entries => {
-    assert.deepEqual(entries.map(entry => entry.identity), installed);
-    return { accepted: installed, rejected: [] };
-  };
   const options = { ...f, images: false, maps: true, fastStartup: true };
-  const result = await prepareGameAssets(options);
-  assert.deepEqual(batches.map(batch => batch.length), [2, 1]);
-  assert.deepEqual(batches[1], [rejected]);
-  assert.equal(f.jobs, 3);
+  let reuse;
+  if (incremental) {
+    const cold = await prepareGameAssets(options);
+    cold.releaseCacheLease();
+    rejected = cold.maps.index[2].identity;
+    fs.writeFileSync(path.join(f.gameRoot, 'data/Map001.json'), JSON.stringify({ ...f.map, data: [2, ...f.map.data.slice(1)] }));
+    reuse = await loadCatalog({ ...options, allowPartial: true });
+    assert.deepEqual([...reuse.mapChanges], ['Map001.json']);
+    batches.length = 0;
+  }
+  const result = await prepareGameAssets({ ...options, reuse });
+  assert.deepEqual(batches.map(batch => batch.length), incremental ? [1, 1, 1] : [2, 1]);
+  assert.deepEqual(batches.at(-1), [rejected]);
+  assert.equal(f.jobs, incremental ? 4 : 3);
   assert.equal(result.maps.installed, 1);
   assert.deepEqual(Object.keys(result.maps.index), ['1']);
+  assert.deepEqual([...installed], [result.maps.index[1].identity]);
   assert.equal(result.catalogSaved, true);
   result.releaseCacheLease();
-  const originalStat = fs.promises.stat;
-  t.mock.method(fs.promises, 'stat', async (file, options) => {
-    const stat = await originalStat(file, options);
-    return options?.bigint && file.startsWith(f.gameRoot) ? { ...stat, ino: stat.ino + 1n } : stat;
-  });
+  const originalStat = fs.statSync;
+  const drift = (file, options) => {
+    const stat = originalStat(file, options);
+    if (options?.bigint && file.startsWith(f.gameRoot)) ++stat.ino;
+    return stat;
+  };
+  t.mock.method(fs, 'statSync', drift);
+  t.mock.method(fs.promises, 'stat', async (file, options) => drift(file, options));
   t.mock.method(fs, 'statfsSync', () => ({ type: 0x65735546 }));
-  const reads = t.mock.method(fs, 'createReadStream');
-  const warm = await loadCatalog(options);
-  assert.equal(warm.maps.entries.length, 1);
-  assert.equal(reads.mock.callCount(), 0, 'FUSE inode changes do not rehash map or fallback dependencies');
-  assert.equal(warm.maps.ordinaryFailures[0].source, 'Map002.json');
-  assert.equal(warm.maps.ordinaryFailures[0].kind, 'installation');
-  warm.releaseCacheLease();
+  const reads = t.mock.method(fs, 'openSync');
+  const warm = await loadCatalog({ ...options, allowPartial: true });
+  assert.equal(warm.needsPreparation, true);
+  assert.deepEqual([...warm.mapChanges], ['Map002.json']);
+  assert.deepEqual(warm.maps.index, result.maps.index);
+  assert.deepEqual(warm.maps.entries.map(entry => entry.identity), [result.maps.index[1].identity]);
+  assert.ok(!reads.mock.calls.some(call => call.arguments[0] === path.join(f.gameRoot, 'data/Map001.json')),
+    'FUSE inode changes do not rehash retained map dependencies');
+  rejected = 'none';
+  const recovered = await prepareGameAssets({ ...options, reuse: warm });
+  recovered.releaseCacheLease();
+  assert.equal(recovered.maps.installed, 2);
+  assert.equal(recovered.maps.retained, 1);
+  assert.equal(recovered.maps.generated, 1);
+  const hit = await loadCatalog(options);
+  assert.equal(hit.needsPreparation, false);
+  hit.releaseCacheLease();
   fs.appendFileSync(path.join(f.gameRoot, 'data/Map002.json'), ' ');
   assert.equal(await loadCatalog(options), null);
 });
@@ -258,6 +306,12 @@ test('encrypted tile snapshots persist validated receipts and recover from corru
   assert.equal((await prepareMaps({ ...f, verifyHashes: true })).snapshotDecryptions, 1);
 
   fs.writeFileSync(system, JSON.stringify({ ...settings, gameTitle: 'Changed settings' }));
-  assert.equal((await prepareMaps(f)).snapshotDecryptions, 1);
-  assert.equal((await prepareMaps(f)).snapshotReceiptHits, 1);
+  const renamed = await prepareMaps(f);
+  assert.equal(renamed.compilationHits, 1);
+  assert.equal(renamed.snapshotDecryptions, 0);
+  assert.equal(renamed.snapshotReceiptHits, 1);
+  fs.writeFileSync(system, JSON.stringify({ ...settings, encryptionKey: 'ee'.repeat(16) }));
+  const changedKey = await prepareMaps(f);
+  assert.equal(changedKey.snapshotReceiptHits, 0);
+  assert.equal(changedKey.installed, 0);
 });

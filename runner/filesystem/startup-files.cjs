@@ -19,7 +19,7 @@ function startupFiles(file, generation, verify = false) {
   } catch { /* First launch, upgrade or damaged receipt requires content hashing. */ }
   const files = {}, filesystemTypes = new Map();
   const stats = { hashedFiles: 0, hashedBytes: 0, reusedFiles: 0 };
-  function hash(name) {
+  function hash(name, readInput) {
     name = path.resolve(name);
     const before = fs.statSync(name, { bigint: true });
     if (!before.isFile()) throw new Error('startup input is not a regular file: ' + name);
@@ -28,6 +28,15 @@ function startupFiles(file, generation, verify = false) {
       files[name] = cached; ++stats.reusedFiles; return cached.hash;
     }
     const signature = identity(before);
+    if (readInput) {
+      const checksum = readInput();
+      if (!checksum || identity(fs.statSync(name, { bigint: true })) !== signature)
+        throw new Error('startup input changed while hashing');
+      files[name] = { identity: signature, hash: checksum };
+      ++stats.hashedFiles;
+      stats.hashedBytes += Number(before.size);
+      return checksum;
+    }
     const descriptor = fs.openSync(name, 'r');
     let checksum;
     try {

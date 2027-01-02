@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { readDatabase } = require('../helpers/preparation-db.cjs');
 const { temporaryDirectory } = require('../helpers/temp.cjs');
 const { preparationLocks } = require('../helpers/preparation-lock.cjs');
 
@@ -34,12 +35,21 @@ function cachePath(f) {
   return path.join(f.cacheRoot, 'preparation-v1', crypto.createHash('sha256').update(JSON.stringify(path.resolve(f.gameRoot))).digest('hex').slice(0,16));
 }
 
-function stateFile(f) { return path.join(cachePath(f), 'preparation-state.json'); }
+function stateFile(f) { return path.join(cachePath(f), 'preparation.sqlite'); }
 
 function manifests(f) {
   if (!fs.existsSync(stateFile(f))) return [];
-  return Object.keys(JSON.parse(fs.readFileSync(stateFile(f))).data.results)
+  return Object.keys(readDatabase(cachePath(f)).data.results)
     .filter(name => name.startsWith('entries/')).map(name => path.join(cachePath(f), name, 'manifest.json'));
+}
+
+function coarseTimestamp(t, file) {
+  const same = fs.statSync(file, { bigint: true });
+  same.ctimeNs = same.mtimeNs = 1000000000n;
+  for (const name of ['lstatSync', 'statSync']) {
+    const stat = fs[name];
+    t.mock.method(fs, name, (name, opts) => name === file && opts?.bigint ? same : stat(name, opts));
+  }
 }
 
 function encryptedFixture(engine = 'MZ') {
@@ -92,4 +102,4 @@ function encryptedFixture(engine = 'MZ') {
   return { ...f, encrypt, audio, encryptedImage, encryptedAudio, systemFile, get jobs() { return f.jobs; }, get installs() { return f.installs; } };
 }
 
-module.exports = { PNG, fixture, manifests, cachePath, encryptedFixture, stateFile };
+module.exports = { PNG, fixture, coarseTimestamp, manifests, cachePath, encryptedFixture };

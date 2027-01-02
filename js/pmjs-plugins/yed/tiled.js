@@ -12,7 +12,7 @@
     fallback: 'guest animation updates with full tile repaint'
   });
 
-  var lowerCase = ''.toLowerCase;
+  var lowerCase = ''.toLowerCase, arraySort = Array.prototype.sort, bind = Function.prototype.bind;
   PMJS.plugins.optimizeMethod({
     plugin: 'YED_Tiled', id: 'tilemap.yed-half-tile', owner: 'plugins/yed/tiled',
     phaseKey: 'tilemap.yed-half-tile', fallback: 'parse the half-tile parameter on each query',
@@ -38,6 +38,43 @@
         return parsed;
       }
       return isHalfTile;
+    }
+  });
+
+  var levelId = 'tilemap.yed-map-level-variable';
+  PMJS.plugins.installOptimization('YED_Tiled', {
+    id: levelId, owner: 'plugins/yed/tiled',
+    fallback: 'parse the map level variable on every query',
+    phaseKey: levelId,
+    install: function() {
+      if (!PMJS.optimizations.isEnabled(levelId) || typeof Game_Map !== 'function') return;
+      var prototype = Game_Map.prototype, property;
+      for (; prototype; prototype = Object.getPrototypeOf(prototype)) {
+        property = Object.getOwnPropertyDescriptor(prototype, 'currentMapLevel');
+        if (property) break;
+      }
+      var original = property?.get;
+      if (!property?.configurable ||
+          !PMJS.methods.matchesSource(original, 'cd9c0d777cfc22b9405f01ae0b87db05fc8bc5d215aa81e858f0cba04439ef27')) return;
+      var parseLevel = globalThis.parseInt, previous, variable;
+      if (!/\[native code\]/.test(PMJS.methods.sourceOf(parseLevel))) return;
+      function readCurrentMapLevel() {
+        var parameters = YED_TiledParameters;
+        var parse = globalThis.parseInt;
+        var parameter = parameters['Map Level Variable'];
+        var id;
+        if (parse === parseLevel && typeof parameter === 'string') {
+          if (parameter !== previous) {
+            variable = parse(parameter);
+            previous = parameter;
+          }
+          id = variable;
+        } else id = parse(parameter);
+        return id ? $gameVariables.value(id) : this._currentMapLevel;
+      }
+      Object.defineProperty(prototype, 'currentMapLevel', Object.assign(property, {get: readCurrentMapLevel}));
+      PMJS.plugins.yedMapLevel = Object.freeze({method: readCurrentMapLevel, original: original});
+      return true;
     }
   });
 
@@ -119,7 +156,7 @@
     var effective = Object.assign({}, original);
     var disabled = new WeakSet();
     var retained = PMJS.yedRetainedTiles;
-    var animationChecksSupport = retained.animationChecksSupport;
+    var checksSupport = retained.checksSupport;
     var painting = PMJS.optimizations.isEnabled(paintingId);
     var animation = painting && PMJS.optimizations.isEnabled(animationId);
     if (!painting && PMJS.optimizations.isEnabled(animationId)) {
@@ -166,23 +203,40 @@
     function eligible(instance) {
       return methodsEligible(instance) && dataEligible(instance);
     }
-    function animationEligible(instance) {
+    function ownValidation(instance, name) {
       return methodsEligible(instance) &&
-        (typeof animationChecksSupport === 'function' && animationChecksSupport() || dataEligible(instance));
+        (typeof checksSupport === 'function' && checksSupport(name) || dataEligible(instance));
     }
     function coordinates(instance) {
       var camera = instance.origin;
       return [Math.floor(((instance.roundPixels ? Math.floor(camera.x) : camera.x) - (instance._margin || 0)) / instance._tileWidth),
         Math.floor(((instance.roundPixels ? Math.floor(camera.y) : camera.y) - (instance._margin || 0)) / instance._tileHeight)];
     }
-    function prepare(instance) {
-      if (!eligible(instance)) return false;
+    function prepare(instance, checked) {
+      if (!checked && !ownValidation(instance, 'prepare')) return false;
       var window = coordinates(instance);
       if (!retained.prepare(instance, window[0], window[1])) {
         deactivate(instance, 'retained tile preparation rejected');
         return false;
       }
-      instance._sortChildren();
+      if (!alreadySorted(instance.children)) instance._sortChildren();
+      return true;
+    }
+    function alreadySorted(children) {
+      if (!Array.isArray(children) || children.length < 32 ||
+          children.sort !== arraySort || Function.prototype.bind !== bind) return false;
+      var child = children[0];
+      if (!child) return false;
+      var z = child.z || 0, y = child.y || 0, priority = child.priority || 0;
+      for (var index = 1; index < children.length; index++) {
+        var next = children[index];
+        if (!next) return false;
+        var nextZ = next.z || 0, nextY = next.y || 0, nextPriority = next.priority || 0;
+        var order = z !== nextZ ? z - nextZ : y !== nextY ? y - nextY :
+          priority !== nextPriority ? priority - nextPriority : child.spriteId - next.spriteId;
+        if (order > 0) return false;
+        child = next; z = nextZ; y = nextY; priority = nextPriority;
+      }
       return true;
     }
     function wrap(name, operation, check) {
@@ -199,6 +253,20 @@
       prototype[name] = effective[name] = wrapped;
     }
     if (painting) {
+      prototype.hideOnLevel = effective.hideOnLevel = function(level) {
+        var layers = this._layers, data = this.tiledData;
+        if (Array.isArray(layers) && data && Array.isArray(data.layers)) {
+          var index = 0;
+          for (; index < layers.length; index++) {
+            var meta = layers[index] && data.layers[layers[index].layerId];
+            if (!meta || meta.properties &&
+                (meta.properties.hasOwnProperty !== Object.prototype.hasOwnProperty ||
+                 Object.prototype.hasOwnProperty.call(meta.properties, 'hideOnLevel'))) break;
+          }
+          if (index === layers.length) return;
+        }
+        return original.hideOnLevel.call(this, level);
+      };
       prototype._paintPriorityTile = effective._paintPriorityTile = function() {
         var index = this._priorityTilesCount;
         if (index === this._priorityTiles.length) PMJS.yedPriorityUpdates?.ensureCapacity?.(this, index + 1);
@@ -206,18 +274,21 @@
         if (this._priorityTilesCount > index) retained.activatePriorityTile(this, this._priorityTiles[index]);
         return result;
       };
-      wrap('_paintAllTiles', function(x, y) { return retained.paint(this, x, y); });
+      wrap('_paintAllTiles', function(x, y) { return retained.paint(this, x, y); },
+        function(instance) { return ownValidation(instance, 'paint'); });
       wrap('_updateLayerPositions', function(x, y) { return retained.updatePositions(this, x, y); });
-      if (animation) wrap('_updateAnim', function() { return retained.updateAnimation(this, original._updateAnimFrames); }, animationEligible);
+      if (animation) wrap('_updateAnim', function() { return retained.updateAnimation(this, original._updateAnimFrames); },
+        function(instance) { return ownValidation(instance, 'updateAnimation'); });
       wrap('updateTransform', function() {
-        if (!prepare(this)) return false;
+        if (!prepare(this, true)) return false;
+        if (retained.prepareObjectView) retained.prepareObjectView(this, retained.priorityObjects(this));
         PIXI.Container.prototype.updateTransform.call(this);
         return true;
-      });
+      }, function(instance) { return ownValidation(instance, 'prepare'); });
       prototype._paintAnimTiles = function(pending) {
-        if (!eligible(this)) return;
+        if (!ownValidation(this, 'prepare')) return;
         if (pending) this._pmjsChangedAnimKeys = Object.assign(this._pmjsChangedAnimKeys || Object.create(null), pending);
-        prepare(this);
+        prepare(this, true);
       };
       prototype._pmjsPrepareTiles = function() { return prepare(this); };
       if (typeof pmjsPixiRenderPreflight !== 'undefined') {
@@ -240,7 +311,18 @@
   }
 
   var reflectionId = 'tilemap.yed-reflection-sprites';
-  var normalCharacters;
+  var normalCharacters, capturedReflection;
+  PMJS.plugins.captureYedReflection = function(constructor) { capturedReflection = constructor; };
+  PMJS.phases.on('beforePlugins', reflectionId, function() {
+    PMJS.plugins.interceptLoad('YED_Tiled', reflectionId, function(next) {
+      return next(function(source) {
+        if (!PMJS.optimizations.isEnabled(reflectionId) ||
+            !PMJS.methods.matchesText(source, '2d211e706fee1f472553345d14cf976146ca33f6261188d98147094766584075')) return source;
+        return source.replace('return Sprite_CharacterReflect;',
+          'PMJS.plugins.captureYedReflection(Sprite_CharacterReflect);\n\t    return Sprite_CharacterReflect;');
+      });
+    });
+  });
   PMJS.plugins.onLoading('YED_Tiled', reflectionId, function() {
     normalCharacters = typeof Spriteset_Map === 'function' ? Spriteset_Map.prototype.createCharacters : null;
   });
@@ -260,7 +342,14 @@
       if (mismatch) {
         PMJS.optimizations.refuse(reflectionId, 'unrecognized reflection composition', mismatch); return;
       }
-      var states = new WeakMap(), creationEligible, reflectionConstructor, reflectionType;
+      var states = new WeakMap(), creationEligible, effectVersion, reflectionConstructor, reflectionType;
+      function captureType(constructor) {
+        var p = constructor.prototype;
+        reflectionConstructor = constructor;
+        reflectionType = { prototype: p, update: p.update, reflect: p.updateReflect,
+          position: p.updatePosition, initialize: p.initialize, setCharacter: p.setCharacter };
+        stats.captured = true;
+      }
       var requests = new WeakMap();
       for (var name of ['requestBalloon', 'requestAnimation']) {
         var request = Game_CharacterBase.prototype[name];
@@ -285,7 +374,7 @@
           character._balloonId > 0 || character._animationId > 0 ||
           character._balloonPlaying || character._animationPlaying || hasHorrorFilter(character);
       }
-      var stats = { captured: false, deferred: 0, restored: 0, effectsWithoutMirror: 0 };
+      var stats = { captured: false, deferred: 0, restored: 0, effectsWithoutMirror: 0, idleScansAvoided: 0 };
       function mapId(map) { return typeof map.mapId === 'function' ? map.mapId() : undefined; }
       function idle(state) {
         var map = globalThis.$gameMap;
@@ -324,6 +413,7 @@
         }
       }
       function reconcile(spriteset, state) {
+        if (!state.sprites.length) return;
         var inactive = idle(state);
         for (var i = 0; i < state.sprites.length; i++) {
           var entry = state.sprites[i], sprite = entry.sprite;
@@ -361,13 +451,7 @@
             entry.character = entry.sprite._character;
             entry.peer = peers.get(entry.character);
           }
-          if (!reflectionConstructor) {
-            reflectionConstructor = sprites[0].sprite.constructor;
-            var p = reflectionConstructor.prototype;
-            reflectionType = { prototype: p, update: p.update, reflect: p.updateReflect,
-              position: p.updatePosition, initialize: p.initialize, setCharacter: p.setCharacter };
-            stats.captured = true;
-          }
+          if (!reflectionConstructor) captureType(sprites[0].sprite.constructor);
           var holder = new PIXI.Container();
           holder.visible = false;
           spriteset.addChild(holder);
@@ -484,6 +568,7 @@
           if (peer.update === updatePeer) delete peer.update;
         }
       }
+      var emptyModelContext;
       function installEmptyReflectionUpdate() {
         var map = Game_Map.prototype, width = map.tileWidth, height = map.tileHeight;
         var tiled = map.isTiledMap, half = map.isHalfTile;
@@ -494,12 +579,14 @@
             !PMJS.methods.matchesSource(half, 'd70c76e7841074447fc5ccd4295d0e2a5fb2a71d8a7bdb1860b15ab93fe5ac0b', PMJS.plugins.yedHalfTile)) return;
         var original = model;
         stats.emptyUpdates = 0;
+        emptyModelContext = function(current) {
+          return current && current.isOnReflection === query && current.tileWidth === width &&
+            current.tileHeight === height && current.isTiledMap === tiled && current.isHalfTile === half &&
+            current.tiledData && Array.isArray(current._reflection) && !current._reflection.length &&
+            creationEligible();
+        };
         model = Game_CharacterBase.prototype.updateReflection = function() {
-          var current = $gameMap;
-          if (current && current.isOnReflection === query && current.tileWidth === width &&
-              current.tileHeight === height && current.isTiledMap === tiled && current.isHalfTile === half &&
-              current.tiledData && Array.isArray(current._reflection) && !current._reflection.length &&
-              Array.isArray(this.reflections) && !this.reflections.length && creationEligible()) {
+          if (Array.isArray(this.reflections) && !this.reflections.length && emptyModelContext($gameMap)) {
             stats.emptyUpdates++;
             return;
           }
@@ -507,16 +594,21 @@
         };
       }
       PMJS.plugins.yedReflectionSprites = {
-        deferCreation: function(eligible) {
+        canSkipEmptyModels: function(map) {
+          return !!emptyModelContext && Game_CharacterBase.prototype.updateReflection === model && emptyModelContext(map);
+        },
+        deferCreation: function(eligible, version) {
           if (creationEligible || typeof eligible !== 'function' ||
               typeof normalCharacters !== 'function' || typeof Sprite !== 'function') return null;
           creationEligible = eligible;
+          effectVersion = typeof version === 'function' ? version : null;
           installEmptyReflectionUpdate();
           captureEffectMethods();
           return { diagnostics: function() { return Object.assign({}, stats); } };
         }
       };
       var wrapped = prototype.createCharacters = function() {
+        if (capturedReflection && !reflectionConstructor) captureType(capturedReflection);
         var state = { map: globalThis.$gameMap, mapId: mapId($gameMap), tilemap: this._tilemap };
         var counter = typeof Sprite === 'function' && Object.getOwnPropertyDescriptor(Sprite, '_counter');
         if (creationEligible && creationEligible() && typeUnchanged() && idle(state) &&
@@ -554,22 +646,34 @@
           state = null;
         }
         if (state && state.deferred) {
-          var all = !creationEligible() || !typeUnchanged() || !idle(state) || !modelsUnchanged(state.characters);
+          var all = !creationEligible() || !typeUnchanged() || !idle(state);
+          var pending = -1;
+          var version = !all && !state.sprites.length && effectVersion ? effectVersion(state.map) : undefined;
+          if (version !== undefined && version === state.idleEffectVersion) {
+            stats.idleScansAvoided++;
+            return update.apply(this, arguments);
+          }
+          state.idleEffectVersion = undefined;
           if (!all) {
-            var index = -1;
             for (var i = 0; i < state.characters.length; i++) {
-              if (state.slots[i] || !effectPending(state, state.characters[i])) continue;
-              if (index >= 0) { index = -1; break; }
-              index = i;
+              var character = state.characters[i];
+              if (character.updateReflection !== model) {
+                all = true;
+                break;
+              }
+              if (pending !== -2 && !state.slots[i] && effectPending(state, character)) {
+                pending = pending === -1 ? i : -2;
+              }
             }
-            var effect = index >= 0 && effectPeer(this, state, index);
+            if (!all && pending === -1) {
+              state.idleEffectVersion = version;
+              reconcile(this, state);
+              return update.apply(this, arguments);
+            }
+            var effect = !all && pending >= 0 && effectPeer(this, state, pending);
             if (effect) {
               reconcile(this, state);
               return updateWithoutMirror(this, state, effect, arguments);
-            }
-            if (index < 0 && i === state.characters.length) {
-              reconcile(this, state);
-              return update.apply(this, arguments);
             }
           }
           materialize(this, state, all);

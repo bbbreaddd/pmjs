@@ -95,6 +95,12 @@ test('priority reuse, animations, children, filter sources and active effects ke
   const child = map.children[0];
   child.layerId = 1; child._hiding = false; map.update();
   assert.equal(child.visible, true);
+  const active = context.PMJS.yedPriorityUpdates.diagnostics().skipped;
+  map.update();
+  assert.equal(context.PMJS.yedPriorityUpdates.diagnostics().skipped, active + 2);
+  child.visible = false;
+  map.update();
+  assert.equal(child.visible, true);
   child.layerId = -1; child._hiding = true; map.update();
   assert.equal(child.visible, false);
   child._animationSprites.push({ ticks: 0 }); map.update();

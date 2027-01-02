@@ -143,6 +143,42 @@ function guestFixture(early, patch = '', argv = []) {
   return { ...f, scope, start: () => scope.PMJS.rpgmaker.start() };
 }
 
+test('published native movie loaders supersede only complete reviewed legacy pairs', async () => {
+  const f = guestFixture(`globalThis.$modLoader = {
+    overlayFS: { movies: { type: 'dir', children: { 'override.webm': { type: 'file' } } } },
+    $runScripts: async name => {
+    if (name === 'pre_window_onload') {
+      Object.assign(PIXI.VideoBaseTexture, legacyPixi);
+      Object.assign(Graphics, legacyGraphics);
+    }
+  } };
+  globalThis._vfs_resolve_file = async () => Buffer.from('published movie');
+  _modLoader_install_debugger_vfs().then(_start_game);`);
+  f.write('movies/override.webm', 'original movie');
+  const originalFromUrl = function(source) { return f.native.fs.readBytes(source).toString('utf8'); };
+  const originalPlayVideo = function() {};
+  const legacyPixi = { fromUrl() {}, destroy() {} };
+  const legacyGraphics = { _playVideo() {}, _onVideoEnd() {} };
+  const recognized = new Map([
+    [legacyPixi.fromUrl, '1229ca1d2f3b5d2ba51b5a3ee75696610f872245786c5a88f1a4145cab5f086a'],
+    [legacyPixi.destroy, '2dd3596dcb63bb2a4e061027924673ddcd6b8bc3f2b1adbcdc00169660885cc2'],
+    [legacyGraphics._playVideo, '6f48a345ddc009e90e6be7ac382cc210483a92d10bc06f91ce33c6a78a4d5b47']
+  ]);
+  f.scope.PMJS.methods = { matchesSource: (method, source) => recognized.get(method) === source };
+  f.native.media = { loadVideoAsync() {} };
+  f.scope.PIXI = { VideoBaseTexture: { fromUrl: originalFromUrl } };
+  f.scope.Graphics = { _playVideo: originalPlayVideo, _onVideoEnd() {} };
+  f.scope.legacyPixi = legacyPixi;
+  f.scope.legacyGraphics = legacyGraphics;
+  const video = f.scope.PIXI.VideoBaseTexture;
+  await f.start();
+  assert.strictEqual(video.fromUrl, originalFromUrl);
+  assert.equal(video.fromUrl('movies/override.webm'), 'published movie');
+  assert.equal(Object.hasOwn(video, 'destroy'), false);
+  assert.strictEqual(f.scope.Graphics._playVideo, legacyGraphics._playVideo);
+  assert.strictEqual(f.scope.Graphics._onVideoEnd, legacyGraphics._onVideoEnd);
+});
+
 test('mod qualification pins hooks and loader code while normalizing randomized plugin identities', async () => {
   const source = `globalThis.$modLoader = { knownMods: new Map([['helper', {json: {id:'helper',version:'1',_flags:['randomize_plugin_name']},plugins:['js/plugins/'+randomPlugin+'.js']}]]),
     $execScripts: {pre_window_onload:[{req:false,data:hookBody}]}, overlayFS:{}, $runScripts:async()=>{} };
@@ -622,7 +658,8 @@ test('runner defers preparation until OneLoader publishes the startup overlay an
     const randomName = crypto.randomBytes(32).toString('hex');
     const entries = [
       { path: 'js/plugins/' + randomName + '.js', bytes: Buffer.from('plugin') },
-      { path: 'img/pictures/a.png', bytes: replacement }
+      { path: 'img/pictures/a.png', bytes: replacement },
+      { path: 'languages/help.yaml', bytes: Buffer.from('revision: ' + launch) }
     ];
     const aliases = { ['js/plugins/' + randomName + '.js']: '@assistant/0' };
     const early = await f.native.runtime.oneLoader.publish(entries.slice(0, 1), aliases);

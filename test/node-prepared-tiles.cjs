@@ -118,6 +118,14 @@ async function main() {
 
   const rectangles = [[0,0,32,32],[32,0,32,32],[64,0,32,32],[480,480,32,32],[0,0,16,16],[16,16,16,16]];
   const directory = path.join(root,'set'); fs.mkdirSync(directory);
+  await assert.rejects(native.assets.processTiles([
+    { file: path.join(root, 'snapshot.png'), rectangles: [[511, 511, 32, 32]] }
+  ], directory), { code: 'PMJS_TILE_UNSUPPORTED', reasonCode: 'inexact-rectangle' });
+  const unreadable = path.join(root, 'undecodable.png');
+  fs.writeFileSync(unreadable, 'invalid PNG');
+  await assert.rejects(native.assets.processTiles([
+    { file: unreadable, rectangles: [[0, 0, 8, 8]] }
+  ], directory), error => error.code === 'PMJS_TILE_UNSUPPORTED' && error.reasonCode === undefined);
   const descriptor = await native.assets.processTiles([{file:path.join(root,'snapshot.png'),rectangles}],directory);
   assert.equal(await native.assets.processTiles([{file:path.join(root,'snapshot.png'),rectangles}],directory,descriptor),rectangles.length);
   assert.equal(descriptor.version,1);

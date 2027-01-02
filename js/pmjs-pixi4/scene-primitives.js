@@ -188,6 +188,15 @@ function pmjsReleaseSceneResources(root, seen) {
   if (seen.has(root)) return 0;
   seen.add(root);
   var released = 0;
+  var tileRows = PMJS.pixi4.priorityTileRows?.get(root);
+  if (tileRows) {
+    for (var group of tileRows.groups.values()) {
+      if (!group._pmjsNativeLayer) continue;
+      pmjsReleaseNativeGeometry(group, 'tile');
+      released++;
+    }
+    tileRows.groups.clear();
+  }
   var window = PMJS.pixi4.tileWindow && PMJS.pixi4.tileWindow(root);
   if (window && window.animatedLayer) released += pmjsReleaseSceneResources(window.animatedLayer, seen);
   if (root._pmjsNativeLayer) {

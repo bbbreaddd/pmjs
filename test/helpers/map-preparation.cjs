@@ -1,4 +1,6 @@
 'use strict';
+
+const { readDatabase, withDatabase } = require('../helpers/preparation-db.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -41,13 +43,21 @@ function fixture(t) {
 
 function cachePath(f) { return path.join(f.cacheRoot, 'preparation-v1', crypto.createHash('sha256').update(JSON.stringify(path.resolve(f.gameRoot))).digest('hex').slice(0,16)); }
 
-function readIndex(f) { return JSON.parse(fs.readFileSync(path.join(cachePath(f),'preparation-state.json'))).data.indices.maps; }
+function readIndex(f) { return readDatabase(cachePath(f)).data.indices.maps; }
 
 function writeIndex(f, value) {
-  const file = path.join(cachePath(f),'preparation-state.json'), state = JSON.parse(fs.readFileSync(file));
-  state.data.indices.maps = value;
-  state.checksum = crypto.createHash('sha256').update(JSON.stringify(state.data)).digest('hex');
-  fs.writeFileSync(file, JSON.stringify(state));
+  withDatabase(cachePath(f), (store, db) => {
+    const previous = readIndex(f);
+    for (const [name, input] of Object.entries(value.mapInputs)) {
+      db.prepare('UPDATE map_inputs SET compiler=?, compilation=? WHERE name=?').run(value.compiler, input.compilationKey ?? null, name);
+      input.dependencies.forEach(({ hash }, i) =>
+        db.prepare('UPDATE map_sources SET hash=? WHERE name=? AND ordinal=?').run(hash, name, i));
+    }
+    for (const [key, demand] of Object.entries(value.compilations)) {
+      if (JSON.stringify(demand) !== JSON.stringify(previous.compilations[key]))
+        db.prepare('UPDATE compilations SET demand=? WHERE key=?').run(JSON.stringify(demand), key);
+    }
+  });
 }
 
 module.exports = { fixture, core, readIndex, writeIndex, cachePath };

@@ -238,6 +238,85 @@ test('rect tile layers bypass rejection with retained records', () => {
   assert.equal(submitOnly(harness, root).metadata[2 * 7 + 5] & 8, 0);
 });
 
+test('prepared tile windows inherit the composite transform and retain animated draw order', () => {
+  const harness = preparedHarness(), { sandbox } = harness;
+  class CompositeRectTileLayer extends sandbox.PIXI.Container {}
+  class RectTileLayer extends sandbox.PIXI.Container {}
+  Object.assign(sandbox.PIXI.tilemap, {
+    CompositeRectTileLayer, RectTileLayer,
+    TileRenderer: { SCALE_MODE: sandbox.PIXI.SCALE_MODES.NEAREST }
+  });
+  const root = new sandbox.PIXI.Container();
+  const composite = new CompositeRectTileLayer();
+  const rect = new RectTileLayer();
+  const animated = {parent: composite};
+  Object.assign(root, {x: 8, alpha: 0.5});
+  Object.assign(composite, {x: 15, y: 21, alpha: 0.5, layerId: 1, texPerChild: 4});
+  Object.assign(rect, {x: 7, alpha: 0.5});
+  root.addChild(composite);
+  composite.addChild(rect);
+  const layers = new Map([[rect, {layer: composite, handle: 10, animatedLayer: animated}],
+    [animated, {handle: 11}]]);
+  sandbox.PMJS.pixi4.tileWindow = layer => layers.get(layer);
+
+  sandbox.renderNativeStage(root, undefined, 1, false, false, null, {screen: true, worldState: 'pixi'});
+  const fast = harness.submitted.at(-1);
+  assert.equal(fast.count, 3);
+  assert.deepEqual([1, 2].map(i => packetNode(fast, i)).map(node =>
+    [node.kind, node.parent, node.resource, node.x, node.y, node.alpha]),
+  [[4, 0, 10, 23, 21, 0.25], [4, 0, 11, 23, 21, 0.25]]);
+
+  // Offscreen captures continue to emit the composite as a separate record.
+  sandbox.renderNativeStage(root, undefined, 1, false, false, null, {worldState: 'pixi'});
+  const ordinary = harness.submitted.at(-1);
+  assert.equal(ordinary.count, 4);
+  assert.equal(packetNode(ordinary, 2).parent, 1);
+  assert.equal(packetNode(ordinary, 3).parent, 1);
+});
+
+test('priority rows use the ordinary renderer after a middle tile or render hook changes', () => {
+  const harness = preparedHarness(), { sandbox, makeTexture } = harness;
+  class RectTileLayer extends sandbox.PIXI.Container {}
+  Object.assign(sandbox.PIXI.tilemap, {
+    RectTileLayer, TileRenderer: { SCALE_MODE: sandbox.PIXI.SCALE_MODES.NEAREST }
+  });
+  const root = new sandbox.PIXI.Container();
+  root._priorityTiles = [];
+  const textures = [makeTexture(32, 32)];
+  const rows = [0, 1, 2].map(i => {
+    const row = Object.assign(new sandbox.PIXI.Container(), { y: i * 16, spriteId: i });
+    row.tile = Object.assign(new RectTileLayer(), {
+      textures, visible: false, pointsBuf: [0, 0, 0, -16, 16, 16, 0, 0, 0]
+    });
+    row.addChild(row.tile);
+    root.addChild(row);
+    return row;
+  });
+  sandbox.PMJS.pixi4.priorityTileRows = new WeakMap([[root, { nodes: new Set(rows), groups: new Map() }]]);
+  const uploads = [];
+  const upload = sandbox.NativeHost.render.createTileLayer;
+  sandbox.NativeHost.render.createTileLayer = (points, images) => {
+    uploads.push(Array.from(points));
+    return upload(points, images);
+  };
+  const render = () => {
+    sandbox.renderNativeStage(root, undefined, 1, false, false, null, {screen: true, worldState: 'pixi'});
+    return harness.submitted.at(-1);
+  };
+  assert.equal(render().count, 2);
+  assert.equal(uploads[0].length, 27);
+  render();
+  assert.equal(uploads.length, 1);
+
+  rows[1].tile.pointsBuf[0] = 13;
+  assert.ok(render().count > 2);
+  assert.ok(uploads.slice(1).some(points => points[0] === 13));
+
+  rows[1].tile.pointsBuf[0] = 0;
+  rows[1].tile.renderWebGL = function customRender() {};
+  assert.throws(render, /render\.render-method/);
+});
+
 test('retained triangle material leaves scene fields available and can be cleared', () => {
   const harness = makeHarness();
   const { sandbox, makeTexture } = harness;
