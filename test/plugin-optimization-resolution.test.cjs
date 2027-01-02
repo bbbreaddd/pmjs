@@ -8,6 +8,7 @@ const adapters = [
   ['yanfly/core-engine', 'YEP_CoreEngine', ['plugins.yanfly.core-native-text', 'plugins.yanfly.core-number-format']],
   ['yanfly/message-core', 'YEP_MessageCore', ['plugins.yanfly.message-word-wrap-measure']],
   ['yanfly/event-mini-label', 'YEP_EventMiniLabel', ['plugins.yanfly.event-mini-label']],
+  ['yanfly/call-event', 'YEP_CallEvent', ['plugins.yanfly.call-event-maps']],
   ['yanfly/event-copier', 'YEP_EventCopier', ['plugins.yanfly.event-copier-preload']],
   ['yanfly/passive-auras', 'YEP_X_PassiveAuras', ['plugins.yanfly.passive-auras']],
   ['yanfly/slippery-tiles', 'YEP_SlipperyTiles', ['plugins.yanfly.slippery-tiles']],
