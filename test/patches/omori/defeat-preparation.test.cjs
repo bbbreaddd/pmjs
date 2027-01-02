@@ -31,14 +31,18 @@ test('defeat assets prepare once while authored sprite state and updates remain 
   const run = fixture();
   const before = run('JSON.stringify([body._frame,body._colorTone,body._blendColor])');
   assert.equal(run('scene.update()'), 7);
-  assert.equal(run('prepared.length'), 1);
-  assert.equal(run('JSON.stringify(prepared[0].frames)'), '[[0,0,4,3],[0,6,4,3],[4,6,4,3],[8,6,4,3],[12,6,4,3]]');
-  assert.equal(run('prepared[0].offset'), -17);
+  assert.equal(run('JSON.stringify(prepared[0].frames)'), '[[0,0,4,3]]');
+  run('scene.update();scene.update();scene.update();');
+  assert.equal(run('PMJS.omoriDefeatPreparation.diagnostics(scene).done'), false);
+  run('scene.update()');
+  assert.equal(run('PMJS.omoriDefeatPreparation.diagnostics(scene).done'), true);
+  assert.equal(run('JSON.stringify(prepared.map(call => call.frames))'), '[[[0,0,4,3]],[[0,6,4,3]],[[4,6,4,3]],[[8,6,4,3]],[[12,6,4,3]]]');
+  assert.ok(run('prepared.every(call => call.offset === -17)'));
   assert.equal(run('sounds.join()'), 'BA_explosion_2');
   assert.equal(run('JSON.stringify([body._frame,body._colorTone,body._blendColor])'), before);
   run('scene.update();scene.update()');
-  assert.equal(run('updates'), 3);
-  assert.equal(run('prepared.length'), 1);
+  assert.equal(run('updates'), 7);
+  assert.equal(run('prepared.length'), 5);
   assert.equal(run('PMJS.omoriDefeatPreparation.diagnostics(scene).prepared'), 5);
 });
 test('loading bitmaps wait without blocking scene updates or repeating sound preparation', () => {
@@ -50,7 +54,7 @@ test('loading bitmaps wait without blocking scene updates or repeating sound pre
   assert.equal(run('PMJS.omoriDefeatPreparation.diagnostics(scene).done'), false);
   run('bitmap.ready=true;body._frame.width=0;scene.update()');
   assert.equal(run('prepared.length'), 0);
-  run('body._frame.width=4;scene.update()');
+  run('body._frame.width=4;for (var i = 0; i < 5; i++) scene.update()');
   assert.equal(run('PMJS.omoriDefeatPreparation.diagnostics(scene).done'), true);
 });
 test('unknown defeat events and unrelated troop pages keep first-use behavior', () => {
@@ -61,8 +65,11 @@ test('unknown defeat events and unrelated troop pages keep first-use behavior', 
   }
 });
 test('duplicate frames are omitted and unsupported motions remain ordinary', () => {
-  const run = fixture(); run('body._frame.y=6;scene.update()');
-  assert.equal(run('prepared[0].frames.length'), 4);
+  const run = fixture(); run('body._frame.y=6;for (var i = 0; i < 6; i++) scene.update()');
+  assert.equal(run('prepared.length'), 4);
+  const replaced = fixture(); replaced('scene.update();body.texture={};for (var i = 0; i < 6; i++) scene.update()');
+  assert.equal(replaced('prepared.length'), 1);
+  assert.equal(replaced('PMJS.omoriDefeatPreparation.diagnostics(scene).done'), true);
   const unsupported = fixture(); unsupported('enemy.getSideviewFrames=()=>100;scene.update()');
   assert.equal(unsupported('prepared.length'), 0);
 });

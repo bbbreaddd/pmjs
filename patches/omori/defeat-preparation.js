@@ -42,7 +42,7 @@
         var definition = $gameTroop.troop();
         if (!definition || !this._spriteset || !this._spriteset._enemySprites) return result;
         if (!state || state.definition !== definition || state.troop !== $gameTroop) {
-          state = { definition:definition, troop:$gameTroop, eligible:false, pending:[],
+          state = { definition:definition, troop:$gameTroop, eligible:false, pending:[], frames:[],
             expected:0, prepared:0, elapsedMs:0, soundPrepared:false, done:false };
           states.set(this, state);
           state.eligible = !!eligible(definition);
@@ -55,17 +55,22 @@
           AudioManager.loadSe($dataCommonEvents[331].list[0].parameters[0].name);
           state.soundPrepared = true;
         }
-        for (var i = 0; i < state.pending.length; i++) {
+        for (var i = 0; !state.frames.length && i < state.pending.length; i++) {
           var sprite = state.pending[i], frames = framesFor(sprite);
           if (frames === null) continue;
           state.pending.splice(i, 1);
           state.expected += frames.length;
-          if (frames.length) state.prepared += PMJS.pixi4.prepareGrayFrames(sprite._mainSprite.texture, frames, -17);
-          break;
+          state.body = sprite._mainSprite;
+          state.texture = state.body.texture;
+          state.frames = frames;
         }
-        state.done = state.pending.length === 0;
+        // One frame per update: a whole sheet at once stalls the battle for a tenth of a second.
+        var frame = state.frames.shift();
+        if (frame && state.body.texture === state.texture)
+          state.prepared += PMJS.pixi4.prepareGrayFrames(state.texture, [frame], -17);
+        state.done = !state.pending.length && !state.frames.length;
       } catch (error) {
-        if (state) { state.pending.length = 0; state.done = true; }
+        if (state) { state.pending.length = 0; state.frames.length = 0; state.done = true; }
         PMJS.optimizations.reportFallback(id, 'defeat resource preparation unavailable', String(error && error.message || error));
       } finally { if (started !== undefined) state.elapsedMs += NativeHost.runtime.monotonicNow() - started; }
       return result;
